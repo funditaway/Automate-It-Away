@@ -106,8 +106,8 @@ async function suite(S) {
 // An api file this branch declares in the freeze pin, at that exact blob, is
 // the allowed jobs-mask change. Anything else under api/, plus legal.html and
 // card-timeline.js, still fails.
-const TIMELINE_PIN = "3cfb0a4bec3cd18ffb8d8930f1dd422d71a57af4";
-const OLD_TIMELINE_PINS = ["dd1479e8cc54b50577be1b1dcddde1a5bc2f7120", "f0db4801ca0fff0ded57ba00c6f9c792970b3d94"];
+const TIMELINE_PIN = "84261389bad10d814bc282ce0934f840a05a6196";
+const OLD_TIMELINE_PINS = ["3cfb0a4bec3cd18ffb8d8930f1dd422d71a57af4", "dd1479e8cc54b50577be1b1dcddde1a5bc2f7120", "f0db4801ca0fff0ded57ba00c6f9c792970b3d94"];
 const STRAY_TIMELINE_PIN = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 function undeclared(names, timelinePin) {
   const pin = Object.assign({ "card-timeline.js": timelinePin || TIMELINE_PIN }, require("./_api-freeze").PIN || {});

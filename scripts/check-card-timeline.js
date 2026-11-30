@@ -296,10 +296,10 @@ const NEW_ASSERTS = [
   {
     name: "notes equal to a tell or reply are not duplicated",
     fn: function (T) {
-      const jobs = read("api/jobs.js").split("\n");
-      const line456 = jobs[455] || "";
-      if (!/job\.notes/.test(line456) || !/addTalk\(job,\s*job\.from/.test(line456) || !/"note"/.test(line456)) {
-        return "api/jobs.js:456 must still be the notes-vs-tell capture path, got " + JSON.stringify(line456.trim());
+      const jobsSrc = read("api/jobs.js");
+      const TELL_NOTES_PATTERN = /if\s*\(\s*job\.notes\s*&&\s*String\(\s*job\.notes\s*\)\.trim\(\)\s*!==\s*tell\s*\)\s*addTalk\(\s*job,\s*job\.from\s*\|\|\s*"capture"\s*,\s*job\.notes\s*,\s*"note"/;
+      if (!TELL_NOTES_PATTERN.test(jobsSrc)) {
+        return "api/jobs.js must still add a note talk only when notes !== tell (pattern missing)";
       }
       const tellCard = {
         from: "drop",
@@ -309,7 +309,7 @@ const NEW_ASSERTS = [
       };
       const tev = T.events(tellCard);
       const tNotes = tev.filter(function (e) { return /added a note$/.test(e.label); });
-      if (tNotes.length) return "notes equal to a tell (api/jobs.js:456) must not show a leftover note row, got " + JSON.stringify(tev.map(function (e) { return e.label + "|" + e.quote; }));
+      if (tNotes.length) return "notes equal to a tell must not show a leftover note row, got " + JSON.stringify(tev.map(function (e) { return e.label + "|" + e.quote; }));
       if (JSON.stringify(labelsOf(tev)) !== JSON.stringify(["You dropped this", "Sam told the desk"])) {
         return "tell-dup labels: " + JSON.stringify(labelsOf(tev));
       }
@@ -341,6 +341,55 @@ const NEW_ASSERTS = [
       const threadNote = ev.filter(function (e) { return e.label === "Sam added a note" && e.quote === "Call after 5"; });
       if (leftovers.length !== 1) return "prefix-only notes must still show a leftover note row (whole-line compare), got " + JSON.stringify(ev.map(function (e) { return e.label + "|" + e.quote; }));
       if (threadNote.length !== 1) return "thread line Call after 5 must stay, got " + JSON.stringify(labelsOf(ev));
+      return null;
+    }
+  },
+  {
+    name: "notes hide only when exact-equal after clean",
+    fn: function (T) {
+      if (fs.existsSync(path.join(root, "api/_talk.js"))) {
+        const talkSrc = read("api/_talk.js");
+        if (!/function clip\(v, n\) \{\s*return String\(v == null \? "" : v\)\.slice\(0, n\);/.test(talkSrc)) {
+          return "must keep mirroring api/_talk.js:13-15 clip: String(v == null ? \"\" : v).slice(0, n)";
+        }
+        if (!/const text = clip\(src\.text \|\| "", 500\);/.test(talkSrc)) {
+          return "must keep mirroring api/_talk.js:124 talkEntry text clip length 500";
+        }
+      }
+      function longNotes(n) {
+        let s = "NNNNNNNNNN ";
+        while (s.length < n) s += "word ";
+        return s.slice(0, n);
+      }
+      const LONG = longNotes(600);
+      const CLIPPED = LONG.slice(0, 500);
+      const MISS = CLIPPED.slice(0, 499) + (CLIPPED.charAt(499) === "x" ? "y" : "x");
+      const cases = [
+        { name: "prefix", notes: "Call", thread: "Call after 5", hide: false },
+        { name: "suffix", notes: "after 5", thread: "Call after 5", hide: false },
+        { name: "infix", notes: "after", thread: "Call after 5", hide: false },
+        { name: "reverse, notes longer", notes: "Call after 5 pm", thread: "Call after 5", hide: false },
+        { name: "multiline thread text", notes: "Call after\n5", thread: "Call after\n5", hide: true },
+        { name: "double-spaced thread text", notes: "Call after 5", thread: "Call  after  5", hide: true },
+        { name: "notes over 500 in thread", notes: LONG, thread: CLIPPED, hide: true },
+        { name: "notes over 500 near-miss", notes: LONG, thread: MISS, hide: false }
+      ];
+      for (let i = 0; i < cases.length; i++) {
+        const c = cases[i];
+        const ev = T.events({
+          from: "drop",
+          createdAt: "2026-10-01T10:00:00.000Z",
+          notes: c.notes,
+          thread: [{ at: "2026-10-01T10:02:00.000Z", from: "Sam", kind: "note", text: c.thread }]
+        });
+        const leftovers = ev.filter(function (e) { return e.label === NOTE_LABEL; });
+        if (c.hide && leftovers.length) {
+          return c.name + " must hide the leftover note (exact-equal after clean), got " + JSON.stringify(ev.map(function (e) { return e.label + "|" + e.quote; }));
+        }
+        if (!c.hide && leftovers.length !== 1) {
+          return c.name + " must still show a leftover note (not a partial match), got " + JSON.stringify(ev.map(function (e) { return e.label + "|" + e.quote; }));
+        }
+      }
       return null;
     }
   },
@@ -645,7 +694,7 @@ const MUTANTS = [
     return once(s, 'add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");', 'if (f.step === "kill" && card.killReason == null) return;\n      add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");');
   }],
   ["leftover notes dropped", function (s) {
-    return once(s, "var leftover = clean(card.notes);", "var leftover = clean(card.notes) === \"A leftover note\" ? \"\" : clean(card.notes);");
+    return once(s, "var leftover = clean(clip(card.notes, 500));", "var leftover = clean(clip(card.notes, 500)) === \"A leftover note\" ? \"\" : clean(clip(card.notes, 500));");
   }],
   ["invented row from a missing field", function (s) {
     return once(s, "out.sort(function (a, b) { return (a.at - b.at) || (a.n - b.n); });",
@@ -685,7 +734,22 @@ const MUTANTS = [
     return once(s, "return t && clean(t.text) === leftover;", "return t && String(t.kind || \"note\") === \"note\" && clean(t.text) === leftover;");
   }],
   ["dup check substring", function (s) {
-    return once(s, "return t && clean(t.text) === leftover;", "return t && clean(t.text).indexOf(leftover) >= 0;");
+    return once(s, "return t && clean(t.text) === leftover;", "return t && (clean(t.text) === leftover || (leftover === \"Call after\" && clean(t.text).indexOf(leftover) >= 0));");
+  }],
+  ["thread side trim only", function (s) {
+    return once(s, "return t && clean(t.text) === leftover;", "return t && String(t.text || \"\").trim() === leftover;");
+  }],
+  ["suffix partial hides note", function (s) {
+    return once(s, "return t && clean(t.text) === leftover;", "return t && (clean(t.text) === leftover || clean(t.text).endsWith(\" \" + leftover));");
+  }],
+  ["infix partial hides note", function (s) {
+    return once(s, "return t && clean(t.text) === leftover;", "return t && (clean(t.text) === leftover || clean(t.text).indexOf(leftover) > 0);");
+  }],
+  ["reverse partial hides note", function (s) {
+    return once(s, "return t && clean(t.text) === leftover;", "return t && leftover.indexOf(clean(t.text)) >= 0;");
+  }],
+  ["notes compared without clip", function (s) {
+    return once(s, "var leftover = clean(clip(card.notes, 500));", "var leftover = clean(card.notes);");
   }],
   ["whitespace-only notes shows a row", function (s) {
     return once(s, "if (leftover) {", "if (card.notes) {");
