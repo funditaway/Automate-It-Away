@@ -3,6 +3,7 @@
 require("./_env-guard");
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const vm = require("vm");
@@ -138,6 +139,19 @@ if (dropAgent.indexOf("deskIsOpen") < 0 || dropAgent.indexOf("!deskIsOpen()") < 
 const timeline = fs.existsSync(path.join(root, "card-timeline.js")) ? fs.readFileSync(path.join(root, "card-timeline.js"), "utf8") : "";
 
 function makePaintCtx(needsSrc, timelineSrc) {
+  const calls = [];
+  function track(name) {
+    return function () {
+      calls.push([name].concat([].slice.call(arguments, 0)));
+      if (name === "fetch" || name === "api") {
+        return Promise.resolve({
+          ok: true,
+          json: function () { return Promise.resolve({ data: {} }); },
+          text: function () { return Promise.resolve(""); }
+        });
+      }
+    };
+  }
   const ctx = {
     window: {},
     document: {
@@ -153,8 +167,22 @@ function makePaintCtx(needsSrc, timelineSrc) {
     localStorage: { getItem: function () { return ""; }, setItem: function () {} }
   };
   ctx.window = ctx;
+  ctx.calls = calls;
+  ["fetch", "ship", "yes", "start", "stop", "kill", "postJob", "go", "handback", "api", "sendBeacon"].forEach(function (name) {
+    ctx[name] = track(name);
+  });
   if (timelineSrc) vm.runInNewContext(timelineSrc, ctx);
   vm.runInNewContext(needsSrc, ctx);
+  const skip = { card: 1, cardNeeds: 1, nextLine: 1, capCardHtml: 1, promptHtml: 1, track: 1 };
+  Object.keys(ctx).forEach(function (name) {
+    if (skip[name] || typeof ctx[name] !== "function") return;
+    if (!/^(ship|yes|start|stop|kill|postJob|go|handback|api|fetch|sendBeacon)$/.test(name)) return;
+    if (ctx[name]._spied) return;
+    const orig = ctx[name];
+    const wrapped = track(name);
+    ctx[name] = function () { wrapped.apply(this, arguments); return orig.apply(this, arguments); };
+    ctx[name]._spied = true;
+  });
   return ctx;
 }
 
@@ -362,7 +390,189 @@ function nextFaceFaults(needsSrc, timelineSrc) {
   if (first === second) bad.push("re-render with a new status must recompute, got stale " + JSON.stringify(first));
   if (first !== READY) bad.push("first render of a decide card should be Ready, got " + JSON.stringify(first));
   if (second !== KILL) bad.push("second render with a Kill flow must be the Stopped line, got " + JSON.stringify(second));
+
+  const OFF = "Off the desk. Confirm done, or tap Needs a hand. Nothing sent alone.";
+  const ASK = "The desk asked. Reply on this card. Nothing sent alone.";
+  const NEED_PHONE = "Need phone before this can go. Nothing sent alone.";
+  const CAP = "On the cap. Do this first. Nothing sent alone.";
+  const WAIT_OWNER = "Waiting on the owner. Nothing sent alone.";
+  const AT = "2026-10-01T10:00:00.000Z";
+
+  // N30: owner Kill then hook {event:"do"} leaves status out, offDesk, flow [kill].
+  // Stopped is rejected while off the desk, so the Off desk line shows (as on main).
+  const hookShapes = [
+    { id: "j-n30-out", status: "out", offDesk: true, awaiting: "writeback", flow: [{ step: "kill", at: AT }], next: "Off the desk. Waiting on write-back.", title: "Card" },
+    { id: "j-n30-flags", status: "out", offDesk: true, flow: [{ step: "kill", at: AT }], title: "Card" }
+  ];
+  hookShapes.forEach(function (card) {
+    const html = paint.card(card, false);
+    const line = nextLineParts(html)[0] || "";
+    const btns = buttonLabels(html);
+    if (line !== OFF) bad.push("N30 off-desk Kill must use the Off desk line, got " + JSON.stringify(line) + " for " + card.id);
+    if (/Stopped by a person/i.test(line)) bad.push("N30 Off desk card must never show Stopped while Needs a hand is showing, got " + JSON.stringify(line));
+    if (btns.indexOf("Needs a hand") < 0) bad.push("N30 off-desk Kill must keep the Needs a hand button, got " + JSON.stringify(btns));
+    if (nextLineParts(html).length !== 1) bad.push("N30 must still be exactly one next-line");
+  });
+
+  // N11: a hostile needLine stays text (DOM: no <img> child, textContent equals the input).
+  const hostileIn = "<img src=x onerror=alert(1)><b>bold</b>";
+  ["open", "waiting"].forEach(function (st) {
+    const html = paint.card({ id: "j-hostile-" + st, title: "Card", status: st, needLine: hostileIn }, false);
+    const el = nextLineDom(html)[0] || { imgChild: true, textContent: "" };
+    if (el.imgChild) bad.push("N11 hostile needLine must not create an <img> child on " + st);
+    const text = el.textContent || "";
+    const withSuffix = hostileIn.replace(/\.\s*$/, "") + ". Nothing sent alone.";
+    if (text !== hostileIn && text !== withSuffix) {
+      bad.push("N11 hostile needLine textContent must equal the input, got " + JSON.stringify(text));
+    }
+    if (text.indexOf(hostileIn) !== 0) bad.push("N11 hostile needLine must stay text, got " + JSON.stringify(text));
+  });
+
+  // N18: a waiting card with a missing field shows Need X, never Ready without a Yes button.
+  const missHtml = paint.card({ id: "j-miss", status: "waiting", title: "Missed call", kind: "call", outcome: "call" }, false);
+  const missLine = nextLineParts(missHtml)[0] || "";
+  const missBtns = buttonLabels(missHtml);
+  if (!/^Need .+ before this can go\./.test(missLine)) bad.push("N18 missing-field card must show Need X before this can go., got " + JSON.stringify(missLine));
+  if (/Ready/i.test(missLine) && missBtns.indexOf("Yes") < 0) bad.push("N18 must never show Ready without a Yes button, got " + JSON.stringify(missLine) + " " + JSON.stringify(missBtns));
+  if (/Ready/i.test(missLine)) bad.push("N18 missing-field card must not say Ready, got " + JSON.stringify(missLine));
+
+  // N16: an ask that has been replied to doesn't show The desk asked.
+  const answered = [
+    { id: "j-ask-row", status: "waiting", title: "Card", thread: [{ kind: "ask", text: "Which day?", from: "desk", at: AT }, { kind: "reply", text: "Friday", at: "2026-10-01T11:00:00.000Z" }] },
+    { id: "j-ask-replies", status: "waiting", title: "Card", thread: [{ kind: "ask", text: "Which day?", from: "desk", at: AT }], replies: [{ text: "Friday", at: "2026-10-01T11:00:00.000Z" }] }
+  ];
+  answered.forEach(function (card) {
+    const line = nextLineParts(paint.card(card, false))[0] || "";
+    if (/The desk asked/i.test(line)) bad.push("N16 a replied-to ask must not show The desk asked, got " + JSON.stringify(line) + " for " + card.id);
+  });
+
+  // N19: unanswered ask (no higher source) uses The desk asked.
+  const askOnly = paint.card({ id: "j-ask-open", status: "open", title: "Card", thread: [{ kind: "ask", text: "Which day?", from: "desk", at: AT }] }, false);
+  const askLine = nextLineParts(askOnly)[0] || "";
+  if (askLine !== ASK) bad.push("N19 unanswered ask must use The desk asked. Reply on this card., got " + JSON.stringify(askLine));
+
+  // N20: cap / priority with no more specific line uses On the cap.
+  const capOnly = paint.card({ id: "j-cap-open", status: "open", title: "Card", priority: true, cap: true }, false);
+  const capLine = nextLineParts(capOnly)[0] || "";
+  if (capLine !== CAP) bad.push("N20 a cap card with no more specific line must use On the cap. Do this first., got " + JSON.stringify(capLine));
+
+  // Table-driven priority over every adjacent pair (and source order of the picks).
+  const pickSrc = nextLinePickSrc(needsSrc);
+  const orderNeedles = [
+    ["kill", 'if(hasFlowStep(card,"kill"))'],
+    ["collect", 'if(hasFlowStep(card,"collect"))'],
+    ["off", "if(isOffDesk(card))"],
+    ["need", "miss=missingOf(card)"],
+    ["ask", "if(unansweredAsk(card))"],
+    ["stored", "stored=String(card.needLine||card.next||\"\").trim()"],
+    ["ready", "if(isDecide(card)){pick=LINE_READY"],
+    ["cap", "if(isPriority(card)){pick=LINE_CAP"]
+  ];
+  let lastAt = -1;
+  orderNeedles.forEach(function (pair) {
+    const at = pickSrc.indexOf(pair[1]);
+    if (at < 0) bad.push("priority source missing step " + pair[0]);
+    else if (at < lastAt) bad.push("priority source order: " + pair[0] + " must come after the previous step");
+    lastAt = at;
+  });
+
+  const SRC = {
+    1: { flow: [{ step: "kill", at: AT }] },
+    2: { flow: [{ step: "collect", at: AT }] },
+    3: { offDesk: true },
+    4: { kind: "call", outcome: "call" },
+    5: { thread: [{ kind: "ask", text: "Which day?", from: "desk", at: AT }] },
+    6: { needLine: "Waiting on the owner." },
+    7: { status: "waiting" },
+    8: { priority: true, cap: true },
+    9: {}
+  };
+  const PAIR_EXPECT = {
+    "1+2": KILL,
+    "2+3": OFF,
+    "3+4": OFF,
+    "4+5": NEED_PHONE,
+    "5+6": ASK,
+    "6+7": WAIT_OWNER,
+    "7+8": READY,
+    "8+9": CAP,
+    "1+3": OFF
+  };
+  Object.keys(PAIR_EXPECT).forEach(function (key) {
+    const parts = key.split("+");
+    const i = +parts[0], j = +parts[1];
+    const card = mergeSrc(SRC[i], SRC[j], "p" + key);
+    const html = paint.card(card, false);
+    const line = nextLineParts(html)[0] || "";
+    if (line !== PAIR_EXPECT[key]) {
+      bad.push("priority " + key + " must be " + JSON.stringify(PAIR_EXPECT[key]) + ", got " + JSON.stringify(line));
+    }
+  });
+
+  // Stored server Need a number wording must be kept (not rewritten to the raw field).
+  const needNumber = paint.card({ id: "j-need-num", status: "waiting", title: "Missed call", kind: "call", outcome: "call", waitingOn: "info", needLine: "Need a number before this can go." }, false);
+  const needNumberLine = nextLineParts(needNumber)[0] || "";
+  if (needNumberLine.indexOf("Need a number before this can go.") !== 0) {
+    bad.push("stored Need a number line must be kept, got " + JSON.stringify(needNumberLine));
+  }
+
+  // Ready must stay off an off-desk card, even if a Ready needLine is stored.
+  const readyOff = paint.card({ id: "j-ready-off", status: "out", offDesk: true, title: "Card", needLine: "Ready. Yes \u00b7 Start / Stop stay human." }, false);
+  const readyOffLine = nextLineParts(readyOff)[0] || "";
+  if (/Ready/i.test(readyOffLine)) bad.push("an off-desk card must never say Ready, got " + JSON.stringify(readyOffLine));
+  const readyWriteback = paint.card({ id: "j-ready-wb", status: "waiting", awaiting: "writeback", title: "Card" }, false);
+  const readyWbLine = nextLineParts(readyWriteback)[0] || "";
+  if (/Ready/i.test(readyWbLine)) bad.push("a writeback / off-desk card must never say Ready, got " + JSON.stringify(readyWbLine));
+
+  // A whitespace-only stored next must not become a blank bold line.
+  const wsHtml = paint.card({ id: "j-ws", status: "open", title: "Card", next: "   \n\t " }, false);
+  const wsLine = nextLineParts(wsHtml)[0] || "";
+  if (wsLine !== GENERIC) bad.push("a whitespace stored next must fall through to the generic line, got " + JSON.stringify(wsLine));
+  if (/return\s+"\s+"/.test(needsSrc) || /return\s+'\s+'/.test(needsSrc)) {
+    bad.push("nextLine must not return a whitespace-only line");
+  }
+
+  // nextLine must stay a pure recompute: no memo keyed by card id.
+  if (/nextLine\._m/.test(needsSrc) || /_m\[card\.id\]/.test(needsSrc)) {
+    bad.push("nextLine must recompute on every call, no memo keyed by card id");
+  }
+
+  // N23 / N24: rendering must not fetch, ship, or run any action.
+  const actionCalls = (paint.calls || []).filter(function (row) {
+    return row && row[0] && /^(fetch|ship|yes|start|stop|kill|postJob|go|handback|api|sendBeacon)$/.test(row[0]);
+  });
+  if (actionCalls.length) bad.push("N23/N24 render must not call fetch, ship, or an action, got " + JSON.stringify(actionCalls.slice(0, 6)));
+
   return bad;
+}
+
+function nextLinePickSrc(src) {
+  const start = String(src || "").indexOf("function nextLine(card){");
+  if (start < 0) return "";
+  const mid = src.indexOf("var pick,storedNeed,stored,miss;", start);
+  const end = src.indexOf("function I(e,t){", start);
+  if (mid < 0 || end < 0) return src.slice(start, end > 0 ? end : start + 2000);
+  return src.slice(mid, end);
+}
+function mergeSrc(a, b, id) {
+  const o = Object.assign({ id: id || "j", title: "Card", status: "open" }, a, b);
+  o.flow = [].concat((a && a.flow) || [], (b && b.flow) || []);
+  if (!o.flow.length) delete o.flow;
+  return o;
+}
+function nextLineDom(html) {
+  const out = [];
+  const re = /<p class="next-line">([\s\S]*?)<\/p>/g;
+  let m;
+  while ((m = re.exec(String(html || "")))) {
+    const inner = m[1];
+    out.push({
+      inner: inner,
+      imgChild: /<img\b/i.test(inner),
+      textContent: decodeHtml(String(inner).replace(/<[^>]+>/g, ""))
+    });
+  }
+  return out;
 }
 
 (function () {
@@ -418,6 +628,10 @@ const MUTANTS = [
   ["Kill line garbled with Nothing sent alone", function () {
     const n = swap(needs, "/nothing went out/i.test(n)||", "");
     return n && nextFaceFaults(n, null);
+  }],
+  ["Stopped on an off-desk Kill card", function () {
+    const n = swap(needs, "if(/Stopped by a person/i.test(line)&&(yes||shipped||off))return false;", "if(/Stopped by a person/i.test(line)&&(yes||shipped))return false;");
+    return n && nextFaceFaults(n, null);
   }]
 ];
 let mutCaught = 0;
@@ -429,4 +643,120 @@ MUTANTS.forEach(function (m) {
   else fail("mutant survived: " + m[0]);
 });
 console.log("check-desk-queue-cards mutants: " + mutCaught + "/" + MUTANTS.length + " caught");
-console.log("check-desk-queue-cards: ok");
+
+function mockRes() {
+  return {
+    headers: {},
+    statusCode: 200,
+    body: null,
+    setHeader: function (k, v) { this.headers[k] = v; },
+    status: function (c) { this.statusCode = c; return this; },
+    json: function (b) { this.body = b; return this; },
+    send: function (b) { this.body = b; return this; },
+    end: function (b) { if (b !== undefined && this.body == null) this.body = b; return this; }
+  };
+}
+
+async function callHandler(h, headers, body, url, method) {
+  const res = mockRes();
+  await h({ method: method || "POST", headers: headers || {}, body: body || {}, query: {}, url: url }, res);
+  return res;
+}
+
+// Drive the real jobs/hook handlers for both Probe N30 shapes:
+// owner Kill then hook {event:"do"}, and Kill, Reply, then hook do.
+async function hookKillDoFaults() {
+  const bad = [];
+  const store = path.join(os.tmpdir(), "aia-qnl-n30-" + process.pid + "-" + Date.now() + ".json");
+  const prev = process.env.AIA_STORE_PATH;
+  process.env.AIA_STORE_PATH = store;
+  try {
+    delete global.__aia;
+    delete global.__aiaHydrate;
+    const auth = require(path.join(root, "api/auth"));
+    const hook = require(path.join(root, "api/hook"));
+    const jobs = require(path.join(root, "api/jobs"));
+    const lib = require(path.join(root, "api/_lib"));
+    await lib.ready();
+    const ws = "qnl-n30-desk";
+    const opened = await callHandler(auth, { "x-workspace": ws }, { action: "open", slug: ws, biz: "Desk A", name: "James", pin: "4821" }, "/api/auth");
+    if (opened.statusCode !== 200 && opened.statusCode !== 201) return ["N30 auth open failed: " + opened.statusCode + " " + JSON.stringify(opened.body)];
+    const owner = { "x-workspace": ws, "x-pin": "4821" };
+    function seed(id) {
+      const j = {
+        id: id,
+        workspace: ws,
+        title: "Card " + id,
+        notes: "Queued.",
+        status: "waiting",
+        step: "Qualify",
+        createdAt: "2026-11-01T10:00:00.000Z",
+        from: "drop",
+        amount: 0,
+        thread: [],
+        flow: [],
+        log: ["Queued"],
+        charged: false
+      };
+      lib.mem.jobs.unshift(j);
+      return j;
+    }
+    const get = function (id) { return lib.mem.jobs.find(function (j) { return j && j.id === id; }); };
+    async function listed(id) {
+      const r = mockRes();
+      await jobs({ method: "GET", headers: owner, query: {}, url: "/api/jobs" }, r);
+      const rows = (r.body && (r.body.jobs || r.body.data || [])) || [];
+      return rows.find(function (x) { return x && x.id === id; }) || null;
+    }
+    const paint = makePaintCtx(needs, null);
+    const OFF = "Off the desk. Confirm done, or tap Needs a hand. Nothing sent alone.";
+    async function run(name, id, steps) {
+      seed(id);
+      const codes = [];
+      for (let i = 0; i < steps.length; i++) {
+        const r = await steps[i](id);
+        codes.push(r.statusCode);
+      }
+      if (codes.some(function (c) { return c !== 200; })) {
+        bad.push("N30 " + name + " handler codes " + JSON.stringify(codes));
+        return;
+      }
+      const job = get(id);
+      const card = (await listed(id)) || job;
+      if (!job || job.status !== "out" || !job.offDesk) {
+        bad.push("N30 " + name + " must leave status out and offDesk true, got " + JSON.stringify(job && { status: job.status, offDesk: job.offDesk, flow: job.flow }));
+      }
+      const stepsOn = ((job && job.flow) || []).map(function (f) { return f && f.step; });
+      if (stepsOn.indexOf("kill") < 0) bad.push("N30 " + name + " must keep flow kill, got " + JSON.stringify(stepsOn));
+      [job, card].forEach(function (row, idx) {
+        if (!row) return;
+        const html = paint.card(row, false);
+        const line = nextLineParts(html)[0] || "";
+        const btns = buttonLabels(html);
+        const label = name + (idx ? " listed" : " mem");
+        if (line !== OFF) bad.push("N30 " + label + " must use the Off desk line, got " + JSON.stringify(line));
+        if (/Stopped by a person/i.test(line)) bad.push("N30 " + label + " must not show Stopped while Needs a hand is showing, got " + JSON.stringify(line));
+        if (btns.indexOf("Needs a hand") < 0) bad.push("N30 " + label + " must keep Needs a hand, got " + JSON.stringify(btns));
+      });
+    }
+    const kill = function (id) { return callHandler(jobs, owner, { action: "kill", id: id, confirm: true, killReason: "Owner typed reason" }, "/api/jobs"); };
+    const reply = function (id) { return callHandler(jobs, owner, { action: "reply", id: id, text: "Here is the number 555" }, "/api/jobs"); };
+    const hookDo = function (id) { return callHandler(hook, { "x-workspace": ws }, { id: id, event: "do", notes: "Zap took it" }, "/api/hook"); };
+    await run("Kill then hook do", "n30a", [kill, hookDo]);
+    await run("Kill, Reply, then hook do", "n30b", [kill, reply, hookDo]);
+  } catch (e) {
+    bad.push("N30 handler drive failed: " + (e && e.stack ? e.stack : e));
+  } finally {
+    if (prev == null) delete process.env.AIA_STORE_PATH;
+    else process.env.AIA_STORE_PATH = prev;
+    try { fs.rmSync(store, { force: true }); } catch (e) {}
+  }
+  return bad;
+}
+
+hookKillDoFaults().then(function (bad) {
+  if (bad && bad.length) fail("queue next-line hook shapes: " + bad.join("; "));
+  console.log("check-desk-queue-cards: ok");
+}).catch(function (e) {
+  fail("queue next-line hook shapes threw: " + (e && e.stack ? e.stack : e));
+});
