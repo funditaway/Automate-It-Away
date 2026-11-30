@@ -135,20 +135,30 @@ if (dropAgent.indexOf("deskIsOpen") < 0 || dropAgent.indexOf("!deskIsOpen()") < 
   fail("Drop People honesty must stay behind deskIsOpen()");
 }
 
-const ctx = {
-  window: {},
-  document: {
-    readyState: "complete",
-    addEventListener: function () {},
-    getElementById: function () { return null; },
-    createElement: function () { return { id: "", textContent: "" }; },
-    head: { appendChild: function () {} }
-  },
-  setTimeout: function () {},
-  localStorage: { getItem: function () { return ""; }, setItem: function () {} }
-};
-ctx.window = ctx;
-vm.runInNewContext(needs, ctx);
+const timeline = fs.existsSync(path.join(root, "card-timeline.js")) ? fs.readFileSync(path.join(root, "card-timeline.js"), "utf8") : "";
+
+function makePaintCtx(needsSrc, timelineSrc) {
+  const ctx = {
+    window: {},
+    document: {
+      readyState: "complete",
+      addEventListener: function () {},
+      getElementById: function () { return null; },
+      createElement: function () { return { id: "", textContent: "", style: {}, appendChild: function () {} }; },
+      head: { appendChild: function () {} },
+      querySelector: function () { return null; },
+      querySelectorAll: function () { return []; }
+    },
+    setTimeout: function () {},
+    localStorage: { getItem: function () { return ""; }, setItem: function () {} }
+  };
+  ctx.window = ctx;
+  if (timelineSrc) vm.runInNewContext(timelineSrc, ctx);
+  vm.runInNewContext(needsSrc, ctx);
+  return ctx;
+}
+
+const ctx = makePaintCtx(needs, null);
 if (typeof ctx.card !== "function") fail("desk-needs.js must set window.card");
 
 const thenCard = ctx.card({
@@ -262,6 +272,104 @@ const capNeed = ctx.cardNeeds({
 }, false);
 if (!capNeed.priority) fail("cap card must stay priority");
 
+function decodeHtml(t) {
+  return String(t || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&rsquo;/g, "\u2019");
+}
+function nextLineParts(html) {
+  const out = [];
+  const re = /<p class="next-line">([\s\S]*?)<\/p>/g;
+  let m;
+  while ((m = re.exec(html))) out.push(decodeHtml(m[1]));
+  return out;
+}
+function buttonLabels(html) {
+  const out = [];
+  const re = /<button[^>]*>([^<]*)<\/button>/g;
+  let m;
+  while ((m = re.exec(html))) out.push(decodeHtml(m[1]));
+  return out;
+}
+function nextFaceFaults(needsSrc, timelineSrc) {
+  const bad = [];
+  let paint;
+  try { paint = makePaintCtx(needsSrc, timelineSrc); } catch (e) { return ["paint load failed: " + e.message]; }
+  if (typeof paint.card !== "function") return ["desk-needs.js must set window.card"];
+  const KILL = "Stopped by a person (Kill). Nothing went out.";
+  const SENT = "Started by a person. Marked sent.";
+  const GENERIC = "Do the next thing this card needs. Nothing sent alone.";
+  const HOLD = "James\u2019s AI drafted on the card. Human send HOLD. Nothing sent alone.";
+  const READY = "Ready. Yes \u00b7 Start / Stop stay human. Nothing sent alone.";
+  const cards = {
+    then: paint.card({ id: "j-then", status: "waiting", title: "They clicked", why: "Lead from the lane", draft: "Ask who it is for and when. Do not send.", deskAi: { name: "James\u2019s AI", role: "Doer" }, next: "James\u2019s AI drafted on the card. Human send HOLD.", assignee: "Pat" }, false),
+    killedFlow: paint.card({ id: "j-k", status: "killed", title: "Stopped", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }], killReason: "Buyer walked accd909" }, false),
+    killedOnly: paint.card({ id: "j-k2", status: "killed", title: "Stopped", killReason: "Buyer walked" }, false),
+    shippedFlow: paint.card({ id: "j-s", status: "shipped", title: "Sent", flow: [{ step: "collect", at: "2026-10-01T10:30:00.000Z" }] }, false),
+    shippedOnly: paint.card({ id: "j-s2", status: "shipped", title: "Sent" }, false),
+    off: paint.card({ id: "j-o", status: "out", title: "Off" }, false),
+    waiting: paint.card({ id: "j-w", status: "waiting", title: "Oak dresser", draft: "List the oak dresser." }, false),
+    open: paint.card({ id: "j-open", status: "open", title: "Idle" }, false),
+    waitingKill: paint.card({ id: "j-wk", status: "waiting", title: "Odd", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }], draft: "List it." }, false)
+  };
+  Object.keys(cards).forEach(function (name) {
+    const html = cards[name];
+    const lines = nextLineParts(html);
+    if (lines.length !== 1) bad.push(name + " must have exactly one next-line, got " + lines.length + " " + JSON.stringify(lines));
+    if (/Next step/i.test(html) || /<h[1-6][^>]*>\s*Next\b/i.test(html)) bad.push(name + " must not grow a next-step heading");
+    const line = lines[0] || "";
+    if (/\n/.test(line)) bad.push(name + " next-line must be one line, got " + JSON.stringify(line));
+    if (/[0-9a-fA-F]{7,}/.test(line)) bad.push(name + " next-line must not include a SHA, got " + JSON.stringify(line));
+    if (/\. HOLD\. Nothing sent alone\./.test(line)) bad.push(name + " must not use a bare HOLD suffix, got " + JSON.stringify(line));
+  });
+  const thenLine = (nextLineParts(cards.then)[0] || "");
+  if (thenLine !== HOLD) bad.push("Then card next-line must stay the stored HOLD line, got " + JSON.stringify(thenLine));
+  const thenBtns = buttonLabels(cards.then);
+  const yesI = thenBtns.indexOf("Yes"), stopI = thenBtns.indexOf("Stop"), killI = thenBtns.indexOf("Kill");
+  if (yesI < 0 || stopI < 0 || killI < 0) bad.push("Then card must keep Yes / Stop / Kill, got " + JSON.stringify(thenBtns));
+  if (!(yesI < stopI && stopI < killI)) bad.push("Then card Yes / Stop / Kill order changed, got " + JSON.stringify(thenBtns));
+  if (thenBtns.filter(function (b) { return b === "Yes" || b === "Stop" || b === "Kill"; }).length !== 3) {
+    bad.push("Then card must keep one Yes, one Stop, and one Kill, got " + JSON.stringify(thenBtns));
+  }
+  const killLine = (nextLineParts(cards.killedFlow)[0] || "");
+  if (killLine !== KILL) bad.push("a stored Kill flow must paint the Stopped line, got " + JSON.stringify(killLine));
+  if (/Ready/i.test(killLine)) bad.push("a Stopped card must never say Ready, got " + JSON.stringify(killLine));
+  if (/Nothing sent alone/i.test(killLine)) bad.push("the Kill line must not append Nothing sent alone, got " + JSON.stringify(killLine));
+  const killOnly = (nextLineParts(cards.killedOnly)[0] || "");
+  if (killOnly === KILL) bad.push("must not invent Stopped from status alone, got " + JSON.stringify(killOnly));
+  if (/Ready/i.test(killOnly)) bad.push("a killed card must never say Ready, got " + JSON.stringify(killOnly));
+  if (killOnly !== GENERIC) bad.push("status-only killed must stay the short generic line, got " + JSON.stringify(killOnly));
+  const sentLine = (nextLineParts(cards.shippedFlow)[0] || "");
+  if (sentLine !== SENT) bad.push("a stored collect flow must paint Marked sent, got " + JSON.stringify(sentLine));
+  if (/Needs a hand/i.test(sentLine)) bad.push("a sent card must never say Needs a hand, got " + JSON.stringify(sentLine));
+  if (/Nothing sent alone/i.test(sentLine)) bad.push("Marked sent must not append Nothing sent alone, got " + JSON.stringify(sentLine));
+  const sentOnly = (nextLineParts(cards.shippedOnly)[0] || "");
+  if (sentOnly === SENT) bad.push("must not invent Marked sent from status alone, got " + JSON.stringify(sentOnly));
+  if (/Needs a hand/i.test(sentOnly) || /Ready/i.test(sentOnly)) bad.push("a sent card must never say Needs a hand or Ready, got " + JSON.stringify(sentOnly));
+  const offLine = (nextLineParts(cards.off)[0] || "");
+  if (offLine.indexOf("Off the desk. Confirm done, or tap Needs a hand.") !== 0) bad.push("off-desk must use the stored Off the desk line, got " + JSON.stringify(offLine));
+  const waitLine = (nextLineParts(cards.waiting)[0] || "");
+  if (waitLine !== READY) bad.push("a decide card must use Ready. Yes · Start / Stop stay human., got " + JSON.stringify(waitLine));
+  const waitBtns = buttonLabels(cards.waiting);
+  if (waitBtns.indexOf("Yes") < 0 || waitBtns.indexOf("Stop") < 0 || waitBtns.indexOf("Kill") < 0) bad.push("decide card buttons must stay Yes / Stop / Kill, got " + JSON.stringify(waitBtns));
+  const openLine = (nextLineParts(cards.open)[0] || "");
+  if (openLine !== GENERIC) bad.push("fallback must stay the short generic line, got " + JSON.stringify(openLine));
+  if (openLine.replace(/ Nothing sent alone\.$/, "").length > 40) bad.push("generic line must stay short, got " + JSON.stringify(openLine));
+  const wk = (nextLineParts(cards.waitingKill)[0] || "");
+  if (/Stopped by a person/i.test(wk)) bad.push("Stopped must not contradict Yes buttons on a waiting card, got " + JSON.stringify(wk));
+  if (/Stopped by a person/i.test(wk) && /Ready/i.test(wk)) bad.push("must not combine Stopped and Ready, got " + JSON.stringify(wk));
+  // Re-render with a new status on the same paint function must recompute (no stale line).
+  const first = nextLineParts(paint.card({ id: "j-stale", status: "waiting", title: "Oak", draft: "List it." }, false))[0] || "";
+  const second = nextLineParts(paint.card({ id: "j-stale", status: "killed", title: "Oak", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }] }, false))[0] || "";
+  if (first === second) bad.push("re-render with a new status must recompute, got stale " + JSON.stringify(first));
+  if (first !== READY) bad.push("first render of a decide card should be Ready, got " + JSON.stringify(first));
+  if (second !== KILL) bad.push("second render with a Kill flow must be the Stopped line, got " + JSON.stringify(second));
+  return bad;
+}
+
+(function () {
+  const bad = nextFaceFaults(needs, null);
+  if (bad.length) fail("queue next-line face: " + bad.join("; "));
+})();
+
 // Mutants for the replaced assertions. In-memory only.
 function swap(s, from, to) { return s.indexOf(from) < 0 ? null : s.split(from).join(to); }
 const MUTANTS = [
@@ -282,7 +390,35 @@ const MUTANTS = [
   }],
   ["thenDraftHtml loses q-then", function () { const n = swap(needs, "q-then", "q-draft"); return n && thenDraftHtmlFaults(n); }],
   ["desk taps line dropped", function () { const d = swap(desk, "You still tap Yes or Stop", "The queue runs itself"); return d && deskTapsFaults(d); }],
-  ["public Drop honesty dropped", function () { const d = swap(drop, "They never see money, Stop, or People", "They can see money, Stop, or People"); return d && publicDropFaults(d); }]
+  ["public Drop honesty dropped", function () { const d = swap(drop, "They never see money, Stop, or People", "They can see money, Stop, or People"); return d && publicDropFaults(d); }],
+  ["nextLine dropped so I() skips the stored Kill line", function () {
+    const n = swap(needs, 'if("function"==typeof nextLine)n=String(nextLine(e)||"").trim();', "");
+    return n && nextFaceFaults(n, null);
+  }],
+  ["two next-step lines on one card", function () {
+    const n = swap(needs, '\'<p class="next-line">\'+e(c)+"</p>"', '\'<p class="next-line">\'+e(c)+"</p>"+\'<p class="next-line">\'+e(c)+"</p>"');
+    return n && n !== needs && nextFaceFaults(n, null);
+  }],
+  ["stale next-line after status changes", function () {
+    let n = swap(needs, 'function I(e,t){let n="";', "function I(e,t){if(I._h)return I._h;let n=\"\";");
+    if (!n) return null;
+    n = n.replace(". Nothing sent alone.\",n}function C(t)", ". Nothing sent alone.\",I._h=n}function C(t)");
+    if (n === needs || n.indexOf("I._h=n") < 0) return null;
+    return nextFaceFaults(n, null);
+  }],
+  ["Ready on a killed card", function () {
+    const n = swap(needs, 'if("function"==typeof nextLine)n=String(nextLine(e)||"").trim();', 'if("function"==typeof nextLine)n=String(nextLine(e)||"").trim();if((e&&e.status)==="killed")n="Ready. Yes · Start / Stop stay human.";');
+    return n && nextFaceFaults(n, null);
+  }],
+  ["long line where the short default should be", function () {
+    const n = needs.replace("if(isPriority(card)){pick=LINE_CAP;if(okLine(card,pick))return pick}\n  return LINE_GENERIC;", "if(isPriority(card)){pick=LINE_CAP;if(okLine(card,pick))return pick}\n  return LINE_GENERIC + \" Please also confirm the long leftover notes and every ask body on this card before anything goes out.\";");
+    if (!n || n === needs) return null;
+    return nextFaceFaults(n, null);
+  }],
+  ["Kill line garbled with Nothing sent alone", function () {
+    const n = swap(needs, "/nothing went out/i.test(n)||", "");
+    return n && nextFaceFaults(n, null);
+  }]
 ];
 let mutCaught = 0;
 MUTANTS.forEach(function (m) {
