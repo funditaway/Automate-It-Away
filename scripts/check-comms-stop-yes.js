@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 require("./_env-guard");
-// Pipe Stop and owner Yes are recorded on the card so the existing timeline
-// can show them. A pipe stop is never labeled as a person Kill. Yes writes
-// one talk line, a repeat writes none, and a refused Yes writes nothing.
+// Pipe Stop is recorded on the card so the existing timeline can show it.
+// A pipe stop is never labeled as a person Kill. Yes adds no talk line
+// (accepted, refused 403, or refused 409). Old strings stay gone.
 // Usage: node scripts/check-comms-stop-yes.js
 //        node scripts/check-comms-stop-yes.js --behavior   (skip mutants)
 const fs = require("fs");
@@ -32,12 +32,15 @@ global.fetch = async function (url) {
 };
 
 const PIPE_STOP_STEP = "pipe-stop";
-const PIPE_STOP_TALK = "The pipe stopped this. Nothing went out.";
-const YES_TALK = "A person said Yes. Nothing was sent alone.";
+const PIPE_STOP_ACTOR = "A connected service";
+const PIPE_STOP_TALK = "A connected service stopped this. Nothing went out.";
+const OLD_STOP_TALK = "The pipe stopped this";
+const OLD_YES_TALK = "A person said Yes";
 const PERSON_KILL = "Stopped by a person (Kill). Nothing went out.";
 const SECRET = "SECRET_PIPE_REASON_9f3c";
-const OLD_PIPE = [PERSON_KILL, "Stopped by a person", "Stopped by a person (Kill)"];
-const OLD_YES = ["Marked sent.", "Shipped", "Owner confirmed", "charged", "paid", "sold", "money", "collect"];
+const SECRET_OVERWRITE = "SECRET_PIPE_X <b>";
+const OLD_PIPE = [PERSON_KILL, "Stopped by a person", "Stopped by a person (Kill)", OLD_STOP_TALK];
+const OLD_GONE = [OLD_STOP_TALK, OLD_YES_TALK];
 
 let failed = 0;
 function fail(msg) {
@@ -129,6 +132,23 @@ function wordingGone(text, olds, label, group) {
   });
 }
 
+function oldGone(text, group, label) {
+  const s = String(text || "");
+  OLD_GONE.forEach(function (old) {
+    check(group, s.indexOf(old) < 0, label + " does not contain old string " + JSON.stringify(old));
+  });
+}
+
+function visibleOf(T, job) {
+  if (!T || !job || typeof T.events !== "function") return "";
+  return T.events(job).map(function (e) { return (e.label || "") + "\n" + (e.quote || ""); }).join("\n");
+}
+
+function noVisiblePipe(T, job, group, label) {
+  const s = visibleOf(T, job);
+  check(group, !/\bpipe\b/i.test(s), label + " has no visible pipe in rendered talk/flow text");
+}
+
 async function behavior() {
   const hookSrc = read("api/hook.js");
   const jobsSrc = read("api/jobs.js");
@@ -138,28 +158,36 @@ async function behavior() {
     "hook.js imports markFlow from _engine (held file untouched)");
   check("source", hookSrc.indexOf('const PIPE_STOP_TALK = "' + PIPE_STOP_TALK + '";') >= 0,
     "hook.js has the exact pipe-stop talk string");
+  check("source", hookSrc.indexOf('const PIPE_STOP_ACTOR = "' + PIPE_STOP_ACTOR + '";') >= 0,
+    "hook.js has the exact actor label A connected service");
   check("source", hookSrc.indexOf('const PIPE_STOP_STEP = "' + PIPE_STOP_STEP + '";') >= 0,
     "hook.js has the pipe-stop flow step");
   check("hookFlow", hookSrc.indexOf("if (!alreadyStopFlow) markFlow(job, PIPE_STOP_STEP);") >= 0,
     "hook kill writes the pipe-stop flow once");
-  check("hookTalk", hookSrc.indexOf('if (!alreadyStopTalk) addTalk(job, "pipe", PIPE_STOP_TALK, "note", talk.extActor("pipe"));') >= 0,
-    "hook kill writes the fixed pipe talk from allowlisted pipe");
+  check("q20", hookSrc.indexOf("(f) => f && f.step === PIPE_STOP_STEP") >= 0,
+    "stop-flow guard keys on step pipe-stop");
+  check("hookTalk", /if \(!alreadyStopTalk\) addTalk\(job, [^,]+, PIPE_STOP_TALK/.test(hookSrc),
+    "hook kill writes the fixed pipe talk once");
+  check("q19", hookSrc.indexOf("(t) => t && t.text === PIPE_STOP_TALK") >= 0,
+    "stop-talk once-guard keys on the exact new stop string");
   check("hookTalk", !/addTalk\([^)]*body\.(reason|killReason|who|notes|text)/.test(hookSrc.split("if (event === \"kill\")")[1].split("if (event === \"hand\")")[0] || ""),
     "hook kill addTalk does not use raw request reason, who, notes, or text");
   check("hookLabel", hookSrc.indexOf('markFlow(job, "kill")') < 0,
     "hook.js does not mark a pipe stop as flow step kill");
-  check("yesTalk", jobsSrc.indexOf('const YES_TALK = "' + YES_TALK + '";') >= 0,
-    "jobs.js has the exact Yes talk string");
-  check("yesTalk", jobsSrc.indexOf('addTalk(job, actorName(person, body), YES_TALK, "note", actor)') >= 0,
-    "Yes success path writes the Yes talk line");
-  check("yesTalk", jobsSrc.indexOf('markFlow(job, "collect")') >= 0 && jobsSrc.indexOf('alreadyYesTalk') >= 0,
-    "Yes talk is on the markFlow collect success path");
-  check("yesIdempotent", jobsSrc.indexOf('addTalk(job, actorName(person, body), YES_TALK, "note", actor)') < 0
-    || jobsSrc.indexOf('if (!alreadyYesTalk) addTalk(job, actorName(person, body), YES_TALK, "note", actor);') >= 0,
-    "Yes addTalk is idempotent when present");
+  check("hookReason", hookSrc.indexOf("const ownerKilled = (job.flow || []).some((f) => f && f.step === \"kill\");") >= 0
+    && hookSrc.indexOf("if (!ownerKilled)") >= 0,
+    "pipe stop does not overwrite killReason after an owner Kill");
+  check("hookActor", hookSrc.indexOf("addTalk(job, PIPE_STOP_ACTOR,") >= 0 && hookSrc.indexOf("talk.extActor(PIPE_STOP_ACTOR)") >= 0,
+    "pipe stop talk uses actor label A connected service");
+  check("yesNoTalk", jobsSrc.indexOf("const YES_TALK") < 0 && jobsSrc.indexOf(OLD_YES_TALK) < 0,
+    "jobs.js has no YES_TALK constant and no old Yes talk string");
+  check("yesNoTalk", hookSrc.indexOf(OLD_YES_TALK) < 0,
+    "hook.js has no old Yes talk string");
+  check("source", jobsSrc.indexOf('markFlow(job, "collect")') >= 0,
+    "Yes still writes markFlow collect");
   wordingGone(PIPE_STOP_TALK, OLD_PIPE.concat([SECRET, "Owner kill", "Pipe said stop"]), "pipe-stop wording", "hookTalk");
-  wordingGone(YES_TALK, OLD_YES, "Yes wording", "yesTalk");
-  check("yesTalk", /said Yes/.test(YES_TALK) || /tapped Yes/.test(YES_TALK), "Yes talk says a person said Yes");
+  oldGone(hookSrc, "hookTalk", "hook.js source");
+  oldGone(jobsSrc, "yesNoTalk", "jobs.js source");
 
   const syntaxHook = spawnSync(process.execPath, ["--check", hookPath], { encoding: "utf8" });
   const syntaxJobs = spawnSync(process.execPath, ["--check", jobsPath], { encoding: "utf8" });
@@ -272,9 +300,11 @@ async function behavior() {
   check("hookTalk", !storedStop || talkTexts(storedStop).every((t) => t.indexOf(SECRET) < 0 && t.indexOf("attacker-name") < 0),
     "pipe stop talk has no request reason, name, or secret");
   const stopFrom = storedStop && (storedStop.thread || []).filter((t) => t && t.text === PIPE_STOP_TALK);
-  check("hookTalk", !storedStop || (stopFrom && stopFrom.length === 1 && stopFrom[0].from === "pipe" && stopFrom[0].actorKind === "ext"),
-    "pipe stop talk is from allowlisted pipe (ext)");
+  const stopActorRow = storedStop && (storedStop.thread || []).slice().reverse().find((t) => t && t.kind === "note");
+  check("hookActor", !storedStop || (stopActorRow && stopActorRow.from === PIPE_STOP_ACTOR && stopActorRow.actorLabel === PIPE_STOP_ACTOR && stopActorRow.actorKind === "ext"),
+    "pipe stop talk actor is A connected service (ext)");
   wordingGone((storedStop && talkTexts(storedStop).join("\n")) || "", OLD_PIPE.concat([SECRET]), "stored pipe talk", "hookTalk");
+  oldGone((storedStop && (talkTexts(storedStop).join("\n") + "\n" + JSON.stringify(storedStop.thread || []))) || "", "hookTalk", "stored pipe-stop card");
   check("hookMoney", !storedStop || storedStop.charged !== true, "pipe stop does not charge the card");
   check("hookMoney", snapOf(lib).indexOf('"money":' + JSON.stringify(JSON.parse(moneyBefore).money)) >= 0 || JSON.stringify(lib.mem.money) === JSON.stringify(JSON.parse(moneyBefore).money),
     "pipe stop writes no money row");
@@ -284,9 +314,12 @@ async function behavior() {
     const labels = ev.map((e) => e.label);
     const quotes = ev.map((e) => e.quote);
     check("hookTalk", quotes.filter((q) => q === PIPE_STOP_TALK).length === 1, "timeline quotes the pipe-stop line once");
+    check("hookActor", labels.filter((l) => l === PIPE_STOP_ACTOR + " added a note").length === 1, "timeline actor label is A connected service added a note");
     check("hookLabel", labels.every((l) => l !== PERSON_KILL && String(l).indexOf("Stopped by a person") < 0),
       "timeline does not label a pipe stop as a person Kill");
     wordingGone(labels.join("\n") + "\n" + quotes.join("\n"), OLD_PIPE, "timeline pipe-stop wording", "hookLabel");
+    oldGone(labels.join("\n") + "\n" + quotes.join("\n"), "hookTalk", "timeline pipe-stop text");
+    noVisiblePipe(T, storedStop, "hookActor", "a first pipe stop");
   }
 
   // Second pipe stop: still one flow/talk, still present, still killed, no un-kill.
@@ -306,6 +339,23 @@ async function behavior() {
   check("hookStay", storedAgain && lib.mem.jobs.filter((j) => j && j.id === stopId).length === 1,
     "a second pipe stop never removes the card");
 
+  // Q19: stop-talk once-guard keys on the exact new string, with other notes already on the card.
+  const noteStopId = "job_stop_with_notes";
+  const priorNotes = [
+    { from: "James", text: "Already on the card.", at: "2026-11-01T10:00:00.000Z", kind: "note" },
+    { from: "Sam", text: "A helper note.", at: "2026-11-01T10:01:00.000Z", kind: "note" }
+  ];
+  seed(noteStopId, { thread: priorNotes.slice() });
+  const noteStopped = await call(hook, "POST", { "x-workspace": slug }, { event: "kill", id: noteStopId, reason: SECRET }, {}, "/api/hook");
+  const storedNoteStop = lib.mem.jobs.find((j) => j && j.id === noteStopId);
+  check("hookStay", noteStopped.statusCode === 200 && !!storedNoteStop, "pipe stop on a card with notes still answers, got " + noteStopped.statusCode);
+  check("q19", !storedNoteStop || priorNotes.every((n) => talkTexts(storedNoteStop).indexOf(n.text) >= 0),
+    "pipe stop keeps the notes that were already on the card");
+  check("q19", !storedNoteStop || talkTexts(storedNoteStop).length === priorNotes.length + 1,
+    "the once-guard did not skip the stop line just because other notes were present");
+  oldGone((storedNoteStop && talkTexts(storedNoteStop).join("\n")) || "", "q19", "stop-with-notes talk");
+  if (T && storedNoteStop) noVisiblePipe(T, storedNoteStop, "hookActor", "pipe stop on a card with notes");
+
   // Collect / paid / sold still 409, no write.
   // eventOf maps "collect" to "update"; HOLD is triggered by paid/sold words (unchanged).
   for (const evName of ["paid", "sold", "item sold"]) {
@@ -320,56 +370,69 @@ async function behavior() {
     check("hookCollect", fetches.length === f1, evName + " sends nothing");
   }
 
-  // ---- Yes ----
+  // ---- Yes: adds no talk line, whether accepted, refused 403, or refused 409. ----
   const yesId = "job_yes_ok";
   seed(yesId);
   const moneyYes = JSON.stringify(lib.mem.money || []);
+  const yesThreadBefore = JSON.stringify(talkTexts(lib.mem.jobs.find((j) => j.id === yesId)));
   const f2 = fetches.length;
   const shipped = await call(jobs, "POST", owner, { action: "ship", id: yesId, provider: "webhook", confirm: true, amount: 0 }, {}, "/api/jobs");
   const storedYes = lib.mem.jobs.find((j) => j && j.id === yesId);
-  check("yesTalk", shipped.statusCode === 200 && storedYes && storedYes.status === "shipped",
+  check("yesNoTalk", shipped.statusCode === 200 && storedYes && storedYes.status === "shipped",
     "owner Yes (write-back) ships, got " + shipped.statusCode + " " + (storedYes && storedYes.status));
-  check("yesTalk", storedYes && countStep(storedYes, "collect") === 1, "Yes still writes markFlow collect");
-  check("yesTalk", storedYes && countTalk(storedYes, YES_TALK) === 1, "Yes writes exactly one talk line");
-  wordingGone((storedYes && talkTexts(storedYes).join("\n")) || "", OLD_YES.filter((w) => w !== "Shipped"), "stored Yes talk", "yesTalk");
-  // "Shipped" may still appear on job.log (pre-existing). It must not be the new talk line.
-  check("yesTalk", storedYes && !(storedYes.thread || []).some((t) => t && t.text === YES_TALK && /Shipped|charged|paid|Marked sent/i.test(t.text)),
-    "the Yes talk line itself has no old send or money wording");
+  check("yesNoTalk", storedYes && countStep(storedYes, "collect") === 1, "Yes still writes markFlow collect");
+  check("yesNoTalk", storedYes && JSON.stringify(talkTexts(storedYes)) === yesThreadBefore && talkTexts(storedYes).length === 0,
+    "accepted Yes adds no talk line");
+  oldGone((storedYes && talkTexts(storedYes).join("\n")) || "", "yesNoTalk", "stored accepted Yes talk");
   check("yesMoney", storedYes && storedYes.charged !== true, "Yes does not set charged");
+  check("yesMoney", storedYes && storedYes.sent !== true, "Yes does not set sent");
   check("yesMoney", JSON.stringify(lib.mem.money || []) === moneyYes, "Yes writes no money row");
   check("yesMoney", fetches.slice(f2).every((u) => u === HOOK_URL), "Yes only fires the desk write-back hook, no other send");
   if (shipped.body) {
     check("yesMoney", shipped.body.charged !== true && storedYes.charged !== true, "Yes reply does not say charged:true");
+    check("yesMoney", shipped.body.sent !== true, "Yes reply does not say sent:true");
   }
   if (T && storedYes) {
     const ev = T.events(storedYes);
     const quotes = ev.map((e) => e.quote);
-    check("yesTalk", quotes.filter((q) => q === YES_TALK).length === 1, "timeline quotes the Yes line once");
-    wordingGone(quotes.filter((q) => q === YES_TALK).join("\n"), OLD_YES, "timeline Yes wording", "yesTalk");
+    check("yesNoTalk", quotes.every((q) => q !== PIPE_STOP_TALK && String(q).indexOf(OLD_YES_TALK) < 0 && String(q).indexOf(OLD_STOP_TALK) < 0),
+      "timeline quotes no Yes talk line and no old stop/Yes strings");
+    oldGone(quotes.join("\n"), "yesNoTalk", "timeline accepted Yes");
   }
 
-  // Repeat Yes: no second talk line.
-  const yesCount1 = storedYes ? countTalk(storedYes, YES_TALK) : 0;
+  // Q18: accepted Yes on a card that already has notes still adds no talk line.
+  const yesNotedId = "job_yes_with_notes";
+  const yesPrior = [
+    { from: "James", text: "Already on the card.", at: "2026-11-01T10:00:00.000Z", kind: "note" }
+  ];
+  seed(yesNotedId, { thread: yesPrior.slice() });
+  const notedBefore = JSON.stringify(talkTexts(lib.mem.jobs.find((j) => j.id === yesNotedId)));
+  const shippedNoted = await call(jobs, "POST", owner, { action: "ship", id: yesNotedId, provider: "webhook", confirm: true, amount: 0 }, {}, "/api/jobs");
+  const storedNoted = lib.mem.jobs.find((j) => j && j.id === yesNotedId);
+  check("yesNoTalk", shippedNoted.statusCode === 200 && storedNoted && storedNoted.status === "shipped",
+    "accepted Yes on a card with notes still ships, got " + shippedNoted.statusCode);
+  check("yesNoTalk", storedNoted && JSON.stringify(talkTexts(storedNoted)) === notedBefore,
+    "accepted Yes on a card with notes adds no talk line");
+  oldGone((storedNoted && talkTexts(storedNoted).join("\n")) || "", "yesNoTalk", "accepted Yes with notes");
+
+  // Repeat Yes: still no talk line.
   const shipped2 = await call(jobs, "POST", owner, { action: "ship", id: yesId, provider: "webhook", confirm: true, amount: 0 }, {}, "/api/jobs");
   const storedYes2 = lib.mem.jobs.find((j) => j && j.id === yesId);
-  check("yesIdempotent", shipped2.statusCode === 200 && storedYes2 && countTalk(storedYes2, YES_TALK) === yesCount1,
-    "a repeat Yes writes no second talk line");
+  check("yesNoTalk", shipped2.statusCode === 200 && storedYes2 && JSON.stringify(talkTexts(storedYes2)) === yesThreadBefore,
+    "a repeat Yes still adds no talk line");
 
-  // Refused Yes: desk AI, stranger, helper-when-owner-required — no new talk.
+  // Refused Yes: desk AI, stranger, helper-when-owner-required, 409 no-confirm — no new talk.
   const aiId = "job_yes_ai";
   seed(aiId);
   const aiBefore = snapOf(lib);
-  // Try to present as the desk AI. If pin hashing does not accept 6161, this may 404; still must not write Yes talk.
   const aiShip = await call(jobs, "POST", { "x-workspace": slug, "x-pin": "6161" }, { action: "ship", id: aiId, provider: "webhook", confirm: true, amount: 0 }, {}, "/api/jobs");
   const storedAi = lib.mem.jobs.find((j) => j && j.id === aiId);
-  check("yesRefuse", countTalk(storedAi, YES_TALK) === 0, "a desk-AI Yes writes no Yes talk line");
+  check("yesNoTalk", JSON.stringify(talkTexts(storedAi)) === JSON.stringify([]), "a desk-AI Yes writes no talk line");
   if (aiShip.statusCode === 403 || aiShip.statusCode === 404) {
-    // 404 if the pin did not seat the AI; 403 if it did and was blocked. Either must not write the Yes line.
-    if (aiShip.statusCode === 403) check("yesRefuse", snapOf(lib) === aiBefore, "a refused desk-AI Yes is byte-identical");
-    else check("yesRefuse", countTalk(storedAi, YES_TALK) === 0 && storedAi.status !== "shipped", "an unseated desk-AI Yes does not ship or talk");
+    if (aiShip.statusCode === 403) check("yesNoTalk", snapOf(lib) === aiBefore, "a refused desk-AI Yes is byte-identical");
+    else check("yesNoTalk", talkTexts(storedAi).length === 0 && storedAi.status !== "shipped", "an unseated desk-AI Yes does not ship or talk");
   } else {
-    // If the synthetic AI seat did not authenticate, try stamping a known hashed pin from a join.
-    pass("desk-AI ship returned " + aiShip.statusCode + " (talk still absent: " + (countTalk(storedAi, YES_TALK) === 0) + ")");
+    pass("desk-AI ship returned " + aiShip.statusCode + " (talk still absent: " + (talkTexts(storedAi).length === 0) + ")");
   }
 
   // Stranger (no seat): missing-desk reply, byte-identical, no talk.
@@ -378,36 +441,118 @@ async function behavior() {
   const strangerBefore = snapOf(lib);
   const stranger = await call(jobs, "POST", { "x-workspace": slug }, { action: "ship", id: strangerId, provider: "webhook", confirm: true, amount: 0 }, {}, "/api/jobs");
   const storedStranger = lib.mem.jobs.find((j) => j && j.id === strangerId);
-  check("yesRefuse", [401, 403, 404].indexOf(stranger.statusCode) >= 0, "a stranger Yes is refused, got " + stranger.statusCode);
-  check("yesRefuse", snapOf(lib) === strangerBefore, "a stranger Yes is byte-identical");
-  check("yesRefuse", storedStranger && countTalk(storedStranger, YES_TALK) === 0, "a stranger Yes writes no talk");
+  check("yesNoTalk", [401, 403, 404].indexOf(stranger.statusCode) >= 0, "a stranger Yes is refused, got " + stranger.statusCode);
+  check("yesNoTalk", snapOf(lib) === strangerBefore, "a stranger Yes is byte-identical");
+  check("yesNoTalk", storedStranger && talkTexts(storedStranger).length === 0, "a stranger Yes writes no talk");
 
-  // Non-owner (helper) when an owner wait is on: no Yes talk. (Existing path may mark held.)
+  // Non-owner (helper) when an owner wait is on: 403, no Yes talk.
   const helpId = "job_yes_helper";
-  seed(helpId, { amount: 40 });
+  seed(helpId, { amount: 40, thread: [{ from: "James", text: "Queued note.", at: "2026-11-01T10:00:00.000Z", kind: "note" }] });
   shop.rules = (shop.rules || []).concat([{ id: "r_wait_owner", text: "Wait for the owner on any payment over $1." }]);
-  const helpBeforeTalk = countTalk(lib.mem.jobs.find((j) => j.id === helpId), YES_TALK);
-  const helpBefore = JSON.stringify((lib.mem.jobs.find((j) => j.id === helpId).thread || []).map((t) => t && t.text));
+  const helpBefore = JSON.stringify(talkTexts(lib.mem.jobs.find((j) => j.id === helpId)));
   const helpShip = await call(jobs, "POST", { "x-workspace": slug, "x-pin": "9191" }, { action: "ship", id: helpId, provider: "webhook", confirm: true, amount: 40 }, {}, "/api/jobs");
   const storedHelp = lib.mem.jobs.find((j) => j && j.id === helpId);
-  check("yesRefuse", helpShip.statusCode !== 200 || (storedHelp && storedHelp.status !== "shipped"),
-    "a non-owner Yes on an owner-wait card does not ship, got " + helpShip.statusCode + " " + (storedHelp && storedHelp.status));
-  check("yesRefuse", storedHelp && countTalk(storedHelp, YES_TALK) === helpBeforeTalk,
-    "a refused non-owner Yes writes no Yes talk line");
-  check("yesRefuse", JSON.stringify((storedHelp.thread || []).map((t) => t && t.text)) === helpBefore,
-    "a refused non-owner Yes does not append talk");
+  check("yesNoTalk", helpShip.statusCode === 403 || (helpShip.statusCode !== 200 || (storedHelp && storedHelp.status !== "shipped")),
+    "a non-owner Yes on an owner-wait card is refused, got " + helpShip.statusCode + " " + (storedHelp && storedHelp.status));
+  check("yesNoTalk", storedHelp && JSON.stringify(talkTexts(storedHelp)) === helpBefore,
+    "a refused 403 Yes writes no talk line");
 
-  // Out path (no write-back) must not gain the Yes collect talk; it already has its own line.
+  // Q05: refused Yes (owner, rule hit, no confirm -> 409 held) writes no talk line.
+  const hold409Id = "job_yes_409";
+  seed(hold409Id, { amount: 40, thread: [{ from: "James", text: "Queued note.", at: "2026-11-01T10:00:00.000Z", kind: "note" }] });
+  const hold409Before = JSON.stringify(talkTexts(lib.mem.jobs.find((j) => j.id === hold409Id)));
+  const snap409 = snapOf(lib);
+  const hold409 = await call(jobs, "POST", owner, { action: "ship", id: hold409Id, provider: "webhook", amount: 40 }, {}, "/api/jobs");
+  const stored409 = lib.mem.jobs.find((j) => j && j.id === hold409Id);
+  check("yesNoTalk", hold409.statusCode === 409, "a no-confirm Yes on an owner-wait card is 409, got " + hold409.statusCode);
+  check("yesNoTalk", stored409 && stored409.status !== "shipped", "a refused 409 Yes does not ship");
+  check("yesNoTalk", stored409 && JSON.stringify(talkTexts(stored409)) === hold409Before,
+    "a refused 409 Yes writes no talk line");
+  oldGone((stored409 && talkTexts(stored409).join("\n")) || "", "yesNoTalk", "refused 409 Yes talk");
+
+  // Out path (no write-back) keeps its existing line and does not gain a Yes collect talk.
   const outId = "job_yes_out";
   seed(outId);
   const connections = lib.mem.connections.filter((c) => c && c.id === "c_comms_stop_yes");
   connections.forEach((c) => { c.hook = ""; c.live = false; c.provider = "none"; });
   const outShip = await call(jobs, "POST", owner, { action: "ship", id: outId, confirm: true, amount: 0 }, {}, "/api/jobs");
   const storedOut = lib.mem.jobs.find((j) => j && j.id === outId);
-  check("yesTalk", outShip.statusCode === 200 && storedOut && storedOut.status === "out",
+  check("yesNoTalk", outShip.statusCode === 200 && storedOut && storedOut.status === "out",
     "Yes without write-back still goes out, got " + (storedOut && storedOut.status));
-  check("yesTalk", storedOut && countTalk(storedOut, YES_TALK) === 0, "the out path does not write the collect Yes talk line");
+  check("yesNoTalk", storedOut && talkTexts(storedOut).indexOf(OLD_YES_TALK) < 0 && talkTexts(storedOut).indexOf(PIPE_STOP_TALK) < 0,
+    "the out path does not write a collect Yes talk line");
+  oldGone((storedOut && talkTexts(storedOut).filter((t) => t !== "Sent off the desk. Confirm when it is done.").join("\n")) || "", "yesNoTalk", "out path extra talk");
   connections.forEach((c) => { c.hook = HOOK_URL; c.live = true; c.provider = "webhook"; });
+
+  // Q15: Yes after a pipe stop keeps the pipe-stop flow row and the stop talk line.
+  // (Yes after Kill may un-kill and fire the webhook — same on main; out of scope this slice.)
+  const stopThenYesId = "job_stop_then_yes";
+  seed(stopThenYesId);
+  const stopThen = await call(hook, "POST", { "x-workspace": slug }, { event: "kill", id: stopThenYesId, reason: SECRET }, {}, "/api/hook");
+  const midStopYes = lib.mem.jobs.find((j) => j && j.id === stopThenYesId);
+  const hadStopFlow = midStopYes && countStep(midStopYes, PIPE_STOP_STEP) === 1;
+  const hadStopTalk = midStopYes && countTalk(midStopYes, PIPE_STOP_TALK) === 1;
+  const yesAfterStop = await call(jobs, "POST", owner, { action: "ship", id: stopThenYesId, provider: "webhook", confirm: true, amount: 0 }, {}, "/api/jobs");
+  const storedStopYes = lib.mem.jobs.find((j) => j && j.id === stopThenYesId);
+  check("q15", !storedStopYes || yesAfterStop.statusCode, "Yes after a pipe stop still answers, got " + yesAfterStop.statusCode);
+  check("q15", !hadStopFlow || !storedStopYes || countStep(storedStopYes, PIPE_STOP_STEP) === 1, "Yes after a pipe stop keeps the pipe-stop flow row");
+  check("q15", !hadStopTalk || !storedStopYes || countTalk(storedStopYes, PIPE_STOP_TALK) === 1, "Yes after a pipe stop keeps the stop talk line");
+  if (T && storedStopYes) noVisiblePipe(T, storedStopYes, "hookActor", "Yes after a pipe stop");
+
+  // Q14 + killReason: pipe stop after an owner Kill keeps the person-Kill flow row and does not overwrite killReason.
+  const killThenStopId = "job_kill_then_stop";
+  seed(killThenStopId);
+  const ownerKill = await call(jobs, "POST", owner, { action: "kill", id: killThenStopId, confirm: true, killReason: "Owner stop — keep this." }, {}, "/api/jobs");
+  const midKill = lib.mem.jobs.find((j) => j && j.id === killThenStopId);
+  check("q14", !midKill || (midKill.status === "killed" && countStep(midKill, "kill") === 1),
+    "setup: owner Kill wrote the person-Kill flow row, got " + ownerKill.statusCode);
+  check("hookReason", !midKill || midKill.killReason === "Owner stop — keep this.", "setup: owner killReason is in place");
+  const pipeAfterKill = await call(hook, "POST", { "x-workspace": slug }, {
+    event: "kill",
+    id: killThenStopId,
+    reason: SECRET_OVERWRITE,
+    killReason: SECRET_OVERWRITE,
+    who: "attacker-name"
+  }, {}, "/api/hook");
+  const storedKillStop = lib.mem.jobs.find((j) => j && j.id === killThenStopId);
+  check("hookStay", pipeAfterKill.statusCode === 200 && !!storedKillStop, "pipe stop after an owner Kill answers, got " + pipeAfterKill.statusCode);
+  check("hookStay", !storedKillStop || storedKillStop.status === "killed", "pipe stop after an owner Kill leaves the card Stopped");
+  check("q14", !storedKillStop || countStep(storedKillStop, "kill") === 1, "pipe stop after an owner Kill keeps the person-Kill flow row");
+  const plainStopWrote = storedStop && countStep(storedStop, PIPE_STOP_STEP) === 1;
+  check("q20", !plainStopWrote || !storedKillStop || countStep(storedKillStop, PIPE_STOP_STEP) === 1,
+    "pipe stop after an owner Kill still writes the pipe-stop flow row");
+  check("hookReason", !storedKillStop || storedKillStop.killReason === "Owner stop — keep this.",
+    "pipe stop after an owner Kill does not overwrite killReason");
+  check("hookReason", !storedKillStop || String(storedKillStop.killReason || "").indexOf(SECRET_OVERWRITE) < 0,
+    "hostile pipe reason SECRET_PIPE_X <b> does not land in killReason");
+  check("hookTalk", !storedKillStop || countTalk(storedKillStop, PIPE_STOP_TALK) === 1, "pipe stop after an owner Kill still writes the stop talk line");
+  if (T && storedKillStop) {
+    const ev = T.events(storedKillStop);
+    const labels = ev.map((e) => e.label);
+    const quotes = ev.map((e) => e.quote);
+    const vis = labels.join("\n") + "\n" + quotes.join("\n");
+    check("q14", labels.filter((l) => l === PERSON_KILL).length === 1, "timeline still shows the person-Kill row after a later pipe stop");
+    const killQuotes = ev.filter((e) => e.label === PERSON_KILL).map((e) => e.quote || "");
+    check("hookReason", killQuotes.every((q) => q.indexOf(SECRET_OVERWRITE) < 0 && q.indexOf("SECRET_PIPE_X") < 0),
+      "person-Kill timeline quote does not show the hostile pipe reason");
+    noVisiblePipe(T, storedKillStop, "hookActor", "pipe stop after an owner Kill");
+  }
+
+  // Q20: stop-flow guard keys on step pipe-stop, on a card with other flow rows, including one after a Yes.
+  const yesThenStopId = "job_yes_then_stop";
+  seed(yesThenStopId);
+  const yesFirst = await call(jobs, "POST", owner, { action: "ship", id: yesThenStopId, provider: "webhook", confirm: true, amount: 0 }, {}, "/api/jobs");
+  const midYes = lib.mem.jobs.find((j) => j && j.id === yesThenStopId);
+  check("q20", !midYes || countStep(midYes, "collect") === 1,
+    "setup: Yes wrote a collect flow row, got " + yesFirst.statusCode);
+  const stopAfterYes = await call(hook, "POST", { "x-workspace": slug }, { event: "kill", id: yesThenStopId, reason: SECRET }, {}, "/api/hook");
+  const storedYesStop = lib.mem.jobs.find((j) => j && j.id === yesThenStopId);
+  check("hookStay", stopAfterYes.statusCode === 200 && !!storedYesStop, "pipe stop after Yes answers, got " + stopAfterYes.statusCode);
+  check("hookStay", !storedYesStop || countStep(storedYesStop, "collect") === 1, "pipe stop after Yes keeps the collect flow row");
+  check("q20", !plainStopWrote || !storedYesStop || countStep(storedYesStop, PIPE_STOP_STEP) === 1,
+    "pipe stop after Yes still writes a pipe-stop flow row (guard is not keyed on any flow row)");
+  check("hookTalk", !storedYesStop || countTalk(storedYesStop, PIPE_STOP_TALK) === 1, "pipe stop after Yes still writes the stop talk line");
+  if (T && storedYesStop) noVisiblePipe(T, storedYesStop, "hookActor", "pipe stop after Yes");
 
   try { fs.rmSync(store, { force: true }); } catch (e) {}
   if (failed) {
@@ -436,15 +581,22 @@ const MUTANTS = [
     name: "hook kill talk uses raw request reason",
     groups: ["hookTalk"],
     file: "api/hook.js",
-    from: "    if (!alreadyStopTalk) addTalk(job, \"pipe\", PIPE_STOP_TALK, \"note\", talk.extActor(\"pipe\"));",
-    to: "    if (!alreadyStopTalk) addTalk(job, body.who || \"pipe\", body.reason || body.killReason || PIPE_STOP_TALK, \"note\", talk.extActor(\"pipe\"));"
+    from: "    if (!alreadyStopTalk) addTalk(job, PIPE_STOP_ACTOR, PIPE_STOP_TALK, \"note\", talk.extActor(PIPE_STOP_ACTOR));",
+    to: "    if (!alreadyStopTalk) addTalk(job, PIPE_STOP_ACTOR, body.reason || body.killReason || PIPE_STOP_TALK, \"note\", talk.extActor(PIPE_STOP_ACTOR));"
   },
   {
     name: "hook kill always writes talk (no idempotent guard)",
     groups: ["hookTalk"],
     file: "api/hook.js",
-    from: "    if (!alreadyStopTalk) addTalk(job, \"pipe\", PIPE_STOP_TALK, \"note\", talk.extActor(\"pipe\"));",
-    to: "    addTalk(job, \"pipe\", PIPE_STOP_TALK, \"note\", talk.extActor(\"pipe\"));"
+    from: "    if (!alreadyStopTalk) addTalk(job, PIPE_STOP_ACTOR, PIPE_STOP_TALK, \"note\", talk.extActor(PIPE_STOP_ACTOR));",
+    to: "    addTalk(job, PIPE_STOP_ACTOR, PIPE_STOP_TALK, \"note\", talk.extActor(PIPE_STOP_ACTOR));"
+  },
+  {
+    name: "pipe stop talk uses pipe as the visible from",
+    groups: ["hookActor"],
+    file: "api/hook.js",
+    from: "    if (!alreadyStopTalk) addTalk(job, PIPE_STOP_ACTOR, PIPE_STOP_TALK, \"note\", talk.extActor(PIPE_STOP_ACTOR));",
+    to: "    if (!alreadyStopTalk) addTalk(job, \"pipe\", PIPE_STOP_TALK, \"note\", talk.extActor(\"pipe\"));"
   },
   {
     name: "hook kill deletes the card",
@@ -455,10 +607,10 @@ const MUTANTS = [
   },
   {
     name: "hook kill clears thread and flow",
-    groups: ["hookStay", "hookFlow", "hookTalk"],
+    groups: ["hookStay", "hookFlow", "hookTalk", "q14", "q15"],
     file: "api/hook.js",
-    from: "    if (!alreadyStopTalk) addTalk(job, \"pipe\", PIPE_STOP_TALK, \"note\", talk.extActor(\"pipe\"));",
-    to: "    if (!alreadyStopTalk) addTalk(job, \"pipe\", PIPE_STOP_TALK, \"note\", talk.extActor(\"pipe\"));\n    job.thread = [];\n    job.flow = [];"
+    from: "    if (!alreadyStopTalk) addTalk(job, PIPE_STOP_ACTOR, PIPE_STOP_TALK, \"note\", talk.extActor(PIPE_STOP_ACTOR));",
+    to: "    if (!alreadyStopTalk) addTalk(job, PIPE_STOP_ACTOR, PIPE_STOP_TALK, \"note\", talk.extActor(PIPE_STOP_ACTOR));\n    job.thread = [];\n    job.flow = [];"
   },
   {
     name: "hook kill un-kills the card",
@@ -475,53 +627,93 @@ const MUTANTS = [
     to: "    job.charged = true;\n    mem.money = (mem.money || []).concat([{ job: job.id, amount: 1, collect: true }]);\n    job.log = (job.log || []).concat([\"Pipe stop\"]);"
   },
   {
-    name: "Yes path drops the talk line",
-    groups: ["yesTalk"],
-    file: "api/jobs.js",
-    from: "      if (!alreadyYesTalk) addTalk(job, actorName(person, body), YES_TALK, \"note\", actor);\n",
-    to: ""
+    name: "pipe stop overwrites owner killReason",
+    groups: ["hookReason"],
+    file: "api/hook.js",
+    from: "    if (!ownerKilled) {\n      job.killReason = body.reason || body.killReason || \"Pipe said stop\";\n    }",
+    to: "    job.killReason = body.reason || body.killReason || \"Pipe said stop\";"
   },
   {
-    name: "Yes path always writes talk (no idempotent guard)",
-    groups: ["yesIdempotent"],
-    file: "api/jobs.js",
-    from: "      if (!alreadyYesTalk) addTalk(job, actorName(person, body), YES_TALK, \"note\", actor);",
-    to: "      addTalk(job, actorName(person, body), YES_TALK, \"note\", actor);"
+    name: "pipe stop removes person-Kill flow history",
+    groups: ["q14"],
+    file: "api/hook.js",
+    from: "    if (!alreadyStopFlow) markFlow(job, PIPE_STOP_STEP);",
+    to: "    job.flow = (job.flow || []).filter((f) => f && f.step !== \"kill\");\n    if (!alreadyStopFlow) markFlow(job, PIPE_STOP_STEP);"
   },
   {
-    name: "Yes talk uses Shipped money wording",
-    groups: ["yesTalk"],
+    name: "stop talk guard keyed on any note row",
+    groups: ["q19"],
+    file: "api/hook.js",
+    from: "(t) => t && t.text === PIPE_STOP_TALK",
+    to: "(t) => t && t.kind === \"note\""
+  },
+  {
+    name: "stop flow guard keyed on any flow row",
+    groups: ["q20"],
+    file: "api/hook.js",
+    from: "(f) => f && f.step === PIPE_STOP_STEP",
+    to: "(f) => !!f"
+  },
+  {
+    name: "Yes path adds a talk line",
+    groups: ["yesNoTalk"],
     file: "api/jobs.js",
-    from: "const YES_TALK = \"A person said Yes. Nothing was sent alone.\";",
-    to: "const YES_TALK = \"Shipped. Marked sent. A collect was charged.\";"
+    from: "      markFlow(job, \"collect\");\n      job.log = (job.log || []).concat([moneyNeedsOwner(amount, holdAt) ? \"Owner confirmed\" : \"Shipped\"]);",
+    to: "      markFlow(job, \"collect\");\n      addTalk(job, actorName(person, body), \"A person said Yes. Nothing was sent alone.\", \"note\", actor);\n      job.log = (job.log || []).concat([moneyNeedsOwner(amount, holdAt) ? \"Owner confirmed\" : \"Shipped\"]);"
+  },
+  {
+    name: "Yes removes pipe-stop flow and talk",
+    groups: ["q15"],
+    file: "api/jobs.js",
+    from: "      markFlow(job, \"collect\");\n      job.log = (job.log || []).concat([moneyNeedsOwner(amount, holdAt) ? \"Owner confirmed\" : \"Shipped\"]);",
+    to: "      markFlow(job, \"collect\");\n      job.flow = (job.flow || []).filter((f) => f && f.step !== \"pipe-stop\");\n      job.thread = (job.thread || []).filter((t) => t && t.text !== \"A connected service stopped this. Nothing went out.\");\n      job.log = (job.log || []).concat([moneyNeedsOwner(amount, holdAt) ? \"Owner confirmed\" : \"Shipped\"]);"
   },
   {
     name: "Yes path charges and writes money",
     groups: ["yesMoney"],
     file: "api/jobs.js",
-    from: "      if (!alreadyYesTalk) addTalk(job, actorName(person, body), YES_TALK, \"note\", actor);",
-    to: "      if (!alreadyYesTalk) addTalk(job, actorName(person, body), YES_TALK, \"note\", actor);\n      job.charged = true;\n      mem.money = (mem.money || []).concat([{ job: job.id, amount: job.amount, collect: true }]);"
+    from: "      markFlow(job, \"collect\");\n      job.log = (job.log || []).concat([moneyNeedsOwner(amount, holdAt) ? \"Owner confirmed\" : \"Shipped\"]);",
+    to: "      markFlow(job, \"collect\");\n      job.charged = true;\n      job.sent = true;\n      mem.money = (mem.money || []).concat([{ job: job.id, amount: job.amount, collect: true }]);\n      job.log = (job.log || []).concat([moneyNeedsOwner(amount, holdAt) ? \"Owner confirmed\" : \"Shipped\"]);"
   },
   {
-    name: "refused Yes still writes the talk line",
-    groups: ["yesRefuse"],
+    name: "refused 409 Yes writes a talk line",
+    groups: ["yesNoTalk"],
+    file: "api/jobs.js",
+    from: "      if ((stopHit || waitHit) && !body.confirm) {\n        job.status = \"held\"; job.amount = amount; job.rail = \"held\"; job.why = waitLine;\n",
+    to: "      if ((stopHit || waitHit) && !body.confirm) {\n        job.status = \"held\"; job.amount = amount; job.rail = \"held\"; job.why = waitLine;\n        addTalk(job, actorName(person, body), \"A person said Yes. Nothing was sent alone.\", \"note\", actor);\n"
+  },
+  {
+    name: "refused 403 Yes writes a talk line",
+    groups: ["yesNoTalk"],
+    file: "api/jobs.js",
+    from: "      if ((stopHit || waitHit) && shop && !isOwner(person)) {\n        job.status = \"held\"; job.amount = amount; job.rail = \"held\"; job.why = waitLine;\n",
+    to: "      if ((stopHit || waitHit) && shop && !isOwner(person)) {\n        job.status = \"held\"; job.amount = amount; job.rail = \"held\"; job.why = waitLine;\n        addTalk(job, actorName(person, body), \"A person said Yes. Nothing was sent alone.\", \"note\", actor);\n"
+  },
+  {
+    name: "refused desk-AI Yes writes a talk line",
+    groups: ["yesNoTalk"],
     file: "api/jobs.js",
     from: "      if (actorBlocked(person)) return res.status(403).json({ ok: false, error: \"Desk AIs never Yes themselves. No silent money or mail. A person taps Yes.\", never: ais.NEVER.slice(), job });",
-    to: "      if (actorBlocked(person)) { addTalk(job, actorName(person, body), YES_TALK, \"note\", actor); return res.status(403).json({ ok: false, error: \"Desk AIs never Yes themselves. No silent money or mail. A person taps Yes.\", never: ais.NEVER.slice(), job }); }"
+    to: "      if (actorBlocked(person)) { addTalk(job, actorName(person, body), \"A person said Yes. Nothing was sent alone.\", \"note\", actor); return res.status(403).json({ ok: false, error: \"Desk AIs never Yes themselves. No silent money or mail. A person taps Yes.\", never: ais.NEVER.slice(), job }); }"
   }
 ];
 
 const DROPS = [
   { name: "hookFlow", expect: ["hook kill without markFlow"] },
   { name: "hookTalk", expect: ["hook kill talk uses raw request reason", "hook kill always writes talk (no idempotent guard)"] },
-  { name: "hookLabel", expect: [] }, // person-kill flow is also hookFlow; with only hookLabel dropped, hookFlow still catches it
+  { name: "hookLabel", expect: [] },
   { name: "hookStay", expect: ["hook kill deletes the card", "hook kill un-kills the card"] },
   { name: "hookMoney", expect: ["hook kill writes a money charge"] },
-  { name: "yesTalk", expect: ["Yes path drops the talk line", "Yes talk uses Shipped money wording"] },
-  { name: "yesIdempotent", expect: ["Yes path always writes talk (no idempotent guard)"] },
-  { name: "yesMoney", expect: ["Yes path charges and writes money"] },
-  { name: "yesRefuse", expect: ["refused Yes still writes the talk line"] }
+  { name: "hookActor", expect: ["pipe stop talk uses pipe as the visible from"] },
+  { name: "hookReason", expect: ["pipe stop overwrites owner killReason"] },
+  { name: "q14", expect: ["pipe stop removes person-Kill flow history"] },
+  { name: "q15", expect: ["Yes removes pipe-stop flow and talk"] },
+  { name: "q19", expect: ["stop talk guard keyed on any note row"] },
+  { name: "q20", expect: ["stop flow guard keyed on any flow row"] },
+  { name: "yesNoTalk", expect: ["Yes path adds a talk line", "refused 409 Yes writes a talk line", "refused 403 Yes writes a talk line", "refused desk-AI Yes writes a talk line"] },
+  { name: "yesMoney", expect: ["Yes path charges and writes money"] }
 ];
+
 
 function applyMutant(m) {
   const full = path.join(root, m.file);
