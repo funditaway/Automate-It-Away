@@ -30,7 +30,7 @@
     return t.length > 60 ? t.slice(0, 57).replace(/\s+\S*$/, "") + "..." : t;
   }
   function killQuote(reason) {
-    var t = String(reason == null ? "" : reason).trim();
+    var t = String(reason == null ? "" : reason).replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
     if (!t || t === "Owner kill" || t === "Pipe said stop") return "";
     return short(t);
   }

@@ -106,8 +106,8 @@ async function suite(S) {
 // An api file this branch declares in the freeze pin, at that exact blob, is
 // the allowed jobs-mask change. Anything else under api/, plus legal.html and
 // card-timeline.js, still fails.
-const TIMELINE_PIN = "dd1479e8cc54b50577be1b1dcddde1a5bc2f7120";
-const MAIN_TIMELINE_PIN = "f0db4801ca0fff0ded57ba00c6f9c792970b3d94";
+const TIMELINE_PIN = "3cfb0a4bec3cd18ffb8d8930f1dd422d71a57af4";
+const OLD_TIMELINE_PINS = ["dd1479e8cc54b50577be1b1dcddde1a5bc2f7120", "f0db4801ca0fff0ded57ba00c6f9c792970b3d94"];
 const STRAY_TIMELINE_PIN = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 function undeclared(names, timelinePin) {
   const pin = Object.assign({ "card-timeline.js": timelinePin || TIMELINE_PIN }, require("./_api-freeze").PIN || {});
@@ -204,9 +204,11 @@ const MUTANTS = [
     const r = await suite(S);
     if (r.length) { caught++; console.log("ok mutant caught: " + name + " (" + r[0].slice(0, 110) + ")"); } else { console.log("FAIL mutant NOT caught: " + name); bad++; }
   }
-  const oldMainPin = undeclared(["card-timeline.js"], MAIN_TIMELINE_PIN);
-  if (!oldMainPin.length) { console.log("FAIL mutant NOT caught: old main card-timeline.js hash"); bad++; }
-  else console.log("ok mutant caught: old main card-timeline.js hash (" + oldMainPin[0] + ")");
+  OLD_TIMELINE_PINS.forEach(function (hash) {
+    const missed = undeclared(["card-timeline.js"], hash);
+    if (!missed.length) { console.log("FAIL mutant NOT caught: old card-timeline.js hash " + hash); bad++; }
+    else console.log("ok mutant caught: old card-timeline.js hash " + hash + " (" + missed[0] + ")");
+  });
   const strayPin = undeclared(["card-timeline.js"], STRAY_TIMELINE_PIN);
   if (!strayPin.length) { console.log("FAIL mutant NOT caught: stray card-timeline.js hash"); bad++; }
   else console.log("ok mutant caught: stray card-timeline.js hash (" + strayPin[0] + ")");

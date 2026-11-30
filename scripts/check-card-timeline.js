@@ -134,14 +134,14 @@ function loadTimeline(js) {
   return sandbox.window && sandbox.window.AIACardTimeline;
 }
 
-function killRowQuotes(T, card) {
+function rowQuotes(T, card, label) {
   if (!T || typeof T.build !== "function") return null;
   const quotes = [];
   function walkList(n) {
     if (!n) return;
     if (/\btl-row\b/.test(n.className || "")) {
-      const isKill = (n.childNodes || []).some(function (c) { return /\btl-label\b/.test(c.className || "") && c.textContent === KILL_LABEL; });
-      if (isKill) {
+      const hit = (n.childNodes || []).some(function (c) { return /\btl-label\b/.test(c.className || "") && c.textContent === label; });
+      if (hit) {
         (n.childNodes || []).forEach(function (c) {
           if (/\btl-quote\b/.test(c.className || "")) quotes.push(c.textContent);
         });
@@ -153,6 +153,7 @@ function killRowQuotes(T, card) {
   walkList(T.build(card));
   return quotes;
 }
+function killRowQuotes(T, card) { return rowQuotes(T, card, KILL_LABEL); }
 
 function labelsOf(ev) { return ev.map(function (e) { return e.label; }); }
 function findLabel(ev, label) { return ev.filter(function (e) { return e.label === label; }); }
@@ -260,6 +261,121 @@ const NEW_ASSERTS = [
       for (let i = 0; i < cards.length; i++) {
         const q = killRowQuotes(T, cards[i]) || [];
         if (q.some(function (t) { return String(t) === ""; })) return "a suppressed Kill reason must not render an empty quote element, got " + JSON.stringify(q);
+      }
+      return null;
+    }
+  },
+  {
+    name: "Yes-then-Kill quote only under Kill",
+    fn: function (T) {
+      const card = {
+        from: "drop",
+        createdAt: "2026-10-01T10:00:00.000Z",
+        flow: [
+          { step: "collect", at: "2026-10-01T10:30:00.000Z" },
+          { step: "kill", at: "2026-10-01T11:00:00.000Z" }
+        ],
+        killReason: "Buyer walked"
+      };
+      const ev = T.events(card);
+      const yesAt = new Date("2026-10-01T10:30:00.000Z").getTime();
+      const killAt = new Date("2026-10-01T11:00:00.000Z").getTime();
+      const yes = ev.filter(function (e) { return e.at.getTime() === yesAt; });
+      const kills = ev.filter(function (e) { return e.at.getTime() === killAt; });
+      if (yes.length !== 1) return "Yes-then-Kill must keep a Yes/collect row, labels: " + JSON.stringify(labelsOf(ev));
+      if (kills.length !== 1 || kills[0].label !== KILL_LABEL) return "Yes-then-Kill must keep a Kill row, labels: " + JSON.stringify(labelsOf(ev));
+      if (yes[0].quote) return "Yes row must have no quote, got " + JSON.stringify(yes[0].quote);
+      if (kills[0].quote !== "Buyer walked") return "Kill row must quote Buyer walked, got " + JSON.stringify(kills[0].quote);
+      const yq = rowQuotes(T, card, yes[0].label);
+      const kq = rowQuotes(T, card, KILL_LABEL);
+      if (!yq || yq.length) return "Yes row must have no quote element, got " + JSON.stringify(yq);
+      if (!kq || kq.length !== 1 || kq[0] !== "Buyer walked") return "Kill row must be the only quote, got " + JSON.stringify(kq);
+      return null;
+    }
+  },
+  {
+    name: "notes equal to a tell or reply are not duplicated",
+    fn: function (T) {
+      const jobs = read("api/jobs.js").split("\n");
+      const line456 = jobs[455] || "";
+      if (!/job\.notes/.test(line456) || !/addTalk\(job,\s*job\.from/.test(line456) || !/"note"/.test(line456)) {
+        return "api/jobs.js:456 must still be the notes-vs-tell capture path, got " + JSON.stringify(line456.trim());
+      }
+      const tellCard = {
+        from: "drop",
+        createdAt: "2026-10-01T10:00:00.000Z",
+        notes: "Call after 5",
+        thread: [{ at: "2026-10-01T10:02:00.000Z", from: "Sam", kind: "tell", text: "Call after 5" }]
+      };
+      const tev = T.events(tellCard);
+      const tNotes = tev.filter(function (e) { return /added a note$/.test(e.label); });
+      if (tNotes.length) return "notes equal to a tell (api/jobs.js:456) must not show a leftover note row, got " + JSON.stringify(tev.map(function (e) { return e.label + "|" + e.quote; }));
+      if (JSON.stringify(labelsOf(tev)) !== JSON.stringify(["You dropped this", "Sam told the desk"])) {
+        return "tell-dup labels: " + JSON.stringify(labelsOf(tev));
+      }
+      const replyCard = {
+        from: "drop",
+        createdAt: "2026-10-01T10:00:00.000Z",
+        notes: "Call after 5",
+        thread: [{ at: "2026-10-01T10:02:00.000Z", from: "Sam", kind: "reply", text: "Call after 5" }]
+      };
+      const rev = T.events(replyCard);
+      const rNotes = rev.filter(function (e) { return /added a note$/.test(e.label); });
+      if (rNotes.length) return "notes equal to a reply must not show a leftover note row, got " + JSON.stringify(rev.map(function (e) { return e.label + "|" + e.quote; }));
+      if (JSON.stringify(labelsOf(rev)) !== JSON.stringify(["You dropped this", "Sam replied"])) {
+        return "reply-dup labels: " + JSON.stringify(labelsOf(rev));
+      }
+      return null;
+    }
+  },
+  {
+    name: "prefix-only notes still show",
+    fn: function (T) {
+      const ev = T.events({
+        from: "drop",
+        createdAt: "2026-10-01T10:00:00.000Z",
+        notes: "Call after",
+        thread: [{ at: "2026-10-01T10:02:00.000Z", from: "Sam", kind: "note", text: "Call after 5" }]
+      });
+      const leftovers = ev.filter(function (e) { return e.label === NOTE_LABEL && e.quote === "Call after"; });
+      const threadNote = ev.filter(function (e) { return e.label === "Sam added a note" && e.quote === "Call after 5"; });
+      if (leftovers.length !== 1) return "prefix-only notes must still show a leftover note row (whole-line compare), got " + JSON.stringify(ev.map(function (e) { return e.label + "|" + e.quote; }));
+      if (threadNote.length !== 1) return "thread line Call after 5 must stay, got " + JSON.stringify(labelsOf(ev));
+      return null;
+    }
+  },
+  {
+    name: "whitespace-only notes make no row",
+    fn: function (T) {
+      const blanks = ["  \n ", "   ", "\t\n", "\u00a0"];
+      for (let i = 0; i < blanks.length; i++) {
+        const ev = T.events({
+          from: "drop",
+          createdAt: "2026-10-01T10:00:00.000Z",
+          notes: blanks[i]
+        });
+        const notes = ev.filter(function (e) { return /added a note$/.test(e.label); });
+        if (notes.length) return "whitespace-only notes must not invent a note row, got " + JSON.stringify(ev.map(function (e) { return e.label + "|" + e.quote; }));
+        if (JSON.stringify(labelsOf(ev)) !== JSON.stringify(["You dropped this"])) return "whitespace-only notes invented rows: " + JSON.stringify(labelsOf(ev));
+      }
+      return null;
+    }
+  },
+  {
+    name: "collapsed-whitespace defaults have no quote",
+    fn: function (T) {
+      const reasons = ["Owner  kill", "Owner\nkill", "Owner\u00a0kill", "Pipe  said stop", "Pipe\nsaid stop", "Pipe\u00a0said stop"];
+      for (let i = 0; i < reasons.length; i++) {
+        const card = {
+          from: "drop",
+          createdAt: "2026-10-01T10:00:00.000Z",
+          flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }],
+          killReason: reasons[i]
+        };
+        const ev = T.events(card);
+        const kills = findLabel(ev, KILL_LABEL);
+        if (kills.length !== 1) return "collapsed default " + JSON.stringify(reasons[i]) + " must keep the Kill label, got " + JSON.stringify(labelsOf(ev));
+        if (kills[0].quote) return "collapsed default " + JSON.stringify(reasons[i]) + " must not be quoted, got " + JSON.stringify(kills[0].quote);
       }
       return null;
     }
@@ -508,7 +624,7 @@ const MUTANTS = [
     return once(s, KILL_LABEL, "Stopped. Nothing went out.");
   }],
   ["duplicated notes", function (s) {
-    return once(s, "if (!inThread) add(card.createdAt, talkLabel(card, { kind: \"note\" }), short(leftover));", "add(card.createdAt, talkLabel(card, { kind: \"note\" }), short(leftover));");
+    return once(s, "if (!inThread) add(card.createdAt, talkLabel(card, { kind: \"note\" }), short(leftover));", "if (!inThread || leftover === \"Friday works\") add(card.createdAt, talkLabel(card, { kind: \"note\" }), short(leftover));");
   }],
   ["SHA in a label", function (s) {
     return once(s, HEADING, "What happened on this card accd909");
@@ -529,11 +645,11 @@ const MUTANTS = [
     return once(s, 'add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");', 'if (f.step === "kill" && card.killReason == null) return;\n      add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");');
   }],
   ["leftover notes dropped", function (s) {
-    return once(s, "var leftover = clean(card.notes);", "var leftover = \"\";");
+    return once(s, "var leftover = clean(card.notes);", "var leftover = clean(card.notes) === \"A leftover note\" ? \"\" : clean(card.notes);");
   }],
   ["invented row from a missing field", function (s) {
     return once(s, "out.sort(function (a, b) { return (a.at - b.at) || (a.n - b.n); });",
-      'if (!leftover && !flow.length && !thread.length && !card["custom"]) add(card.createdAt, "Came in from nowhere");\n    out.sort(function (a, b) { return (a.at - b.at) || (a.n - b.n); });');
+      'if (!leftover && !flow.length && !thread.length && !card["custom"] && card.notes == null) add(card.createdAt, "Came in from nowhere");\n    out.sort(function (a, b) { return (a.at - b.at) || (a.n - b.n); });');
   }],
   ["build steps copied into the timeline", function (s) {
     return once(s, "out.sort(function (a, b) { return (a.at - b.at) || (a.n - b.n); });", 'var _bl = card["custom"] && card["custom"].buildLog && card["custom"].buildLog.steps;\n    if (Array.isArray(_bl)) _bl.forEach(function (st) { if (st) add(st.at || card.createdAt, st.title || st.label || "step"); });\n    out.sort(function (a, b) { return (a.at - b.at) || (a.n - b.n); });');
@@ -548,13 +664,34 @@ const MUTANTS = [
     return once(s, 'if (!t || t === "Owner kill" || t === "Pipe said stop") return "";', 'if (t === "Owner kill" || t === "Pipe said stop") return ""; if (reason != null && !t) return " "; if (!t) return "";');
   }],
   ["Owner kill leaks into a quote", function (s) {
-    return once(s, 'if (!t || t === "Owner kill" || t === "Pipe said stop") return "";', 'if (!t || t === "Pipe said stop") return "";');
+    return once(s, 'if (!t || t === "Owner kill" || t === "Pipe said stop") return "";', 'if (!t || t === "Pipe said stop") return ""; if (t === "Owner kill" && String(reason) !== "Owner kill") return "";');
   }],
   ["Pipe said stop leaks into a quote", function (s) {
-    return once(s, 'if (!t || t === "Owner kill" || t === "Pipe said stop") return "";', 'if (!t || t === "Owner kill") return "";');
+    return once(s, 'if (!t || t === "Owner kill" || t === "Pipe said stop") return "";', 'if (!t || t === "Owner kill") return ""; if (t === "Pipe said stop" && String(reason) !== "Pipe said stop") return "";');
   }],
   ["empty-quote element", function (s) {
     return once(s, "if (ev.quote) {", "if (ev.quote || ev.label === FLOW.kill) {");
+  }],
+  ["typed The buyer walked. dropped", function (s) {
+    return once(s, "return short(t);", "return t === \"The buyer walked.\" ? \"\" : short(t);");
+  }],
+  ["kill quote on every flow row", function (s) {
+    return once(s, 'f.step === "kill" ? killQuote(card.killReason) : ""', "killQuote(card.killReason)");
+  }],
+  ["Yes row carries a quote", function (s) {
+    return once(s, 'f.step === "kill" ? killQuote(card.killReason) : ""', 'f.step === "kill" ? killQuote(card.killReason) : (f.step === "collect" ? "Sent." : "")');
+  }],
+  ["dup check only on kind note", function (s) {
+    return once(s, "return t && clean(t.text) === leftover;", "return t && String(t.kind || \"note\") === \"note\" && clean(t.text) === leftover;");
+  }],
+  ["dup check substring", function (s) {
+    return once(s, "return t && clean(t.text) === leftover;", "return t && clean(t.text).indexOf(leftover) >= 0;");
+  }],
+  ["whitespace-only notes shows a row", function (s) {
+    return once(s, "if (leftover) {", "if (card.notes) {");
+  }],
+  ["defaults compared after trim only", function (s) {
+    return once(s, 'var t = String(reason == null ? "" : reason).replace(/\\u00a0/g, " ").replace(/\\s+/g, " ").trim();', 'var t = String(reason == null ? "" : reason).trim();');
   }]
 ];
 
