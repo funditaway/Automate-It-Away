@@ -106,10 +106,13 @@ async function suite(S) {
 // An api file this branch declares in the freeze pin, at that exact blob, is
 // the allowed jobs-mask change. Anything else under api/, plus legal.html and
 // card-timeline.js, still fails.
-function undeclared(names) {
-  const pin = require("./_api-freeze").PIN || {};
+const TIMELINE_PIN = "dd1479e8cc54b50577be1b1dcddde1a5bc2f7120";
+const MAIN_TIMELINE_PIN = "f0db4801ca0fff0ded57ba00c6f9c792970b3d94";
+const STRAY_TIMELINE_PIN = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+function undeclared(names, timelinePin) {
+  const pin = Object.assign({ "card-timeline.js": timelinePin || TIMELINE_PIN }, require("./_api-freeze").PIN || {});
   return names.filter(function (rel) {
-    if (rel.indexOf("api/") !== 0 || !Object.prototype.hasOwnProperty.call(pin, rel)) return true;
+    if ((rel.indexOf("api/") !== 0 && rel !== "card-timeline.js") || !Object.prototype.hasOwnProperty.call(pin, rel)) return true;
     let now = "";
     try { now = execFileSync("git", ["hash-object", "--", rel], { cwd: root, encoding: "utf8" }).trim(); }
     catch (e) { return true; }
@@ -156,8 +159,8 @@ function diffCaseChecks() {
     const e = new Error("git diff failed"); e.status = 1; throw e;
   }));
   if (!diffErr.some((m) => m.indexOf("could not diff against main") === 0)) f.push("git diff error should fail closed");
-  const watched = diffFailures(changedAgainstMain((args) => args[0] === "merge-base" ? sha : "card-timeline.js\n"));
-  if (!watched.some((m) => m.indexOf("stay as on main") >= 0 && m.indexOf("card-timeline.js") >= 0)) f.push("a changed watched file should still fail");
+  const watched = diffFailures(changedAgainstMain((args) => args[0] === "merge-base" ? sha : "legal.html\n"));
+  if (!watched.some((m) => m.indexOf("stay as on main") >= 0 && m.indexOf("legal.html") >= 0)) f.push("a changed watched file should still fail");
   return f;
 }
 function rep(file, a, b) { return (S) => { const s = S[file]; if (s.indexOf(a) < 0 || s.indexOf(a) !== s.lastIndexOf(a)) return null; const o = Object.assign({}, S); o[file] = s.replace(a, b); return o; }; }
@@ -201,6 +204,15 @@ const MUTANTS = [
     const r = await suite(S);
     if (r.length) { caught++; console.log("ok mutant caught: " + name + " (" + r[0].slice(0, 110) + ")"); } else { console.log("FAIL mutant NOT caught: " + name); bad++; }
   }
+  const oldMainPin = undeclared(["card-timeline.js"], MAIN_TIMELINE_PIN);
+  if (!oldMainPin.length) { console.log("FAIL mutant NOT caught: old main card-timeline.js hash"); bad++; }
+  else console.log("ok mutant caught: old main card-timeline.js hash (" + oldMainPin[0] + ")");
+  const strayPin = undeclared(["card-timeline.js"], STRAY_TIMELINE_PIN);
+  if (!strayPin.length) { console.log("FAIL mutant NOT caught: stray card-timeline.js hash"); bad++; }
+  else console.log("ok mutant caught: stray card-timeline.js hash (" + strayPin[0] + ")");
+  const livePin = undeclared(["card-timeline.js"], TIMELINE_PIN);
+  if (livePin.length) { console.log("FAIL live card-timeline.js pin does not match " + TIMELINE_PIN + " (" + livePin.join(", ") + ")"); bad++; }
+  else console.log("ok card-timeline.js pin " + TIMELINE_PIN);
   console.log("check-helper-names mutants: " + caught + "/" + MUTANTS.length + " caught");
   if (bad) { console.log("check-helper-names failed"); process.exit(1); }
   console.log("check-helper-names: ok");

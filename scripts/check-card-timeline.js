@@ -111,10 +111,47 @@ const SHA_RE = /\b[0-9a-fA-F]{7,}\b/;
 const NOTE_LABEL = "You added a note";
 
 function loadTimeline(js) {
-  const sandbox = { window: {}, document: {}, Date: Date, Math: Math, String: String, Array: Array, isNaN: isNaN };
+  function el(tag) {
+    const node = { tagName: String(tag || "div").toLowerCase(), className: "", style: {}, childNodes: [], attrs: {}, _text: "" };
+    node.setAttribute = function (k, v) { this.attrs[k] = v; };
+    node.appendChild = function (c) { this.childNodes.push(c); return c; };
+    Object.defineProperty(node, "textContent", {
+      get: function () {
+        if (this.childNodes.length) return this.childNodes.map(function (c) { return c.textContent; }).join("");
+        return this._text;
+      },
+      set: function (v) { this._text = String(v == null ? "" : v); this.childNodes = []; }
+    });
+    Object.defineProperty(node, "innerHTML", {
+      get: function () { return this.textContent; },
+      set: function (v) { this.textContent = v; }
+    });
+    return node;
+  }
+  const sandbox = { window: {}, document: { createElement: el, getElementById: function () { return el("div"); } }, Date: Date, Math: Math, String: String, Array: Array, isNaN: isNaN };
   vm.createContext(sandbox);
   vm.runInContext(js, sandbox);
   return sandbox.window && sandbox.window.AIACardTimeline;
+}
+
+function killRowQuotes(T, card) {
+  if (!T || typeof T.build !== "function") return null;
+  const quotes = [];
+  function walkList(n) {
+    if (!n) return;
+    if (/\btl-row\b/.test(n.className || "")) {
+      const isKill = (n.childNodes || []).some(function (c) { return /\btl-label\b/.test(c.className || "") && c.textContent === KILL_LABEL; });
+      if (isKill) {
+        (n.childNodes || []).forEach(function (c) {
+          if (/\btl-quote\b/.test(c.className || "")) quotes.push(c.textContent);
+        });
+      }
+      return;
+    }
+    (n.childNodes || []).forEach(walkList);
+  }
+  walkList(T.build(card));
+  return quotes;
 }
 
 function labelsOf(ev) { return ev.map(function (e) { return e.label; }); }
@@ -125,33 +162,105 @@ const NEW_ASSERTS = [
   {
     name: "kill reason quoted",
     fn: function (T) {
-      const ev = T.events({
+      const card = {
         from: "drop",
         createdAt: "2026-10-01T10:00:00.000Z",
         flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }],
-        killReason: "Owner kill"
-      });
+        killReason: "The buyer walked."
+      };
+      const ev = T.events(card);
       const kills = findLabel(ev, KILL_LABEL);
       if (kills.length !== 1) return "flow kill + killReason must yield one Kill row, got " + JSON.stringify(labelsOf(ev));
-      if (kills[0].quote !== "Owner kill") return "Kill row must quote stored killReason, got " + JSON.stringify(kills[0].quote);
+      if (kills[0].quote !== "The buyer walked.") return "Kill row must quote the typed killReason, got " + JSON.stringify(kills[0].quote);
       const labs = labelsOf(ev);
       const want = ["You dropped this", KILL_LABEL];
       if (JSON.stringify(labs) !== JSON.stringify(want)) return "kill reason card labels: " + JSON.stringify(labs);
       if (ev[1].at < ev[0].at) return "kill reason card not oldest-first";
+      const q = killRowQuotes(T, card);
+      if (!q || q.length !== 1 || q[0] !== "The buyer walked.") return "typed killReason must appear as a quote element, got " + JSON.stringify(q);
       return null;
     }
   },
   {
-    name: "empty reason still Kill, empty quote",
+    name: "empty reason still Kill, no quote",
     fn: function (T) {
-      const ev = T.events({
+      const card = {
         from: "drop",
         createdAt: "2026-10-01T10:00:00.000Z",
         flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }]
-      });
+      };
+      const ev = T.events(card);
       const kills = findLabel(ev, KILL_LABEL);
       if (kills.length !== 1) return "flow kill with no killReason must still have the Kill label, got " + JSON.stringify(labelsOf(ev));
-      if (kills[0].quote !== "") return "flow kill with no killReason must have an empty quote, got " + JSON.stringify(kills[0].quote);
+      if (kills[0].quote) return "flow kill with no killReason must not set a quote, got " + JSON.stringify(kills[0].quote);
+      return null;
+    }
+  },
+  {
+    name: "Owner kill has no quote",
+    fn: function (T) {
+      const card = {
+        from: "drop",
+        createdAt: "2026-10-01T10:00:00.000Z",
+        flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }],
+        killReason: "Owner kill"
+      };
+      const ev = T.events(card);
+      const kills = findLabel(ev, KILL_LABEL);
+      if (kills.length !== 1) return "Owner kill must still have the Kill label, got " + JSON.stringify(labelsOf(ev));
+      if (kills[0].quote) return "default Owner kill must not be quoted, got " + JSON.stringify(kills[0].quote);
+      const padded = T.events(Object.assign({}, card, { killReason: "  Owner kill  " }));
+      const pk = findLabel(padded, KILL_LABEL);
+      if (pk.length !== 1 || pk[0].quote) return "trimmed Owner kill must not be quoted, got " + JSON.stringify(pk[0] && pk[0].quote);
+      return null;
+    }
+  },
+  {
+    name: "Pipe said stop has no quote",
+    fn: function (T) {
+      const card = {
+        from: "drop",
+        createdAt: "2026-10-01T10:00:00.000Z",
+        flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }],
+        killReason: "Pipe said stop"
+      };
+      const ev = T.events(card);
+      const kills = findLabel(ev, KILL_LABEL);
+      if (kills.length !== 1) return "Pipe said stop must still have the Kill label, got " + JSON.stringify(labelsOf(ev));
+      if (kills[0].quote) return "default Pipe said stop must not be quoted, got " + JSON.stringify(kills[0].quote);
+      return null;
+    }
+  },
+  {
+    name: "blank reason has no quote element",
+    fn: function (T) {
+      const cards = [
+        { from: "drop", createdAt: "2026-10-01T10:00:00.000Z", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }], killReason: "" },
+        { from: "drop", createdAt: "2026-10-01T10:00:00.000Z", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }], killReason: "   " }
+      ];
+      for (let i = 0; i < cards.length; i++) {
+        const ev = T.events(cards[i]);
+        const kills = findLabel(ev, KILL_LABEL);
+        if (kills.length !== 1) return "blank reason must still have the Kill label, got " + JSON.stringify(labelsOf(ev));
+        if (kills[0].quote) return "blank reason must not set a quote, got " + JSON.stringify(kills[0].quote);
+      }
+      return null;
+    }
+  },
+  {
+    name: "no empty quote element",
+    fn: function (T) {
+      const cards = [
+        { from: "drop", createdAt: "2026-10-01T10:00:00.000Z", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }] },
+        { from: "drop", createdAt: "2026-10-01T10:00:00.000Z", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }], killReason: "Owner kill" },
+        { from: "drop", createdAt: "2026-10-01T10:00:00.000Z", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }], killReason: "Pipe said stop" },
+        { from: "drop", createdAt: "2026-10-01T10:00:00.000Z", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }], killReason: "" },
+        { from: "drop", createdAt: "2026-10-01T10:00:00.000Z", flow: [{ step: "kill", at: "2026-10-01T11:00:00.000Z" }], killReason: "   " }
+      ];
+      for (let i = 0; i < cards.length; i++) {
+        const q = killRowQuotes(T, cards[i]) || [];
+        if (q.some(function (t) { return String(t) === ""; })) return "a suppressed Kill reason must not render an empty quote element, got " + JSON.stringify(q);
+      }
       return null;
     }
   },
@@ -338,10 +447,7 @@ function runNew(T, js, skip) {
 }
 
 // Behaviour on fake cards.
-const sandbox = { window: {}, document: {}, Date: Date, Math: Math, String: String, Array: Array, isNaN: isNaN };
-vm.createContext(sandbox);
-vm.runInContext(src, sandbox);
-const T = sandbox.window.AIACardTimeline;
+const T = loadTimeline(src);
 if (!T || typeof T.events !== "function") { fail("events() missing"); }
 else {
   if (T.events({}).length !== 0 || T.events(null).length !== 0) fail("empty card must have no events");
@@ -365,8 +471,11 @@ else {
   else pass("oldest first, plain labels, no made-up or untimed events");
   for (let i = 1; i < ev.length; i++) if (ev[i].at < ev[i - 1].at) fail("events not sorted oldest first");
   const existingKill = findLabel(ev, KILL_LABEL);
-  if (existingKill.length !== 1 || existingKill[0].quote !== "") fail("existing kill fixture must keep the Kill label and an empty quote");
-  else pass("existing kill fixture has empty quote");
+  if (existingKill.length !== 1 || existingKill[0].quote) fail("existing kill fixture must keep the Kill label and no quote");
+  else pass("existing kill fixture has no quote");
+  const existingKillQuotes = killRowQuotes(T, card);
+  if (!existingKillQuotes || existingKillQuotes.length) fail("existing kill fixture must not render a Kill quote element, got " + JSON.stringify(existingKillQuotes));
+  else pass("existing kill fixture has no Kill quote element");
 
   runNew(T, src).forEach(function (m) { fail(m); });
   if (!failed) NEW_ASSERTS.forEach(function (a) { pass(a.name); });
@@ -387,7 +496,7 @@ function once(s, a, b) {
 
 const MUTANTS = [
   ["dropped reason", function (s) {
-    return once(s, 'add(f.at, FLOW[f.step], f.step === "kill" ? short(card.killReason) : "");', "add(f.at, FLOW[f.step]);");
+    return once(s, 'add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");', "add(f.at, FLOW[f.step]);");
   }],
   ["invented Kill (status killed with no flow)", function (s) {
     return once(s, 'add(card.createdAt, madeLabel(card.from));', 'add(card.createdAt, madeLabel(card.from)); if (card["status"] === "killed") add(card.createdAt, FLOW.kill, short(card.killReason));');
@@ -417,7 +526,7 @@ const MUTANTS = [
     return once(s, 'var box = document.createElement("div");', 'var box = document.createElement("button");');
   }],
   ["empty-reason Kill dropped", function (s) {
-    return once(s, 'add(f.at, FLOW[f.step], f.step === "kill" ? short(card.killReason) : "");', 'if (f.step === "kill" && !clean(card.killReason)) return;\n      add(f.at, FLOW[f.step], f.step === "kill" ? short(card.killReason) : "");');
+    return once(s, 'add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");', 'if (f.step === "kill" && card.killReason == null) return;\n      add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");');
   }],
   ["leftover notes dropped", function (s) {
     return once(s, "var leftover = clean(card.notes);", "var leftover = \"\";");
@@ -434,6 +543,18 @@ const MUTANTS = [
   }],
   ["Nothing yet. changed", function (s) {
     return once(s, EMPTY, "Nothing here.");
+  }],
+  ["blank reason leaks into a quote", function (s) {
+    return once(s, 'if (!t || t === "Owner kill" || t === "Pipe said stop") return "";', 'if (t === "Owner kill" || t === "Pipe said stop") return ""; if (reason != null && !t) return " "; if (!t) return "";');
+  }],
+  ["Owner kill leaks into a quote", function (s) {
+    return once(s, 'if (!t || t === "Owner kill" || t === "Pipe said stop") return "";', 'if (!t || t === "Pipe said stop") return "";');
+  }],
+  ["Pipe said stop leaks into a quote", function (s) {
+    return once(s, 'if (!t || t === "Owner kill" || t === "Pipe said stop") return "";', 'if (!t || t === "Owner kill") return "";');
+  }],
+  ["empty-quote element", function (s) {
+    return once(s, "if (ev.quote) {", "if (ev.quote || ev.label === FLOW.kill) {");
   }]
 ];
 

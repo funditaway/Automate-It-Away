@@ -29,6 +29,11 @@
     var t = clean(text);
     return t.length > 60 ? t.slice(0, 57).replace(/\s+\S*$/, "") + "..." : t;
   }
+  function killQuote(reason) {
+    var t = String(reason == null ? "" : reason).trim();
+    if (!t || t === "Owner kill" || t === "Pipe said stop") return "";
+    return short(t);
+  }
   function madeLabel(from) {
     var f = clean(from).toLowerCase();
     if (!f || f === "drop" || f === "desk" || f === "desk-chat" || f === "you" || f === "onboard") return "You dropped this";
@@ -100,7 +105,7 @@
         flowFollow = true;
         if (hasFollowTalk) return;
       }
-      add(f.at, FLOW[f.step], f.step === "kill" ? short(card.killReason) : "");
+      add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");
     });
     if (card.doneAt && !flowFollow && !hasFollowTalk) add(card.doneAt, card.doneHow === "hand" ? "Marked done by hand" : "Marked done");
     if (card.priorityAt) add(card.priorityAt, "Put on the cap");
