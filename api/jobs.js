@@ -10,6 +10,9 @@ const { applyHandoff, applyDeskAiDraft, stampDeskAi, agentDraft } = require("./_
 const jobMask = require("./_job-mask");
 const talk = require("./_talk");
 
+// Yes talk line: a person said Yes. It does not say money moved or that a send happened.
+const YES_TALK = "A person said Yes. Nothing was sent alone.";
+
 function namedWorkspace(req) {
   const raw = req.headers["x-workspace"] || (req.query && req.query.workspace);
   if (raw == null || !String(raw).trim()) return "";
@@ -912,6 +915,8 @@ module.exports = async function handler(req, res) {
       job.rail = moneyNeedsOwner(amount, holdAt) ? "owner-confirmed" : "sent";
       job.step = "Collect";
       markFlow(job, "collect");
+      const alreadyYesTalk = (job.thread || []).some((row) => row && row.text === YES_TALK);
+      if (!alreadyYesTalk) addTalk(job, actorName(person, body), YES_TALK, "note", actor);
       job.log = (job.log || []).concat([moneyNeedsOwner(amount, holdAt) ? "Owner confirmed" : "Shipped"]);
       // Collect is on HOLD: Ship never writes a money row.
       log(pipe ? pipe.label : "Desk AI", "Shipped · " + job.title, "OK", workspace);
