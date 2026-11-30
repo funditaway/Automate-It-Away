@@ -3,6 +3,10 @@
 (function () {
   var AI_FROM = /^(grok|desk ai|desk-ai|then|worker|engine|agent)$/i;
   function clean(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
+  // Mirror api/_talk.js:13-15 (clip) and :124 (talkEntry text length 500).
+  function clip(v, n) {
+    return String(v == null ? "" : v).slice(0, n);
+  }
   function whenOf(at) {
     if (!at) return null;
     var d = new Date(at);
@@ -28,6 +32,11 @@
   function short(text) {
     var t = clean(text);
     return t.length > 60 ? t.slice(0, 57).replace(/\s+\S*$/, "") + "..." : t;
+  }
+  function killQuote(reason) {
+    var t = String(reason == null ? "" : reason).replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    if (!t || t === "Owner kill" || t === "Pipe said stop") return "";
+    return short(t);
   }
   function madeLabel(from) {
     var f = clean(from).toLowerCase();
@@ -80,6 +89,11 @@
       if (kind === "reply") talkReplies[clean(t.text)] = true;
       add(t.at, talkLabel(card, t), short(t.text));
     });
+    var leftover = clean(clip(card.notes, 500));
+    if (leftover) {
+      var inThread = thread.some(function (t) { return t && clean(t.text) === leftover; });
+      if (!inThread) add(card.createdAt, talkLabel(card, { kind: "note" }), short(leftover));
+    }
     replies.forEach(function (r) {
       if (!r || !r.text || talkReplies[clean(r.text)]) return;
       add(r.at, who(r.from) + " replied", short(r.text));
@@ -95,7 +109,7 @@
         flowFollow = true;
         if (hasFollowTalk) return;
       }
-      add(f.at, FLOW[f.step]);
+      add(f.at, FLOW[f.step], f.step === "kill" ? killQuote(card.killReason) : "");
     });
     if (card.doneAt && !flowFollow && !hasFollowTalk) add(card.doneAt, card.doneHow === "hand" ? "Marked done by hand" : "Marked done");
     if (card.priorityAt) add(card.priorityAt, "Put on the cap");
