@@ -80,6 +80,11 @@
       if (kind === "reply") talkReplies[clean(t.text)] = true;
       add(t.at, talkLabel(card, t), short(t.text));
     });
+    var leftover = clean(card.notes);
+    if (leftover) {
+      var inThread = thread.some(function (t) { return t && clean(t.text) === leftover; });
+      if (!inThread) add(card.createdAt, talkLabel(card, { kind: "note" }), short(leftover));
+    }
     replies.forEach(function (r) {
       if (!r || !r.text || talkReplies[clean(r.text)]) return;
       add(r.at, who(r.from) + " replied", short(r.text));
@@ -95,7 +100,7 @@
         flowFollow = true;
         if (hasFollowTalk) return;
       }
-      add(f.at, FLOW[f.step]);
+      add(f.at, FLOW[f.step], f.step === "kill" ? short(card.killReason) : "");
     });
     if (card.doneAt && !flowFollow && !hasFollowTalk) add(card.doneAt, card.doneHow === "hand" ? "Marked done by hand" : "Marked done");
     if (card.priorityAt) add(card.priorityAt, "Put on the cap");
