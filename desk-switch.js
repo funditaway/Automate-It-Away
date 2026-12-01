@@ -348,6 +348,114 @@
     return n.qualify;
   }
 
+  // Named queues: a set of desks with a name, kept on this phone only (aia_queues).
+  // Each row is { id, name, slugs }. No pin, token, or seat is stored here, and nothing is sent.
+  var QUEUES_KEY = "aia_queues";
+  var QUEUE_MAX = 12;
+  var QUEUE_NAME_MAX = 40;
+
+  function queueName(s) {
+    return String(s == null ? "" : s)
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, QUEUE_NAME_MAX)
+      .trim();
+  }
+
+  function queueSlugs(rows) {
+    var out = [];
+    var seen = {};
+    (Array.isArray(rows) ? rows : []).forEach(function (s) {
+      var slug = slugify(s);
+      if (!slug || seen[slug]) return;
+      seen[slug] = true;
+      out.push(slug);
+    });
+    return out;
+  }
+
+  function queueId(s) {
+    return String(s == null ? "" : s).replace(/[^a-z0-9-]/g, "").slice(0, 24);
+  }
+
+  function cleanQueue(q) {
+    if (!q || typeof q !== "object") return null;
+    var id = queueId(q.id);
+    var name = queueName(q.name);
+    var slugs = queueSlugs(q.slugs);
+    if (!id || !name || !slugs.length) return null;
+    return { id: id, name: name, slugs: slugs };
+  }
+
+  function queues() {
+    var rows = [];
+    try {
+      rows = JSON.parse((store && store.getItem(QUEUES_KEY)) || "[]");
+    } catch (e) {
+      rows = [];
+    }
+    if (!Array.isArray(rows)) return [];
+    var out = [];
+    var seen = {};
+    rows.forEach(function (q) {
+      var row = cleanQueue(q);
+      if (!row || seen[row.id] || out.length >= QUEUE_MAX) return;
+      seen[row.id] = true;
+      out.push(row);
+    });
+    return out;
+  }
+
+  function writeQueues(rows) {
+    if (!store) return;
+    store.setItem(QUEUES_KEY, JSON.stringify(rows.map(cleanQueue).filter(Boolean)));
+  }
+
+  function findQueue(id) {
+    id = queueId(id);
+    if (!id) return null;
+    var rows = queues();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].id === id) return rows[i];
+    }
+    return null;
+  }
+
+  // Save a named queue. Refuses a blank name ("name"), no desks ("desks"), or a 13th queue ("full").
+  // The same name again (any case) replaces that queue's desks instead of adding a second row.
+  function saveQueue(q) {
+    var name = queueName(q && q.name);
+    var slugs = queueSlugs(q && q.slugs);
+    if (!name) return { ok: false, error: "name" };
+    if (!slugs.length) return { ok: false, error: "desks" };
+    var rows = queues();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].name.toLowerCase() === name.toLowerCase()) {
+        rows[i] = { id: rows[i].id, name: name, slugs: slugs };
+        writeQueues(rows);
+        return { ok: true, queue: rows[i] };
+      }
+    }
+    if (rows.length >= QUEUE_MAX) return { ok: false, error: "full" };
+    var id = "";
+    for (var n = 0; !id || findQueue(id); n++) {
+      id = queueId("q" + Date.now().toString(36) + (n ? "-" + n : ""));
+    }
+    var row = { id: id, name: name, slugs: slugs };
+    rows.push(row);
+    writeQueues(rows);
+    return { ok: true, queue: row };
+  }
+
+  // Forget only removes the named queue from this phone. Desks, seats and cards are untouched.
+  function forgetQueue(id) {
+    id = queueId(id);
+    var rows = queues().filter(function (q) { return q.id !== id; });
+    writeQueues(rows);
+    return rows;
+  }
+
   remember();
 
   root.AIADesks = {
@@ -378,7 +486,13 @@
     slugify: slugify,
     defaultNouns: defaultNouns,
     nounsOf: nounsOf,
-    stepNoun: stepNoun
+    stepNoun: stepNoun,
+    queues: queues,
+    findQueue: findQueue,
+    saveQueue: saveQueue,
+    forgetQueue: forgetQueue,
+    queueName: queueName,
+    QUEUE_MAX: QUEUE_MAX
   };
   root.AIADeskSwitch = root.AIADesks;
 })(typeof window !== "undefined" ? window : globalThis);

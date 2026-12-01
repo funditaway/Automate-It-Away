@@ -8,13 +8,32 @@
    GET /api/jobs?workspace=<slug>. One desk uses that same workspace read on this session.
    A failed read never looks empty: a 500, a network error, or no answer within QUEUE_WAIT_MS
    shows "Couldn't load your Queue. Try again." with a Try again button that runs the load again.
-   "Nothing waiting" shows only after every read answered 200 with zero open cards. */
+   "Nothing waiting" shows only after every read answered 200 with zero open cards.
+   Named queues: a set of desks with a name, kept on this phone (AIADesks.queues, aia_queues).
+   Opening one calls GET /api/jobs?desks=slug-a,slug-b on the account session. If that read is not ok
+   (one bad slug refuses the whole list), each desk still on the account list is read with
+   GET /api/jobs?workspace=<slug>; a refused or missing desk shows the "some cards may be missing" line.
+   Opening a queue never changes the working desk (aia_ws) and never posts anything. */
 (function () {
   var ALL_BANNER = "Every desk in this Queue.";
   var LOGIN_REPLY_KEY = "aia_queue_login_reply";
   var desks = [];
   var cards = [];
   var mode = "all";
+  var openQueue = null;    // the named queue on screen: { id, name, slugs }, or null
+  var nameSheet = null;    // the open "Name this queue" form: { picked: { slug: true } }
+  var NAME_OPEN = "Name these desks";
+  var NAME_HEAD = "Name this queue";
+  var NAME_HINT = "For example, Front counter";
+  var NAME_HELP = "A queue is a set of desks. It stays on this phone. Nothing is sent.";
+  var NAME_SAVE = "Save";
+  var NAME_CANCEL = "Cancel";
+  var NAME_FORGET = "Forget this queue";
+  var NAME_ERRORS = {
+    name: "Give this a name.",
+    desks: "Pick at least one desk.",
+    full: "This phone already has 12 queues."
+  };
   var loadGen = 0;
   // About 8 seconds, in line with the 7-second health wait on /create and /history.
   var QUEUE_WAIT_MS = 8000;
@@ -93,9 +112,54 @@
     try { url = new URL(location.href); } catch (e) { return; }
     if (slug) url.searchParams.set("workspace", slug);
     else url.searchParams.delete("workspace");
+    url.searchParams.delete("desks");
     var next = url.pathname + url.search + url.hash;
     var now = location.pathname + location.search + location.hash;
     if (next !== now) history.pushState({ queueWorkspace: slug || "" }, "", next);
+  }
+
+  // Named queues need the account session (the same one All desks uses). A desk-code-only phone,
+  // or a page without the phone list helpers, never sees them.
+  function queuesOn() {
+    var tok = "";
+    try { tok = localStorage.getItem("aia_session") || ""; } catch (e) {}
+    return !!tok && !!(window.AIADesks && AIADesks.queues && AIADesks.saveQueue && AIADesks.forgetQueue);
+  }
+
+  function savedQueues() {
+    if (!queuesOn()) return [];
+    try { return AIADesks.queues() || []; } catch (e) { return []; }
+  }
+
+  function queueById(id) {
+    var rows = savedQueues();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].id === id) return rows[i];
+    }
+    return null;
+  }
+
+  // ?desks=slug-a,slug-b names an open queue only when it matches a queue saved on this phone.
+  function readQueueParam() {
+    var raw = "";
+    try { raw = new URLSearchParams(location.search).get("desks") || ""; } catch (e) { return null; }
+    if (!raw || raw === "all") return null;
+    var want = raw.split(",").map(slugify).filter(Boolean).join(",");
+    var rows = savedQueues();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].slugs.join(",") === want) return rows[i];
+    }
+    return null;
+  }
+
+  function writeQueueUrl(q) {
+    var url;
+    try { url = new URL(location.href); } catch (e) { return; }
+    url.searchParams.delete("workspace");
+    url.searchParams.set("desks", q.slugs.join(","));
+    var next = url.pathname + url.search + url.hash;
+    var now = location.pathname + location.search + location.hash;
+    if (next !== now) history.pushState({ queueDesks: q.slugs.join(",") }, "", next);
   }
 
   function plainStatus(s) {
@@ -341,6 +405,15 @@
       "#queue-all-cards [data-queue-error] p{font-size:15px;margin:0 0 12px}" +
       "#queue-all-cards [data-queue-retry]{min-height:44px;padding:10px 18px;border-radius:999px;font-weight:800;cursor:pointer}" +
       "#queue-desk-picker[hidden]{display:none!important}" +
+      "#queue-named{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 0}" +
+      "#queue-named-sheet{background:var(--card,#fff);border:1px solid var(--line,#d5e0e0);border-radius:14px;padding:14px;margin:10px 0 0}" +
+      "#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}" +
+      "#queue-named-sheet input{width:100%;min-height:44px;box-sizing:border-box;border:1px solid var(--line,#d5e0e0);border-radius:10px;padding:8px 12px;font:inherit}" +
+      "#queue-named-sheet .meta{font-size:13px;color:var(--muted,#5c6b73);margin:6px 0 10px}" +
+      "#queue-named-sheet .queue-named-desks,#queue-named-sheet .queue-named-actions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}" +
+      "#queue-named-sheet button[aria-pressed=true]{background:#0d6b6b;color:#fff;border-color:#0d6b6b}" +
+      "#queue-named-sheet [data-queue-named-error]{font-weight:700;margin:0 0 10px}" +
+      "#queue-named-sheet [data-queue-named-error][hidden]{display:none!important}" +
       "#queue-live-status{font-size:13px;color:var(--muted,#5c6b73);margin:0 0 8px}" +
       "#queue-live-status[hidden]{display:none!important}" +
       "html.queue-signed-out main > :not(h1):not(#queue-all-cards){display:none!important}" +
@@ -359,6 +432,7 @@
   }
 
   function bannerText() {
+    if (openQueue) return openQueue.name + " in this queue.";
     if (mode === "all") return ALL_BANNER;
     var row = deskBySlug(mode);
     var name = (row && row.name) || mode || "This desk";
@@ -445,6 +519,150 @@
         box.appendChild(pause);
       }
     });
+    paintNamed();
+  }
+
+  function namedButton(attr, value, text) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute(attr, value);
+    b.textContent = text;
+    return b;
+  }
+
+  // The named queues row under the desk picker: one chip per saved queue (the name as typed, as text),
+  // Name these desks, and Forget this queue while one is open. The name form stays put while it is open.
+  function paintNamed() {
+    var picker = document.getElementById("queue-desk-picker");
+    if (!picker) return;
+    var row = document.getElementById("queue-named");
+    if (!queuesOn()) {
+      if (row && row.parentNode) row.parentNode.removeChild(row);
+      closeNameSheet();
+      return;
+    }
+    if (!row) {
+      row = document.createElement("div");
+      row.id = "queue-named";
+      picker.appendChild(row);
+    }
+    row.replaceChildren();
+    savedQueues().forEach(function (q) {
+      var chip = namedButton("data-queue-named", q.id, q.name);
+      if (openQueue && openQueue.id === q.id) chip.className = "on";
+      row.appendChild(chip);
+    });
+    if (desks.length) row.appendChild(namedButton("data-queue-name-open", "1", NAME_OPEN));
+    if (openQueue) row.appendChild(namedButton("data-queue-forget", openQueue.id, NAME_FORGET));
+  }
+
+  function closeNameSheet() {
+    nameSheet = null;
+    var el = document.getElementById("queue-named-sheet");
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function openNameSheet() {
+    if (!queuesOn() || !desks.length) return;
+    closeNameSheet();
+    var picked = {};
+    if (openQueue) openQueue.slugs.forEach(function (s) { picked[s] = true; });
+    else if (mode !== "all" && deskBySlug(mode)) picked[mode] = true;
+    else desks.forEach(function (d) { picked[d.slug] = true; });
+    nameSheet = { picked: picked };
+    var wrap = document.createElement("div");
+    wrap.id = "queue-named-sheet";
+    var head = document.createElement("h2");
+    head.textContent = NAME_HEAD;
+    var input = document.createElement("input");
+    input.type = "text";
+    input.id = "queue-named-name";
+    input.setAttribute("maxlength", "40");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("aria-label", NAME_HEAD);
+    input.setAttribute("placeholder", NAME_HINT);
+    var help = document.createElement("p");
+    help.className = "meta";
+    help.textContent = NAME_HELP;
+    var list = document.createElement("div");
+    list.className = "queue-named-desks";
+    desks.forEach(function (d) {
+      var b = namedButton("data-queue-name-pick", d.slug, d.name || d.slug);
+      b.setAttribute("aria-pressed", picked[d.slug] ? "true" : "false");
+      list.appendChild(b);
+    });
+    var err = document.createElement("p");
+    err.setAttribute("data-queue-named-error", "1");
+    err.setAttribute("role", "alert");
+    err.hidden = true;
+    var actions = document.createElement("div");
+    actions.className = "queue-named-actions";
+    actions.appendChild(namedButton("data-queue-name-save", "1", NAME_SAVE));
+    actions.appendChild(namedButton("data-queue-name-cancel", "1", NAME_CANCEL));
+    wrap.appendChild(head);
+    wrap.appendChild(input);
+    wrap.appendChild(help);
+    wrap.appendChild(list);
+    wrap.appendChild(err);
+    wrap.appendChild(actions);
+    var picker = document.getElementById("queue-desk-picker");
+    if (picker) picker.appendChild(wrap);
+    if (typeof input.focus === "function") { try { input.focus(); } catch (e) {} }
+  }
+
+  function toggleNamePick(btn) {
+    if (!nameSheet) return;
+    var slug = slugify(btn.getAttribute("data-queue-name-pick") || "");
+    if (!slug) return;
+    nameSheet.picked[slug] = !nameSheet.picked[slug];
+    btn.setAttribute("aria-pressed", nameSheet.picked[slug] ? "true" : "false");
+  }
+
+  function saveNameSheet() {
+    if (!nameSheet || !queuesOn()) return;
+    var input = document.getElementById("queue-named-name");
+    var slugs = desks.map(function (d) { return d.slug; }).filter(function (s) { return nameSheet.picked[s]; });
+    var out = null;
+    try { out = AIADesks.saveQueue({ name: input ? input.value : "", slugs: slugs }); } catch (e) { out = null; }
+    if (!out || !out.ok) {
+      var err = null;
+      walkEls(document.getElementById("queue-named-sheet"), function (el) {
+        if (!err && el.getAttribute && el.getAttribute("data-queue-named-error") !== null) err = el;
+      });
+      if (err) {
+        err.textContent = NAME_ERRORS[(out && out.error) || "name"] || NAME_ERRORS.name;
+        err.hidden = false;
+      }
+      return;
+    }
+    if (openQueue && out.queue && out.queue.id === openQueue.id) openQueue = out.queue;
+    closeNameSheet();
+    paintNamed();
+    paintBanner();
+  }
+
+  function forgetNamed(id) {
+    if (!queuesOn() || !id) return;
+    try { AIADesks.forgetQueue(id); } catch (e) {}
+    if (openQueue && openQueue.id === id) { selectDesk(""); return; }
+    paintNamed();
+  }
+
+  // Open a named queue: its desks' cards only. The working desk (where new work lands) stays as it was.
+  function openNamed(id, fromPop) {
+    var q = queueById(id);
+    if (!q) return;
+    openQueue = q;
+    mode = "q:" + q.id;
+    if (!fromPop) writeQueueUrl(q);
+    paintPicker();
+    showNative(false);
+    paintBanner();
+    quietPhoneView();
+    loading = true;
+    loadError = false;
+    paintCards(visibleCards());
+    refreshCards();
   }
 
   function deskLabelText(j) {
@@ -528,6 +746,12 @@
         lab.textContent = deskLabelText(j);
         card.appendChild(lab);
       }
+    if (mode !== "all" && openQueue) {
+      var qlab = document.createElement("p");
+      qlab.className = "queue-desk-label";
+      qlab.textContent = deskLabelText(j);
+      card.appendChild(qlab);
+    }
     var meta = document.createElement("p");
     meta.className = "meta";
     meta.setAttribute("data-queue-status", "1");
@@ -566,7 +790,7 @@
       else if (!title && n.tagName === "H3") title = n;
       else if (!next && n.getAttribute && n.getAttribute("data-queue-next") === "1") next = n;
     }
-    var wantLab = mode === "all" ? deskLabelText(j) : "";
+    var wantLab = (mode === "all" || openQueue) ? deskLabelText(j) : "";
     var haveLab = lab ? lab.textContent : "";
     if (wantLab && haveLab !== wantLab) return false;
     if ((status ? status.textContent : "") !== statusLine(j)) return false;
@@ -845,9 +1069,9 @@
     if (!open.length && loadError) { errorState(box, LOAD_FAILED); return; }
     if (loadError) errorState(box, SOME_FAILED);
     if (!open.length) {
-      var named = mode !== "all" ? deskBySlug(mode) : null;
+      var named = mode !== "all" && !openQueue ? deskBySlug(mode) : null;
       if (!desks.length) emptyState(box, "No desks in this Queue yet. Create a desk to start.", "/onboard", "Create a desk");
-      else emptyState(box, named ? ("Nothing waiting on " + named.name + ". Drop a card to start.") : "Nothing waiting in this Queue. Drop a card to start.", "/drop", "Drop a card");
+      else emptyState(box, openQueue ? ("Nothing waiting in " + openQueue.name + ". Drop a card to start.") : named ? ("Nothing waiting on " + named.name + ". Drop a card to start.") : "Nothing waiting in this Queue. Drop a card to start.", "/drop", "Drop a card");
       armAfterGoodPaint();
       return;
     }
@@ -996,6 +1220,31 @@
     }
   }
 
+  // Listed read for a named queue: GET /api/jobs?desks=slug-a,slug-b on the account session.
+  // Counts only when ok and every card has a slug from that list. One bad slug refuses the whole read (403).
+  async function readListedDesks(slugs) {
+    var mine = load;
+    var tok = "";
+    try { tok = localStorage.getItem("aia_session") || ""; } catch (e) {}
+    if (!tok || !slugs.length) return null;
+    try {
+      var r = await fetch("/api/jobs?desks=" + slugs.map(encodeURIComponent).join(","), {
+        headers: { "Accept": "application/json", "X-Session": tok },
+        signal: mine ? mine.signal : waitSignal()
+      });
+      var data = await r.json().catch(function () { return null; });
+      if (!r.ok || !data || data.error || data.ok !== true) return null;
+      var list = Array.isArray(data.jobs) ? data.jobs : null;
+      if (!list || everyCardHasSlug(list) !== true) return null;
+      for (var i = 0; i < list.length; i++) {
+        if (slugs.indexOf(slugify(list[i].slug)) < 0) return null;
+      }
+      return list;
+    } catch (e) {
+      return null;
+    }
+  }
+
   // A failed desk read still returns [] so the other desks show, but it marks this load as failed.
   async function jobsForDesk(desk) {
     var mine = load;
@@ -1077,6 +1326,22 @@
           part.forEach(function (row) { next.push(row); });
         }
       }
+    } else if (openQueue) {
+      var wanted = openQueue.slugs.slice();
+      var listedRows = await readListedDesks(wanted);
+      if (gen !== loadGen) return;
+      if (listedRows) {
+        next = listedRows.map(function (j) { return mapCard(j, null); });
+      } else {
+        // The list read was refused: read each desk still on the account list; a missing desk is a failed read.
+        for (var q = 0; q < wanted.length; q++) {
+          var known = deskBySlug(wanted[q]);
+          if (!known) { me.failed = true; continue; }
+          var got = await jobsForDesk(known);
+          if (gen !== loadGen) return;
+          got.forEach(function (row) { next.push(row); });
+        }
+      }
     } else {
       var desk = deskBySlug(mode) || { slug: mode, name: mode };
       next = await jobsForDesk(desk);
@@ -1136,11 +1401,16 @@
 
   function visibleCards() {
     if (mode === "all") return cards;
+    if (openQueue) {
+      var set = openQueue.slugs;
+      return cards.filter(function (j) { return set.indexOf(slugify(j.deskSlug || j.slug || j.desk || j.workspace)) >= 0; });
+    }
     return cards.filter(function (j) { return (j.deskSlug || j.slug || j.desk || j.workspace) === mode; });
   }
 
   function selectDesk(slug, fromPop) {
     slug = slugify(slug);
+    openQueue = null;
     if (slug && !deskBySlug(slug)) desks.push({ slug: slug, name: slug });
     mode = slug || "all";
     if (!fromPop) writeWorkspace(slug);
@@ -1225,6 +1495,16 @@
     // pushes #aia-wallet out of the desktop LCP window and promotes later card text.
     picker.hidden = false;
     picker.addEventListener("click", function (e) {
+      var near = function (sel) { return e.target && e.target.closest ? e.target.closest(sel) : null; };
+      var chip = near("[data-queue-named]");
+      if (chip) { openNamed(chip.getAttribute("data-queue-named") || ""); return; }
+      if (near("[data-queue-name-open]")) { openNameSheet(); return; }
+      var pick = near("[data-queue-name-pick]");
+      if (pick) { toggleNamePick(pick); return; }
+      if (near("[data-queue-name-save]")) { saveNameSheet(); return; }
+      if (near("[data-queue-name-cancel]")) { closeNameSheet(); return; }
+      var gone = near("[data-queue-forget]");
+      if (gone) { forgetNamed(gone.getAttribute("data-queue-forget") || ""); return; }
       var btn = e.target && e.target.closest ? e.target.closest("[data-queue-desk]") : null;
       if (!btn || btn.id === "queue-add-desk") return;
       selectDesk(btn.getAttribute("data-queue-desk") || "");
@@ -1243,6 +1523,8 @@
       selectDesk(btn.getAttribute("data-queue-desk") || "");
     });
     window.addEventListener("popstate", function () {
+      var q = readWorkspace() ? null : readQueueParam();
+      if (q) { openNamed(q.id, true); return; }
       selectDesk(readWorkspace(), true);
     });
     watchNative();
@@ -1263,12 +1545,14 @@
     var asked = readWorkspace();
     if (asked && !deskBySlug(asked)) desks.push({ slug: asked, name: asked });
     mode = asked || "all";
+    var askedQueue = asked ? null : readQueueParam();
+    if (askedQueue) { openQueue = askedQueue; mode = "q:" + askedQueue.id; }
     rememberAll();
     paintPicker();
     showNative(false);
     paintBanner();
     quietPhoneView();
-    if (mode !== "all") rememberDesk(mode);
+    if (mode !== "all" && !openQueue) rememberDesk(mode);
     await refreshCards();
   }
 
