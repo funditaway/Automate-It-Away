@@ -125,8 +125,14 @@
         }
       }
     }).catch(() => {
-      document.getElementById("api").textContent = "Could not reach the desk. Try again in a minute.";
-      document.getElementById("api").className = "down";
+      const downMsg = "Could not reach the desk. Try again in a minute.";
+      ["api", "accounts", "store", "files", "pipes", "grok", "wallet", "aia-tld-row"].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el && /Checking|hold/i.test(el.className + el.textContent)) {
+          el.textContent = downMsg;
+          el.className = "down";
+        }
+      });
     });
   </script>
   <script src="theme.js?v=20261008b"></script>
