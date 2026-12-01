@@ -63,7 +63,8 @@ const PIN = {
   "api/hook.js": "df27aad7e56930f9eefcdf706f3f58c7fa5c1756",
   "api/jobs.js": "c33d8a49587cf8928b4bd92ac921e3c5b435c63b",
   "api/migrate-uploads.js": "a9a47cd366c5b5cf8afcb934c027f1dfe1edf3dc",
-  "api/rules.js": "fce01c38e279ae7e4ae4c9fa64077f2db75056e9"
+  "api/rules.js": "fce01c38e279ae7e4ae4c9fa64077f2db75056e9",
+  "api/queues.js": "77bef97d8bae2fcde2109ebfdbf5df3b8e5e5b2a"
 };
 
 function lines(text) {
