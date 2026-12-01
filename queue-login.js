@@ -9,7 +9,12 @@
    A failed read never looks empty: a 500, a network error, or no answer within QUEUE_WAIT_MS
    shows "Couldn't load your Queue. Try again." with a Try again button that runs the load again.
    "Nothing waiting" shows only after every read answered 200 with zero open cards.
-   Named queues: a set of desks with a name, kept on this phone (AIADesks.queues, aia_queues).
+   Named queues: a set of desks with a name, kept on the AIA account: GET /api/queues lists them and
+   POST /api/queues saves ({ name, desks, id? }) or forgets ({ action: "forget", id }), account session only.
+   The name shown is the one the account sends back (a clash comes back with " 2"). Old phone rows in
+   aia_queues move to the account once per page load, quietly; each row leaves the phone only after its
+   save answered 200 with ok:true. Names are never written to the phone. A failed list read shows
+   "Couldn't load. Try again.", never an empty set of queues.
    Opening one calls GET /api/jobs?desks=slug-a,slug-b on the account session. If that read is not ok
    (one bad slug refuses the whole list), each desk still on the account list is read with
    GET /api/jobs?workspace=<slug>; a refused or missing desk shows the "some cards may be missing" line.
@@ -25,15 +30,24 @@
   var NAME_OPEN = "Name these desks";
   var NAME_HEAD = "Name this queue";
   var NAME_HINT = "For example, Front counter";
-  var NAME_HELP = "A queue is a set of desks. It stays on this phone. Nothing is sent.";
+  var NAME_HELP = "A queue is a set of desks on your AIA account.";
   var NAME_SAVE = "Save";
   var NAME_CANCEL = "Cancel";
   var NAME_FORGET = "Forget this queue";
   var NAME_ERRORS = {
     name: "Give this a name.",
     desks: "Pick at least one desk.",
-    full: "This phone already has 12 queues."
+    full: "This account already has 12 queues.",
+    save: "Couldn't save. Try again."
   };
+  var QUEUES_LOAD_FAILED = "Couldn't load. Try again.";
+  var QUEUE_CAP = 12;
+  var acctQueues = null;   // the account's queues once GET /api/queues answered ok: [{ id, name, slugs }]
+  var queuesState = "idle"; // idle | loading | ok | error
+  var queuesGen = 0;
+  var namedNote = "";      // "Couldn't save. Try again." after a refused Forget
+  var namedPosting = false;
+  var moveTried = false;
   var loadGen = 0;
   // About 8 seconds, in line with the 7-second health wait on /create and /history.
   var QUEUE_WAIT_MS = 8000;
@@ -118,17 +132,152 @@
     if (next !== now) history.pushState({ queueWorkspace: slug || "" }, "", next);
   }
 
-  // Named queues need the account session (the same one All desks uses). A desk-code-only phone,
-  // or a page without the phone list helpers, never sees them.
-  function queuesOn() {
+  // Named queues need the account session (the same one All desks uses). Signed out, or a
+  // desk-code-only phone, never sees them and never calls /api/queues.
+  function sessionToken() {
     var tok = "";
     try { tok = localStorage.getItem("aia_session") || ""; } catch (e) {}
-    return !!tok && !!(window.AIADesks && AIADesks.queues && AIADesks.saveQueue && AIADesks.forgetQueue);
+    return tok;
+  }
+
+  function queuesOn() {
+    return !!sessionToken();
   }
 
   function savedQueues() {
-    if (!queuesOn()) return [];
-    try { return AIADesks.queues() || []; } catch (e) { return []; }
+    if (!queuesOn() || queuesState !== "ok" || !Array.isArray(acctQueues)) return [];
+    return acctQueues;
+  }
+
+  // One queue from the account, tidied for the screen: no control characters, one space between words,
+  // at most 40 characters, desks as slugs. Anything without an id, a name and a desk is dropped.
+  function cleanQueueName(s) {
+    return String(s == null ? "" : s)
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 40)
+      .trim();
+  }
+
+  function cleanAccountQueue(q, nameOverride) {
+    if (!q || typeof q !== "object") return null;
+    var id = String(q.id == null ? "" : q.id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+    var name = cleanQueueName(typeof nameOverride === "string" && nameOverride ? nameOverride : q.name);
+    var slugs = [];
+    var seen = {};
+    (Array.isArray(q.desks) ? q.desks : []).forEach(function (d) {
+      var slug = slugify(d);
+      if (!slug || seen[slug]) return;
+      seen[slug] = true;
+      slugs.push(slug);
+    });
+    if (!id || !name || !slugs.length) return null;
+    return { id: id, name: name, slugs: slugs };
+  }
+
+  function cleanAccountQueues(rows) {
+    var out = [];
+    var seen = {};
+    (Array.isArray(rows) ? rows : []).forEach(function (q) {
+      var row = cleanAccountQueue(q);
+      if (!row || seen[row.id] || out.length >= QUEUE_CAP) return;
+      seen[row.id] = true;
+      out.push(row);
+    });
+    return out;
+  }
+
+  function upsertQueue(q) {
+    if (!q || !Array.isArray(acctQueues)) return;
+    for (var i = 0; i < acctQueues.length; i++) {
+      if (acctQueues[i].id === q.id) { acctQueues[i] = q; return; }
+    }
+    acctQueues.push(q);
+  }
+
+  // GET or POST /api/queues on the account session. Counts only on 200..299 with ok:true.
+  async function queuesCall(method, body) {
+    var tok = sessionToken();
+    if (!tok) return { ok: false, status: 0, data: null };
+    try {
+      var init = {
+        method: method,
+        headers: { "Accept": "application/json", "Content-Type": "application/json", "X-Session": tok },
+        signal: waitSignal()
+      };
+      if (body) init.body = JSON.stringify(body);
+      var r = await fetch("/api/queues", init);
+      var data = await r.json().catch(function () { return null; });
+      return { ok: !!(r.ok && data && data.ok === true), status: r.status, data: data };
+    } catch (e) {
+      return { ok: false, status: 0, data: null };
+    }
+  }
+
+  async function loadQueues() {
+    if (!queuesOn()) { acctQueues = null; queuesState = "idle"; paintNamed(); return; }
+    var gen = ++queuesGen;
+    queuesState = "loading";
+    paintNamed();
+    var out = await queuesCall("GET");
+    if (gen !== queuesGen) return;
+    if (!out.ok || !Array.isArray(out.data.queues)) {
+      acctQueues = null;
+      queuesState = "error";
+      paintNamed();
+      return;
+    }
+    acctQueues = cleanAccountQueues(out.data.queues);
+    queuesState = "ok";
+    syncOpenQueue();
+    paintNamed();
+    movePhoneQueues();
+  }
+
+  // Old phone rows go to the account once per page load, one at a time, with no message. A row leaves
+  // the phone only after its save answered ok:true; a row that does not fit (full, a desk this account
+  // cannot read, an error) stays on the phone as it was.
+  async function movePhoneQueues() {
+    if (moveTried || queuesState !== "ok") return;
+    moveTried = true;
+    var rows = [];
+    try { rows = (window.AIADesks && AIADesks.queues) ? (AIADesks.queues() || []) : []; } catch (e) { rows = []; }
+    if (!Array.isArray(rows) || !rows.length || !(window.AIADesks && AIADesks.dropPhoneQueue)) return;
+    var moved = false;
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      if (!row || !row.id || !row.name || !Array.isArray(row.slugs) || !row.slugs.length) continue;
+      var out = await queuesCall("POST", { action: "save", name: row.name, desks: row.slugs.slice() });
+      if (!out.ok || !queuesOn()) continue;
+      var q = cleanAccountQueue(out.data.queue, out.data.name);
+      if (!q) continue;
+      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}
+      upsertQueue(q);
+      moved = true;
+    }
+    if (moved) { syncOpenQueue(); paintNamed(); }
+  }
+
+  // After a save, a forget or a fresh list: the open queue follows what the account holds now
+  // (a new name, " 2", other desks), or goes back to All desks when it is gone.
+  function syncOpenQueue() {
+    if (!openQueue || queuesState !== "ok") return;
+    var now = queueById(openQueue.id);
+    if (!now) { selectDesk(""); return; }
+    var sameDesks = now.slugs.join(",") === openQueue.slugs.join(",");
+    if (sameDesks && now.name === openQueue.name) return;
+    openQueue = now;
+    mode = "q:" + now.id;
+    if (!sameDesks) writeQueueUrl(now);
+    paintBanner();
+    paintPicker();
+    if (!sameDesks) {
+      loading = true;
+      loadError = false;
+      paintCards(visibleCards());
+      refreshCards();
+    }
   }
 
   function queueById(id) {
@@ -139,7 +288,13 @@
     return null;
   }
 
-  // ?desks=slug-a,slug-b names an open queue only when it matches a queue saved on this phone.
+  function hasQueueParam() {
+    var raw = "";
+    try { raw = new URLSearchParams(location.search).get("desks") || ""; } catch (e) { return false; }
+    return !!raw && raw !== "all";
+  }
+
+  // ?desks=slug-a,slug-b names an open queue only when it matches a queue on the account.
   function readQueueParam() {
     var raw = "";
     try { raw = new URLSearchParams(location.search).get("desks") || ""; } catch (e) { return null; }
@@ -547,6 +702,14 @@
       picker.appendChild(row);
     }
     row.replaceChildren();
+    if (queuesState === "error") {
+      var fail = document.createElement("p");
+      fail.setAttribute("role", "alert");
+      fail.appendChild(namedButton("data-queue-named-retry", "1", QUEUES_LOAD_FAILED));
+      row.appendChild(fail);
+      return;
+    }
+    if (queuesState !== "ok") return;
     savedQueues().forEach(function (q) {
       var chip = namedButton("data-queue-named", q.id, q.name);
       if (openQueue && openQueue.id === q.id) chip.className = "on";
@@ -554,6 +717,13 @@
     });
     if (desks.length) row.appendChild(namedButton("data-queue-name-open", "1", NAME_OPEN));
     if (openQueue) row.appendChild(namedButton("data-queue-forget", openQueue.id, NAME_FORGET));
+    if (namedNote) {
+      var note = document.createElement("p");
+      note.setAttribute("role", "alert");
+      note.setAttribute("data-queue-named-note", "1");
+      note.textContent = namedNote;
+      row.appendChild(note);
+    }
   }
 
   function closeNameSheet() {
@@ -563,7 +733,7 @@
   }
 
   function openNameSheet() {
-    if (!queuesOn() || !desks.length) return;
+    if (!queuesOn() || queuesState !== "ok" || !desks.length) return;
     closeNameSheet();
     var picked = {};
     if (openQueue) openQueue.slugs.forEach(function (s) { picked[s] = true; });
@@ -618,33 +788,64 @@
     btn.setAttribute("aria-pressed", nameSheet.picked[slug] ? "true" : "false");
   }
 
-  function saveNameSheet() {
-    if (!nameSheet || !queuesOn()) return;
+  function showNameError(code) {
+    var err = null;
+    walkEls(document.getElementById("queue-named-sheet"), function (el) {
+      if (!err && el.getAttribute && el.getAttribute("data-queue-named-error") !== null) err = el;
+    });
+    if (err) {
+      err.textContent = NAME_ERRORS[code] || NAME_ERRORS.save;
+      err.hidden = false;
+    }
+  }
+
+  // Save on the account. The same name as a queue already there updates that queue (its id goes along);
+  // the account may still hand back another name (" 2") or fewer desks, and that is what shows.
+  async function saveNameSheet() {
+    if (!nameSheet || !queuesOn() || queuesState !== "ok" || namedPosting) return;
     var input = document.getElementById("queue-named-name");
+    var name = cleanQueueName(input ? input.value : "");
     var slugs = desks.map(function (d) { return d.slug; }).filter(function (s) { return nameSheet.picked[s]; });
-    var out = null;
-    try { out = AIADesks.saveQueue({ name: input ? input.value : "", slugs: slugs }); } catch (e) { out = null; }
-    if (!out || !out.ok) {
-      var err = null;
-      walkEls(document.getElementById("queue-named-sheet"), function (el) {
-        if (!err && el.getAttribute && el.getAttribute("data-queue-named-error") !== null) err = el;
-      });
-      if (err) {
-        err.textContent = NAME_ERRORS[(out && out.error) || "name"] || NAME_ERRORS.name;
-        err.hidden = false;
-      }
+    if (!name) { showNameError("name"); return; }
+    if (!slugs.length) { showNameError("desks"); return; }
+    var same = null;
+    savedQueues().forEach(function (q) { if (!same && q.name.toLowerCase() === name.toLowerCase()) same = q; });
+    if (!same && savedQueues().length >= QUEUE_CAP) { showNameError("full"); return; }
+    var body = { action: "save", name: name, desks: slugs };
+    if (same) body.id = same.id;
+    namedPosting = true;
+    var out;
+    try { out = await queuesCall("POST", body); } finally { namedPosting = false; }
+    var q = out.ok ? cleanAccountQueue(out.data.queue, out.data.name) : null;
+    if (!q) {
+      var code = out.data && typeof out.data.error === "string" ? out.data.error : "";
+      showNameError(!out.ok && (code === "full" || code === "name" || code === "desks") ? code : "save");
       return;
     }
-    if (openQueue && out.queue && out.queue.id === openQueue.id) openQueue = out.queue;
+    upsertQueue(q);
+    namedNote = "";
     closeNameSheet();
+    syncOpenQueue();
     paintNamed();
     paintBanner();
   }
 
-  function forgetNamed(id) {
-    if (!queuesOn() || !id) return;
-    try { AIADesks.forgetQueue(id); } catch (e) {}
+  async function forgetNamed(id) {
+    if (!queuesOn() || !id || queuesState !== "ok" || namedPosting) return;
+    namedPosting = true;
+    var out;
+    try { out = await queuesCall("POST", { action: "forget", id: id }); } finally { namedPosting = false; }
+    var gone = out.ok || (out.status === 404 && out.data && out.data.error === "id");
+    if (!gone) {
+      namedNote = NAME_ERRORS.save;
+      paintNamed();
+      return;
+    }
+    namedNote = "";
+    if (out.ok && Array.isArray(out.data.queues)) acctQueues = cleanAccountQueues(out.data.queues);
+    else acctQueues = (acctQueues || []).filter(function (q) { return q.id !== id; });
     if (openQueue && openQueue.id === id) { selectDesk(""); return; }
+    syncOpenQueue();
     paintNamed();
   }
 
@@ -1496,6 +1697,7 @@
     picker.hidden = false;
     picker.addEventListener("click", function (e) {
       var near = function (sel) { return e.target && e.target.closest ? e.target.closest(sel) : null; };
+      if (near("[data-queue-named-retry]")) { loadQueues(); return; }
       var chip = near("[data-queue-named]");
       if (chip) { openNamed(chip.getAttribute("data-queue-named") || ""); return; }
       if (near("[data-queue-name-open]")) { openNameSheet(); return; }
@@ -1545,7 +1747,10 @@
     var asked = readWorkspace();
     if (asked && !deskBySlug(asked)) desks.push({ slug: asked, name: asked });
     mode = asked || "all";
-    var askedQueue = asked ? null : readQueueParam();
+    var wantsQueue = !asked && hasQueueParam();
+    var queuesRead = queuesOn() ? loadQueues() : null;
+    if (wantsQueue && queuesRead) await queuesRead;
+    var askedQueue = wantsQueue ? readQueueParam() : null;
     if (askedQueue) { openQueue = askedQueue; mode = "q:" + askedQueue.id; }
     rememberAll();
     paintPicker();

@@ -348,8 +348,10 @@
     return n.qualify;
   }
 
-  // Named queues: a set of desks with a name, kept on this phone only (aia_queues).
-  // Each row is { id, name, slugs }. No pin, token, or seat is stored here, and nothing is sent.
+  // Named queues now live on the AIA account (GET/POST /api/queues, in queue-login.js).
+  // aia_queues is the old phone-only list: { id, name, slugs } rows, read once so queue-login.js can
+  // move them to the account. This file never adds or renames a row; it only drops a row after the
+  // account confirmed that queue was saved.
   var QUEUES_KEY = "aia_queues";
   var QUEUE_MAX = 12;
   var QUEUE_NAME_MAX = 40;
@@ -407,53 +409,23 @@
     return out;
   }
 
-  function writeQueues(rows) {
-    if (!store) return;
-    store.setItem(QUEUES_KEY, JSON.stringify(rows.map(cleanQueue).filter(Boolean)));
-  }
-
-  function findQueue(id) {
+  // Drop one old phone row by id, only after the account confirmed it was saved. Every other row is
+  // kept byte for byte (no cleaning, no renaming). A list that is not an array is left alone.
+  function dropPhoneQueue(id) {
     id = queueId(id);
-    if (!id) return null;
-    var rows = queues();
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i].id === id) return rows[i];
+    if (!id || !store) return false;
+    var raw;
+    try {
+      raw = JSON.parse(store.getItem(QUEUES_KEY) || "null");
+    } catch (e) {
+      return false;
     }
-    return null;
-  }
-
-  // Save a named queue. Refuses a blank name ("name"), no desks ("desks"), or a 13th queue ("full").
-  // The same name again (any case) replaces that queue's desks instead of adding a second row.
-  function saveQueue(q) {
-    var name = queueName(q && q.name);
-    var slugs = queueSlugs(q && q.slugs);
-    if (!name) return { ok: false, error: "name" };
-    if (!slugs.length) return { ok: false, error: "desks" };
-    var rows = queues();
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i].name.toLowerCase() === name.toLowerCase()) {
-        rows[i] = { id: rows[i].id, name: name, slugs: slugs };
-        writeQueues(rows);
-        return { ok: true, queue: rows[i] };
-      }
-    }
-    if (rows.length >= QUEUE_MAX) return { ok: false, error: "full" };
-    var id = "";
-    for (var n = 0; !id || findQueue(id); n++) {
-      id = queueId("q" + Date.now().toString(36) + (n ? "-" + n : ""));
-    }
-    var row = { id: id, name: name, slugs: slugs };
-    rows.push(row);
-    writeQueues(rows);
-    return { ok: true, queue: row };
-  }
-
-  // Forget only removes the named queue from this phone. Desks, seats and cards are untouched.
-  function forgetQueue(id) {
-    id = queueId(id);
-    var rows = queues().filter(function (q) { return q.id !== id; });
-    writeQueues(rows);
-    return rows;
+    if (!Array.isArray(raw)) return false;
+    var keep = raw.filter(function (q) { return !(q && typeof q === "object" && queueId(q.id) === id); });
+    if (keep.length === raw.length) return false;
+    if (keep.length) store.setItem(QUEUES_KEY, JSON.stringify(keep));
+    else store.removeItem(QUEUES_KEY);
+    return true;
   }
 
   remember();
@@ -488,9 +460,7 @@
     nounsOf: nounsOf,
     stepNoun: stepNoun,
     queues: queues,
-    findQueue: findQueue,
-    saveQueue: saveQueue,
-    forgetQueue: forgetQueue,
+    dropPhoneQueue: dropPhoneQueue,
     queueName: queueName,
     QUEUE_MAX: QUEUE_MAX
   };
