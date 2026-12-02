@@ -170,7 +170,7 @@ function emptyQueueFaults(d) {
   const end = at < 0 ? -1 : d.indexOf("window.queueEmptyHtml", at);
   if (at < 0 || end < 0) return ["desk.html must own queueEmptyHtml"];
   const fn = d.slice(at, end);
-  if (fn.indexOf("Open a desk. The queue stays empty until you do.") < 0) bad.push("no-desk empty must say the queue stays empty");
+  if (fn.indexOf("Sign in or open a desk. The queue stays empty until you do.") < 0) bad.push("no-desk empty must say the queue stays empty");
   if (fn.indexOf("Nothing here yet. Drop or Create a card.") < 0) bad.push("open empty must say Drop or Create a card");
   if (d.includes("Nothing here yet. Drop anything")) bad.push("empty must not lump stranger + empty as Drop anything");
   if (/approveCard|startCard|q-yes|q-stop|>Yes<|>Stop<|>Kill</.test(fn)) bad.push("empty queue must not paint Yes / Stop taps");
@@ -516,7 +516,7 @@ const MUTANTS = [
   ["widget stops loading desk-switch.js", function () { const w = swap(widget, "<script src=\"desk-switch.js\"", "<script src=\"desk-off.js\""); return w && widgetSwitchFaults(w, pickJs, dropApp); }],
   ["drop-app.js drops owner nouns", function () { const a = swap(dropApp, "AIADesks.nounsOf(shop.nouns)", "null"); return a && widgetNounFaults(widget, a); }],
   ["widget nouns: drop-app.js not loaded", function () { const w = swap(widget, "<script src=\"/drop-app.js\"", "<script src=\"/drop-gone.js\""); return w && widgetNounFaults(w, dropApp); }],
-  ["no-desk empty copy gone", function () { const d = swap(desk, "Open a desk. The queue stays empty until you do.", "Welcome."); return d && emptyQueueFaults(d); }],
+  ["no-desk empty copy gone", function () { const d = swap(desk, "Sign in or open a desk. The queue stays empty until you do.", "Welcome."); return d && emptyQueueFaults(d); }],
   ["open empty copy gone", function () { const d = swap(desk, "Nothing here yet. Drop or Create a card.", "All set."); return d && emptyQueueFaults(d); }],
   ["empty lumps stranger as Drop anything", function () { const d = swap(desk, "Nothing here yet. Drop or Create a card.", "Nothing here yet. Drop anything or Create a card."); return d && emptyQueueFaults(d); }],
   ["empty queue paints a Yes tap", function () { const d = swap(desk, "<a class=\\\"go\\\" href=\\\"/drop\\\">Drop</a>", "<button class=\\\"go q-yes\\\">Yes</button>"); return d && emptyQueueFaults(d); }],
