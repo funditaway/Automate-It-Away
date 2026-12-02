@@ -1,10 +1,15 @@
 const { cors, mem, log, save, ready, slugify, readBody, deskSeat } = require("./_lib");
 const { deskClosed, deskClosedMessage } = require("./_desk");
-const { qualifyJob, applyRules } = require("./_engine");
+const { qualifyJob, applyRules, markFlow } = require("./_engine");
 const { makeCapturedJob, addTalk } = require("./_fields");
 const talk = require("./_talk");
 const { applyDeskAiDraft } = require("./_handoff");
 const mail = require("./_aia-mail");
+
+// Pipe Stop is not a person Kill. A fixed line only — never raw request text.
+const PIPE_STOP_STEP = "pipe-stop";
+const PIPE_STOP_ACTOR = "A connected service";
+const PIPE_STOP_TALK = "A connected service stopped this. Nothing went out.";
 
 function eventOf(body) {
   const raw = String(body.event || body.action || body.status || "update").toLowerCase();
@@ -172,9 +177,16 @@ module.exports = async function handler(req, res) {
     job.status = "killed";
     job.awaiting = null;
     job.offDesk = false;
-    job.killReason = body.reason || body.killReason || "Pipe said stop";
+    const ownerKilled = (job.flow || []).some((f) => f && f.step === "kill");
+    if (!ownerKilled) {
+      job.killReason = body.reason || body.killReason || "Pipe said stop";
+    }
     job.whoTapped = body.who || body.provider || "webhook";
     job.whoTappedId = "";
+    const alreadyStopFlow = (job.flow || []).some((f) => f && f.step === PIPE_STOP_STEP);
+    const alreadyStopTalk = (job.thread || []).some((t) => t && t.text === PIPE_STOP_TALK);
+    if (!alreadyStopFlow) markFlow(job, PIPE_STOP_STEP);
+    if (!alreadyStopTalk) addTalk(job, PIPE_STOP_ACTOR, PIPE_STOP_TALK, "note", talk.extActor(PIPE_STOP_ACTOR));
     job.log = (job.log || []).concat(["Pipe stop"]);
     log("Pipe", "Stop · " + job.title, "Stopped", workspace);
     await save();
