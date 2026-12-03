@@ -1533,6 +1533,7 @@ async function nqPage(srcs, spec) {
   // Rendered words: every text or shown attribute the page writes, plus a look at the whole page after
   // each click and each wait. data holds the strings the page was given (replies, storage, typing).
   const rendered = new Set();
+  const dialogs = [];
   const data = new Set();
   function note(t) { const v = nqNorm(t); if (v) rendered.add(v); }
   function hook(el) {
@@ -1566,6 +1567,7 @@ async function nqPage(srcs, spec) {
       : { aia_session: "sess-test", aia_ws: "east", aia_desk_name: "East Shop", aia_role: "owner", aia_name: "Ann" },
     spec.local || {});
   const local = nqSpyStore(seed, "local", storeWrites, phoneWrites);
+  server.local = local; // lets a flow look at the phone, or sign out, at the moment the account answers
   const session = nqSpyStore({ [REPLY_KEY]: replyJson(spec.desks || [NORTH, SOUTH, EAST], null) }, "session", storeWrites, null);
   nqAddData(data, seed);
   nqAddData(data, replyJson(spec.desks || [NORTH, SOUTH, EAST], null));
@@ -1605,9 +1607,9 @@ async function nqPage(srcs, spec) {
     addEventListener: function (ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
     load: function () { spies.load += 1; },
     // Pop-up words count as on screen: alert, confirm (answers yes, so the flow goes on) and prompt.
-    alert: function (t) { note(t); },
-    confirm: function (t) { note(t); return true; },
-    prompt: function (t, d) { note(t); note(d); return null; }
+    alert: function (t) { dialogs.push("alert " + t); note(t); },
+    confirm: function (t) { dialogs.push("confirm " + t); note(t); return true; },
+    prompt: function (t, d) { dialogs.push("prompt " + t); note(t); note(d); return null; }
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
@@ -1641,7 +1643,7 @@ async function nqPage(srcs, spec) {
   const page = {
     document: document, local: local, session: session, calls: calls, pushed: pushed, spies: spies, tick: tick, click: click,
     all: all, attr: attr, byText: byText, server: server, qcalls: qcalls, phoneWrites: phoneWrites,
-    storeWrites: storeWrites, seedPhoneNames: nqPhoneSeedNames(spec), rendered: rendered, data: data, snap: snap,
+    storeWrites: storeWrites, seedPhoneNames: nqPhoneSeedNames(spec), rendered: rendered, data: data, snap: snap, dialogs: dialogs,
     location: location, winListeners: winListeners, D: D,
     rows: function () { return server.rows; },
     banner: function () { return document.getElementById("banner").textContent; },
@@ -2307,10 +2309,43 @@ async function nqGroups(srcs) {
     if (nqListed(ord.calls).length !== ordReads) add("A6", "a desk-order change reread the cards");
     if (ord.pushed.length !== ordPushed.length) add("A6", "a desk-order change rewrote the URL");
   });
+  // A7 quiet move, as approved (James, pick c: keep it as it is): each phone row is offered once with no
+  // pop-up and no words of its own on screen, and a row leaves the phone only after the account confirmed
+  // its save on this session (still signed in when the answer came back).
+  await run("A7", async function () {
+    const raw = JSON.stringify([{ id: "pa", name: "Front counter", slugs: ["north", "south"] }, { id: "pb", name: "Late shift", slugs: ["east"] }]);
+    const held = [];
+    const p = await nqPage(srcs, { local: { aia_queues: raw }, queuesPost: function (b, server) {
+      if (b && b.action === "save") {
+        let rows = [];
+        try { rows = JSON.parse(server.local.getItem("aia_queues") || "[]") || []; } catch (e) { rows = []; }
+        held.push(rows.some(function (r) { return r && r.name === b.name; }));
+      }
+      return null;
+    } });
+    if (p.qcalls("POST").length !== 2) add("A7", "the move must offer each phone row once, saw " + p.qcalls("POST").length + " saves");
+    if (held.join(",") !== "true,true") add("A7", "a phone row left the phone before the account confirmed its save " + JSON.stringify(held));
+    if (p.local.getItem("aia_queues") !== null) add("A7", "confirmed rows stayed on the phone " + JSON.stringify(p.local.getItem("aia_queues")));
+    if (p.dialogs.length) add("A7", "the move used a pop-up " + JSON.stringify(p.dialogs));
+    const twin = await nqPage(srcs, { server: [{ id: "q1x", name: "Front counter", desks: ["north", "south"] }, { id: "q2x", name: "Late shift", desks: ["east"] }] });
+    p.snap(); twin.snap();
+    const extra = Array.from(p.rendered).filter(function (t) { return !twin.rendered.has(t); });
+    if (extra.length) add("A7", "the move put its own words on screen " + JSON.stringify(extra));
+    if (twin.dialogs.length) add("A7", "a page with no phone rows used a pop-up " + JSON.stringify(twin.dialogs));
+    // Signed out while the first save was on its way: that row stays on the phone.
+    const s = await nqPage(srcs, { local: { aia_queues: raw }, queuesPost: function (b, server) {
+      if (b && b.action === "save" && b.name === "Front counter") server.local.removeItem("aia_session");
+      return null;
+    } });
+    let left = [];
+    try { left = (JSON.parse(s.local.getItem("aia_queues") || "[]") || []).map(function (r) { return r && r.name; }); } catch (e) { left = []; }
+    if (left.indexOf("Front counter") < 0) add("A7", "a phone row left the phone after a sign-out mid-move " + JSON.stringify(left));
+  });
+
   return G;
 }
 
-const NQ_GROUPS = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "A1", "A2", "A3", "A4", "A5", "A6"];
+const NQ_GROUPS = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "A1", "A2", "A3", "A4", "A5", "A6", "A7"];
 
 const NQ_MUTANTS = [
   ["NM1 list read dropped", "queue-login.js", "    if (!tok || !slugs.length) return null;\n", "    return null;\n"],
@@ -2404,7 +2439,14 @@ const NQ_MUTANTS = [
   ["F21 lowercase sentence only at 11 queues", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 11) { var one = document.createElement(\"p\"); one.textContent = \"one more queue fits.\"; row.appendChild(one); }"],
   ["F07 CSS ::after content string", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named::after{content:\\\"Tap a queue to open it\\\";display:block}\" +"],
   ["F22 CSS ::before on chips", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::before{content:\\\"Queue: \\\"}\" +"],
-  ["F13 input type=button value", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var ib = document.createElement(\"input\"); ib.type = \"button\"; ib.value = \"Done for now\"; row.appendChild(ib); }"]
+  ["F13 input type=button value", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var ib = document.createElement(\"input\"); ib.type = \"button\"; ib.value = \"Done for now\"; row.appendChild(ib); }"],
+  ["QM1 move asks with confirm (a listed word)", "queue-login.js", "    if (moved) { syncOpenQueue(); paintNamed(); }", "    if (moved) { if (window.confirm) window.confirm(NAME_SAVE); syncOpenQueue(); paintNamed(); }"],
+  ["QM2 move alerts before it starts (a listed word)", "queue-login.js", "    var moved = false;\n    for (var i = 0; i < rows.length; i++) {", "    var moved = false;\n    if (window.alert) window.alert(NAME_HELP);\n    for (var i = 0; i < rows.length; i++) {"],
+  ["QM3 move prompts (a listed word)", "queue-login.js", "    if (moved) { syncOpenQueue(); paintNamed(); }", "    if (moved) { if (window.prompt) window.prompt(NAME_HEAD); syncOpenQueue(); paintNamed(); }"],
+  ["QM4 move puts a listed line on screen", "queue-login.js", "    if (moved) { syncOpenQueue(); paintNamed(); }", "    if (moved) { syncOpenQueue(); paintNamed(); var mv = document.getElementById(\"queue-named\"); if (mv) { var ml = document.createElement(\"p\"); ml.textContent = NAME_HELP; mv.appendChild(ml); } }"],
+  ["QM5 move skipped", "queue-login.js", "    if (moveTried || queuesState !== \"ok\") return;\n    moveTried = true;\n", "    if (moveTried || queuesState !== \"ok\") return;\n    moveTried = true;\n    return;\n"],
+  ["QM6 phone row cleared before the account save", "queue-login.js", "      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });", "      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}\n      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });"],
+  ["P35 move ignores sign-out mid-move", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;", "      if (!out.ok) continue;"]
 ];
 
 // Drop proofs: remove one code group; the named assert group must fail.
@@ -2463,7 +2505,14 @@ const NQ_DROPS = [
   ["F07 CSS ::after content string (N10)", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named::after{content:\\\"Tap a queue to open it\\\";display:block}\" +", "N10"],
   ["F22 CSS ::before on chips (N1)", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::before{content:\\\"Queue: \\\"}\" +", "N1"],
   ["F22 CSS ::before on chips (N10)", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::before{content:\\\"Queue: \\\"}\" +", "N10"],
-  ["F13 input type=button value (N1)", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var ib = document.createElement(\"input\"); ib.type = \"button\"; ib.value = \"Done for now\"; row.appendChild(ib); }", "N1"]
+  ["F13 input type=button value (N1)", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var ib = document.createElement(\"input\"); ib.type = \"button\"; ib.value = \"Done for now\"; row.appendChild(ib); }", "N1"],
+  ["QM1 move asks with confirm (a listed word)", "queue-login.js", "    if (moved) { syncOpenQueue(); paintNamed(); }", "    if (moved) { if (window.confirm) window.confirm(NAME_SAVE); syncOpenQueue(); paintNamed(); }", "A7"],
+  ["QM2 move alerts before it starts (a listed word)", "queue-login.js", "    var moved = false;\n    for (var i = 0; i < rows.length; i++) {", "    var moved = false;\n    if (window.alert) window.alert(NAME_HELP);\n    for (var i = 0; i < rows.length; i++) {", "A7"],
+  ["QM3 move prompts (a listed word)", "queue-login.js", "    if (moved) { syncOpenQueue(); paintNamed(); }", "    if (moved) { if (window.prompt) window.prompt(NAME_HEAD); syncOpenQueue(); paintNamed(); }", "A7"],
+  ["QM4 move puts a listed line on screen", "queue-login.js", "    if (moved) { syncOpenQueue(); paintNamed(); }", "    if (moved) { syncOpenQueue(); paintNamed(); var mv = document.getElementById(\"queue-named\"); if (mv) { var ml = document.createElement(\"p\"); ml.textContent = NAME_HELP; mv.appendChild(ml); } }", "A7"],
+  ["QM5 move skipped", "queue-login.js", "    if (moveTried || queuesState !== \"ok\") return;\n    moveTried = true;\n", "    if (moveTried || queuesState !== \"ok\") return;\n    moveTried = true;\n    return;\n", "A7"],
+  ["QM6 phone row cleared before the account save", "queue-login.js", "      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });", "      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}\n      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });", "A7"],
+  ["P35 move ignores sign-out mid-move", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;", "      if (!out.ok) continue;", "A7"]
 ];
 
 async function namedQueues() {
