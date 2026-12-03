@@ -214,7 +214,16 @@
     var card = document.getElementById("sheet-card");
     return sheet && card ? { sheet: sheet, card: card } : null;
   }
+  // A Running card: one Stop, only when the desk list says this seat owns that desk. Unknown role: none.
+  // Never Yes or Kill on a Running card. The server still decides (owner only).
+  function ownsDesk(slug) {
+    var row = slug ? deskBySlug(slug) : null;
+    return !!(row && row.own === true);
+  }
   function controlsFor(j) {
+    if (signedIn() && !!safeCardId(j && j.id) && !!cardDesk(j) && queueState(j) === STATE_RUNNING) {
+      return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };
+    }
     var on = signedIn() && !!safeCardId(j && j.id) && !!cardDesk(j) && queueState(j) === STATE_NEEDS;
     var sheet = !!stopSheet();
     return {
@@ -222,6 +231,10 @@
       stop: on && sheet && needHas(j, "stop"),
       kill: on && sheet && needHas(j, "kill")
     };
+  }
+  // Taps on a Running card sit under Action in the job view, not in the card's own taps row.
+  function rowSig(j) {
+    return queueState(j) === STATE_RUNNING ? ",," : controlsSig(j);
   }
   function controlsSig(j) {
     var c = controlsFor(j);
@@ -265,6 +278,7 @@
   var PART_INPUT = "Input";
   var PART_OUTPUT = "Output";
   var HISTORY_MORE = "Showing the last 3. The rest are in History.";
+  var RUNNING_STOP = ". Stop closes this card. It can't take back anything already sent.";
   // The same clean-up and 60-character clip as a quote on the card timeline (card-timeline.js).
   function jobText(v) {
     return typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
@@ -328,6 +342,8 @@
   function jobParts(j) {
     var out = { action: "", history: null, input: "", output: "" };
     if (queueState(j) !== STATE_RUNNING) return out;
+    var taps = controlsSig(j);
+    if (taps !== ",,") out.action = taps;
     var h = jobHistory(j);
     if (h.rows.length) out.history = h;
     out.input = jobInput(j);
@@ -363,6 +379,12 @@
     var wrap = document.createElement("div");
     wrap.className = "queue-job";
     wrap.setAttribute("data-queue-job", sig);
+    if (p.action) {
+      var act = jobPart("action", PART_ACTION);
+      var taps = buildControls(j);
+      if (taps) act.appendChild(taps);
+      wrap.appendChild(act);
+    }
     if (p.history) {
       var hist = jobPart("history", PART_HISTORY);
       var list = document.createElement("ol");
@@ -480,7 +502,7 @@
     h.textContent = "Stop?";
     var p = document.createElement("p");
     p.className = "meta";
-    p.textContent = (j.title || "") + ". Nothing goes out.";
+    p.textContent = (j.title || "") + (queueState(j) === STATE_RUNNING ? RUNNING_STOP : ". Nothing goes out.");
     var row = document.createElement("div");
     row.className = "row";
     var yes = document.createElement("button");
@@ -910,7 +932,7 @@
     if (state) card.appendChild(state);
     card.appendChild(title);
     card.appendChild(next);
-    var taps = buildControls(j);
+    var taps = queueState(j) === STATE_RUNNING ? null : buildControls(j);
     if (taps) card.appendChild(taps);
     var job = buildJob(j);
     if (job) card.appendChild(job);
@@ -940,7 +962,7 @@
     var wantNext = j.needLine || j.next || "Pick this desk in the Queue to decide.";
     if ((next ? next.textContent : "") !== wantNext) return false;
     if ((state ? state.textContent : "") !== queueState(j)) return false;
-    var wantTaps = controlsSig(j);
+    var wantTaps = rowSig(j);
     if ((taps ? taps.getAttribute("data-queue-controls") : ",,") !== wantTaps) return false;
     if ((job ? job.getAttribute("data-queue-job") : "") !== jobSig(j)) return false;
     return true;
@@ -971,8 +993,8 @@
       statusEl.textContent = wantStatus;
       el.insertBefore(statusEl, oldState || titleEl);
     }
-    if (oldTaps && oldTaps.getAttribute("data-queue-controls") !== controlsSig(j)) { el.removeChild(oldTaps); oldTaps = null; }
-    if (!oldTaps && nextEl) {
+    if (oldTaps && oldTaps.getAttribute("data-queue-controls") !== rowSig(j)) { el.removeChild(oldTaps); oldTaps = null; }
+    if (!oldTaps && nextEl && rowSig(j) !== ",,") {
       var taps = buildControls(j);
       if (taps) el.insertBefore(taps, nextEl.nextSibling);
     }
