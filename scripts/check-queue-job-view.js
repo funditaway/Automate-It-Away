@@ -372,7 +372,8 @@ const WANT = {
 
 function stubAnswer(state) {
   return (c) => {
-    if (/\/api\/desks/.test(c.url)) return { status: 200, body: { ok: true, desks: [{ slug: "north", name: "North", yours: "own" }] } };
+    // A helper seat on north: Running cards show no Action here (Stop is for the desk owner, checked in check-queue-job-stop.js).
+    if (/\/api\/desks/.test(c.url)) return { status: 200, body: { ok: true, desks: [{ slug: "north", name: "North", yours: "member" }] } };
     if (c.method !== "GET") { state.posts.push(c); return { status: 500, body: {} }; }
     if (/desks=all/.test(c.url)) return { status: 200, body: { ok: true, jobs: JSON.parse(JSON.stringify(state.jobs)) } };
     return { status: 200, body: { jobs: JSON.parse(JSON.stringify(state.jobs)) } };
@@ -551,6 +552,7 @@ async function suite(src, liveSyncText, timelineSrc) {
   ok(drafted && !jobOf(drafted) && !labelsOf(drafted).length && leafTexts(drafted).indexOf("Drafted draft") < 0, "[needs-you] a Drafted card is unchanged too");
   // Running cards have no Yes, Stop or Kill in this push.
   ok(Object.keys(WANT).every((id) => tapsOf(p.article(id + "@north")).yes.length === 0), "[action] no Yes on any Running card");
+  ok(Object.keys(WANT).every((id) => tapsOf(p.article(id + "@north")).all.length === 0 && labelsOf(p.article(id + "@north")).indexOf("Action") < 0), "[action] a seat that does not own the desk gets no Stop and no Action label on a Running card");
   // No new request, no write.
   ok(p.calls.length > 0 && allowed && p.calls.every((c) => allowed(c)), "[fetch] every load call is on main's allowlist (" + p.calls.map((c) => c.method + " " + c.url).join("; ") + ")");
   ok(!state.posts.length && !p.writes.length, "[fetch] no POST and no storage write on load (" + p.writes.join(",") + ")");
