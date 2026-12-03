@@ -1862,6 +1862,13 @@ function nqRenderFaults(p) {
 }
 
 const nqOpenPages = [];
+// One compile per source text: every page runs the same vm.Script in its own context.
+const nqScripts = new Map();
+function nqScript(src, filename) {
+  const key = filename + "\n" + src;
+  if (!nqScripts.has(key)) nqScripts.set(key, new vm.Script(src, { filename: filename }));
+  return nqScripts.get(key);
+}
 
 async function nqPage(srcs, spec) {
   spec = spec || {};
@@ -1876,9 +1883,16 @@ async function nqPage(srcs, spec) {
   const rendered = new Set();
   const dialogs = [];
   const data = new Set();
-  function note(t) { const v = nqNorm(t); if (v) rendered.add(v); }
+  const stepNotes = new Set();
+  const attached = new Set();
+  function note(t) { const v = nqNorm(t); if (v) { rendered.add(v); stepNotes.add(v); } }
   function hook(el) {
     nqAugment(el);
+    if (!el.__nqListen) {
+      el.__nqListen = true;
+      const addL = el.addEventListener;
+      el.addEventListener = function (ev, fn) { attached.add("element " + ev); return addL.call(el, ev, fn); };
+    }
     el.__onText = function (t) { if (!nqUnshown(el)) note(t); else nqCssContent(t).forEach(note); };
     el.__onAttr = function (k, v) { if (NQ_SHOWN_ATTRS.indexOf(k) >= 0) note(v); };
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
@@ -1888,27 +1902,42 @@ async function nqPage(srcs, spec) {
         get: function () { return val; },
         set: function (v) {
           val = v == null ? "" : String(v);
-          if (/[\s(](queue-login|desk-switch)\.js:/.test(String(new Error().stack))) { if (!/^hidden$/i.test(el.type || el.getAttribute("type") || "")) note(val); }
-          else nqAddData(data, val);
+          if (/[\s(](queue-login|desk-switch)\.js:/.test(String(new Error().stack))) { el.__pageSet = true; if (!/^hidden$/i.test(el.type || el.getAttribute("type") || "")) note(val); }
+          else { el.__pageSet = false; nqAddData(data, val); }
         }
       });
     }
     return el;
   }
-  function snap() {
+  function lookAll(put, values) {
     const cssAttrs = {};
     (function look(el) {
       if (!el || !el.tagName || el.tagName === "SCRIPT") return;
-      if (el.tagName === "STYLE") { nqCssContent(el.textContent).forEach(note); nqCssAttrs(el.textContent).forEach(function (a) { cssAttrs[a] = true; }); return; }
-      if (!el.children.length) note(el.text);
-      if (el.__html) note(nqHtmlText(el.__html));
-      NQ_SHOWN_ATTRS.forEach(function (k) { const v = el.getAttribute(k); if (v !== null) note(v); });
-      if (el.tagName === "INPUT" && /^(button|submit|reset)$/i.test(el.type || el.getAttribute("type") || "")) note(el.value);
+      if (el.tagName === "STYLE") { nqCssContent(el.textContent).forEach(put); nqCssAttrs(el.textContent).forEach(function (a) { cssAttrs[a] = true; }); return; }
+      if (!el.children.length) put(el.text);
+      if (el.__html) put(nqHtmlText(el.__html));
+      NQ_SHOWN_ATTRS.forEach(function (k) { const v = el.getAttribute(k); if (v !== null) put(v); });
+      if (el.tagName === "INPUT" && /^(button|submit|reset)$/i.test(el.type || el.getAttribute("type") || "")) put(el.value);
+      else if (values && el.__pageSet && !/^hidden$/i.test(el.type || el.getAttribute("type") || "")) put(el.value);
       el.children.forEach(look);
     })(document.documentElement);
     // content:attr(x) shows the value of attribute x on whatever the rule hits; count it on every element.
     const names = Object.keys(cssAttrs);
-    if (names.length) walk(document.documentElement, function (el) { names.forEach(function (a) { const v = el.getAttribute && el.getAttribute(a); if (v !== null && v !== undefined) note(v); }); });
+    if (names.length) walk(document.documentElement, function (el) { names.forEach(function (a) { const v = el.getAttribute && el.getAttribute(a); if (v !== null && v !== undefined) put(v); }); });
+  }
+  // A look at the page feeds the global pin only; a step's own list is the screen then plus what was written.
+  function snap() { lookAll(function (t) { const v = nqNorm(t); if (v) rendered.add(v); }, false); }
+  // The whole screen now, plus every word written and every pop-up since the last step (state sweep).
+  let dialogsSeen = 0;
+  function step() {
+    const out = new Set();
+    lookAll(function (t) { const v = nqNorm(t); if (v) out.add(v); }, true);
+    if (docTitle) out.add(nqNorm(docTitle));
+    stepNotes.forEach(function (v) { out.add(v); });
+    dialogs.slice(dialogsSeen).forEach(function (d) { out.add("pop-up: " + nqNorm(d)); });
+    dialogsSeen = dialogs.length;
+    stepNotes.clear();
+    return Array.from(out).sort();
   }
   walk(document.documentElement, hook);
   document.createElement = function (tag) { return hook(makeEl(tag)); };
@@ -1954,13 +1983,22 @@ async function nqPage(srcs, spec) {
       const res = nqRoute(spec, u, init, server);
       nqAddData(data, res.body);
       if (res.status === "throw") return Promise.reject(new Error("network"));
+      if (res.status === "hang") {
+        // No answer: only an abort (the page's own timer on the fake clock) ends the wait.
+        return new Promise(function (resolve, reject) {
+          const sig = init && init.signal;
+          const gone = function () { const e = new Error("The operation was aborted."); e.name = "AbortError"; reject(e); };
+          if (sig && sig.aborted) gone();
+          else if (sig && typeof sig.addEventListener === "function") sig.addEventListener("abort", gone);
+        });
+      }
       return Promise.resolve({
         ok: res.status >= 200 && res.status < 300,
         status: res.status,
         json: function () { return res.body === "not json" ? Promise.reject(new Error("bad json")) : Promise.resolve(res.body); }
       });
     },
-    addEventListener: function (ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+    addEventListener: function (ev, fn) { attached.add("window " + ev); (winListeners[ev] = winListeners[ev] || []).push(fn); },
     load: function () { spies.load += 1; },
     // Pop-up words count as on screen: alert, confirm (answers yes, so the flow goes on) and prompt.
     alert: function (t) { dialogs.push("alert " + t); note(t); },
@@ -1969,9 +2007,35 @@ async function nqPage(srcs, spec) {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  // spec.clock: timers and AbortController on a fake clock (nothing waits for real time); advance() runs them.
+  const clock = { now: 0, seq: 0, timers: [] };
+  if (spec.clock) {
+    sandbox.setTimeout = function (fn, ms) { const id = ++clock.seq; clock.timers.push({ id: id, at: clock.now + Math.max(0, Number(ms) || 0), fn: fn }); return id; };
+    sandbox.clearTimeout = function (id) { clock.timers = clock.timers.filter(function (t) { return t.id !== id; }); };
+    sandbox.setInterval = function (fn, ms) { const id = ++clock.seq; clock.timers.push({ id: id, at: clock.now + Math.max(1, Number(ms) || 1), fn: fn, every: Math.max(1, Number(ms) || 1) }); return id; };
+    sandbox.clearInterval = sandbox.clearTimeout;
+    sandbox.AbortController = AbortController;
+  }
+  const docAdd = document.addEventListener;
+  document.addEventListener = function (ev, fn) { attached.add("document " + ev); return docAdd.call(document, ev, fn); };
   vm.createContext(sandbox);
   const tick = async function () { for (let i = 0; i < 40; i++) await new Promise(function (r) { setImmediate(r); }); snap(); };
-  vm.runInContext(srcs["desk-switch.js"], sandbox, { filename: "desk-switch.js" });
+  async function advance(ms) {
+    const end = clock.now + ms;
+    for (let n = 0; n < 400; n++) {
+      let next = null;
+      clock.timers.forEach(function (t) { if (t.at <= end && (!next || t.at < next.at || (t.at === next.at && t.id < next.id))) next = t; });
+      if (!next) break;
+      clock.now = next.at;
+      if (next.every) next.at += next.every;
+      else clock.timers = clock.timers.filter(function (t) { return t !== next; });
+      try { next.fn(); } catch (e) {}
+      for (let i = 0; i < 10; i++) await new Promise(function (r) { setImmediate(r); });
+    }
+    clock.now = end;
+    await tick();
+  }
+  nqScript(srcs["desk-switch.js"], "desk-switch.js").runInContext(sandbox);
   const D = sandbox.AIADesks;
   if (D) {
     ["open", "switchTo", "setView"].forEach(function (k) {
@@ -1979,9 +2043,13 @@ async function nqPage(srcs, spec) {
       if (typeof orig === "function") D[k] = function () { spies[k] += 1; return orig.apply(D, arguments); };
     });
   }
-  vm.runInContext(srcs["queue-login.js"], sandbox, { filename: "queue-login.js" });
+  nqScript(srcs["queue-login.js"], "queue-login.js").runInContext(sandbox);
   const fns = document.listeners.DOMContentLoaded || [];
-  for (let i = 0; i < fns.length; i++) await fns[i]();
+  for (let i = 0; i < fns.length; i++) {
+    // On the fake clock a read may hang until advance() aborts it, so the boot is not awaited to the end.
+    if (spec.clock) await Promise.race([Promise.resolve(fns[i]()), (async function () { for (let k = 0; k < 200; k++) await new Promise(function (r) { setImmediate(r); }); })()]);
+    else await fns[i]();
+  }
   await tick();
   function all(pred) { const out = []; walk(document.documentElement, function (el) { if (pred(el)) out.push(el); }); return out; }
   function attr(name) { return all(function (el) { return el.getAttribute(name) !== null; }); }
@@ -2000,7 +2068,7 @@ async function nqPage(srcs, spec) {
     document: document, local: local, session: session, calls: calls, pushed: pushed, spies: spies, tick: tick, click: click,
     all: all, attr: attr, byText: byText, server: server, qcalls: qcalls, phoneWrites: phoneWrites,
     storeWrites: storeWrites, seedPhoneNames: nqPhoneSeedNames(spec), rendered: rendered, data: data, snap: snap, dialogs: dialogs,
-    location: location, winListeners: winListeners, D: D,
+    location: location, winListeners: winListeners, D: D, step: step, advance: advance, attached: attached, sandbox: sandbox,
     rows: function () { return server.rows; },
     banner: function () { return document.getElementById("banner").textContent; },
     titles: function () { return all(function (el) { return el.tagName === "H3"; }).map(function (el) { return el.textContent; }); },
@@ -2069,11 +2137,697 @@ function nqFetchFaults(calls, listedOk) {
   return f;
 }
 
-async function nqGroups(srcs) {
+// ---- State sweep (S1). Every state the Queue can be in, reached on purpose: 0..14 account queues, every
+// answer the code branches on (plus catch-all 4xx/5xx, a network error, a bad body and a timeout) on each
+// read and write, and every event the page listens for (plus the usual window and document events).
+// After each step the whole screen (plus every word written and every pop-up since the step before) must
+// equal that state's pinned list, so a listed word, a handed name or two approved lines in the wrong
+// state fail. The pinned lists were taken from this head's behaviour (same as main's for every state main
+// has); NQ_STATE_* below.
+//
+// Listeners: NQ_LISTENERS is every addEventListener in queue-login.js and desk-switch.js (target kind and
+// event), taken from the source and pinned. A listener in the source that is not pinned, an event name
+// that is not a plain string, an on<event> handler, or a listener added at run time that is not pinned fails.
+const NQ_LISTENERS = ["document DOMContentLoaded", "document click", "document focusout", "document input", "document visibilitychange", "element click", "window focus", "window popstate"];
+const NQ_FIRE_EXTRA = ["window storage", "window hashchange", "window online", "window offline", "window pageshow", "window pagehide", "window blur",
+  "window resize", "window message", "window beforeunload", "window load", "window error", "document keydown", "document change", "document submit"];
+const NQ_SWEEP_STATUSES = [
+  ["200 not ok", function () { return http(200, { ok: false }); }],
+  ["204 empty", function () { return http(204, null); }],
+  ["200 bad body", function () { return http(200, "not json"); }],
+  ["400 name", function () { return http(400, { ok: false, error: "name" }); }],
+  ["400 desks", function () { return http(400, { ok: false, error: "desks" }); }],
+  ["400 other", function () { return http(400, { ok: false, error: "bad" }); }],
+  ["401", function () { return http(401, { ok: false, error: "session" }); }],
+  ["403", function () { return http(403, { ok: false, error: "session" }); }],
+  ["404 id", function () { return http(404, { ok: false, error: "id" }); }],
+  ["404", function () { return http(404, { ok: false }); }],
+  ["405", function () { return http(405, { ok: false, error: "method" }); }],
+  ["408", function () { return http(408, {}); }],
+  ["409 full", function () { return http(409, { ok: false, error: "full" }); }],
+  ["410", function () { return http(410, {}); }],
+  ["413", function () { return http(413, {}); }],
+  ["418", function () { return http(418, {}); }],
+  ["422", function () { return http(422, { ok: false }); }],
+  ["429", function () { return http(429, { ok: false, error: "rate" }); }],
+  ["500", function () { return http(500, {}); }],
+  ["501", function () { return http(501, {}); }],
+  ["502", function () { return http(502, {}); }],
+  ["503", function () { return http(503, {}); }],
+  ["504", function () { return http(504, {}); }],
+  ["599", function () { return http(599, {}); }],
+  ["network", function () { return { status: "throw" }; }],
+  ["timeout", function () { return { status: "hang" }; }]
+];
+const NQ_SWEEP_WAIT_MS = 8001; // queue-login.js QUEUE_WAIT_MS is 8000
+
+function nqListenerSourceFaults(srcs) {
+  const f = [];
+  const found = new Set();
+  ["queue-login.js", "desk-switch.js"].forEach(function (file) {
+    const src = nqStripComments(srcs[file]);
+    const re = /([A-Za-z_$][\w$]*)\s*\.\s*addEventListener\s*\(\s*([^,)]*)/g;
+    let m;
+    while ((m = re.exec(src))) {
+      const lit = m[2].trim().match(/^"([A-Za-z]+)"$/);
+      if (!lit) { f.push(file + " adds a listener whose event is not a plain string: " + m[0].slice(0, 80)); continue; }
+      const kind = m[1] === "window" ? "window" : m[1] === "document" ? "document" : "element";
+      found.add(kind + " " + lit[1]);
+    }
+    if (/\baddEventListener\s*\(/.test(src.replace(re, ""))) f.push(file + " adds a listener the pin cannot read");
+    const on = src.match(/\.\s*on[a-z]+\s*=[^=]/g);
+    if (on) f.push(file + " sets an on<event> handler " + JSON.stringify(on));
+  });
+  found.forEach(function (k) { if (NQ_LISTENERS.indexOf(k) < 0) f.push("listener not pinned (no sweep coverage): " + k); });
+  NQ_LISTENERS.forEach(function (k) { if (!found.has(k)) f.push("pinned listener gone from the source: " + k); });
+  return f;
+}
+
+function nqExpandScreen(code) {
+  const out = [];
+  String(code).split(",").forEach(function (part) {
+    if (!part) return;
+    const r = part.split("-");
+    const a = parseInt(r[0], 36), b = r.length > 1 ? parseInt(r[1], 36) : a;
+    for (let i = a; i <= b; i++) out.push(NQ_STATE_POOL[i]);
+  });
+  return out;
+}
+
+async function nqSweep(srcs, add) {
+  const states = {};
+  const seen = [];
+  function rec(p, name) {
+    if (Object.prototype.hasOwnProperty.call(states, name)) { add("S1", "state recorded twice " + name); return; }
+    states[name] = p.step();
+  }
+  async function fire(p, kv) {
+    const sp = kv.indexOf(" "), kind = kv.slice(0, sp), ev = kv.slice(sp + 1);
+    const body = p.document.body;
+    const e = { type: ev, target: body, key: "aia_queues", newValue: null, oldValue: null, persisted: false, data: null,
+      preventDefault: function () {}, stopPropagation: function () {} };
+    if (kind === "window") {
+      (p.winListeners[ev] || []).slice().forEach(function (fn) { try { fn(e); } catch (x) {} });
+      if (typeof p.sandbox["on" + ev] === "function") { try { p.sandbox["on" + ev](e); } catch (x) {} }
+    } else if (kind === "document") {
+      ((p.document.listeners && p.document.listeners[ev]) || []).slice().forEach(function (fn) { try { fn(e); } catch (x) {} });
+      if (typeof p.document["on" + ev] === "function") { try { p.document["on" + ev](e); } catch (x) {} }
+    } else {
+      p.all(function (el) { return el.listeners && el.listeners[ev] && el.listeners[ev].length; }).forEach(function (el) {
+        el.listeners[ev].slice().forEach(function (fn) { try { fn({ type: ev, target: el, preventDefault: function () {}, stopPropagation: function () {} }); } catch (x) {} });
+      });
+    }
+    await p.tick();
+  }
+  function done(p) { seen.push(p); }
+
+  // 0..14 account queues: load, open a queue, the name form, a save, a forget, then the clock.
+  for (let n = 0; n <= 14; n++) {
+    const p = await nqPage(srcs, { server: nqSeed(n), listed: nqListedOk, clock: true });
+    const at = "queues " + n + ": ";
+    rec(p, at + "loaded");
+    if (p.chips().length) { await p.click(p.chips()[0]); await p.tick(); }
+    rec(p, at + "queue open");
+    const open = p.attr("data-queue-name-open")[0];
+    if (open) {
+      await p.click(open);
+      rec(p, at + "name form");
+      const input = p.input();
+      if (input) {
+        input.value = "Sweep";
+        const save = p.attr("data-queue-name-save")[0];
+        if (save) { await p.click(save); await p.tick(); }
+      }
+    }
+    rec(p, at + "saved");
+    const cancel = p.attr("data-queue-name-cancel")[0];
+    if (cancel) await p.click(cancel);
+    if (p.chips().length) { await p.click(p.chips()[0]); await p.tick(); }
+    const forget = p.byText("BUTTON", "Forget this queue");
+    if (forget) { await p.click(forget); await p.tick(); }
+    rec(p, at + "forgot");
+    await p.advance(65000);
+    rec(p, at + "clock");
+    done(p);
+  }
+
+  // Every answer on every read and write the Queue makes, one page per answer: the first GET /api/queues,
+  // the all-desks and per-desk reads at boot, the queue's cards, the first save and the first forget all
+  // get it; a second try gets a good answer.
+  for (const st of NQ_SWEEP_STATUSES) {
+    const name = st[0], res = st[1];
+    const hang = name === "timeout";
+    let g = 0, k = 0, f = 0, c = 0;
+    const p = await nqPage(srcs, {
+      server: nqSeed(3), clock: true, all: res(), desk: { north: res(), south: res(), east: res() },
+      queuesGet: function () { g += 1; return g === 1 ? res() : null; },
+      listed: function (slugs) { c += 1; return c === 1 ? res() : nqListedOk(slugs); },
+      queuesPost: function (b) {
+        if (b && b.action === "save") { k += 1; return k === 1 ? res() : null; }
+        if (b && b.action === "forget") { f += 1; return f === 1 ? res() : null; }
+        return null;
+      }
+    });
+    const at = "answer " + name + ": ";
+    async function settle(what) { if (hang) { rec(p, at + what + " waiting"); await p.advance(NQ_SWEEP_WAIT_MS); } rec(p, at + what); }
+    await settle("load");
+    const retry = p.attr("data-queue-named-retry")[0];
+    if (retry) { await p.click(retry); await p.tick(); }
+    rec(p, at + "load try again");
+    if (p.chips().length) { await p.click(p.chips()[0]); await p.tick(); }
+    await settle("queue cards");
+    const open = p.attr("data-queue-name-open")[0];
+    if (open) {
+      await p.click(open);
+      if (p.input()) p.input().value = "Sweep";
+      const save = p.attr("data-queue-name-save")[0];
+      if (save) { await p.click(save); await p.tick(); }
+    }
+    await settle("save");
+    const cancel = p.attr("data-queue-name-cancel")[0];
+    if (cancel) await p.click(cancel);
+    if (p.chips().length) { await p.click(p.chips()[0]); await p.tick(); }
+    const forget = p.byText("BUTTON", "Forget this queue");
+    if (forget) { await p.click(forget); await p.tick(); }
+    await settle("forget");
+    done(p);
+  }
+
+  // Every event, at 0, 5 and 12 queues.
+  const fireList = NQ_LISTENERS.filter(function (k) { return k !== "document DOMContentLoaded"; }).concat(NQ_FIRE_EXTRA);
+  for (const n of [0, 5, 12]) {
+    const p = await nqPage(srcs, { server: nqSeed(n), listed: nqListedOk, clock: true });
+    rec(p, "events at " + n + ": loaded");
+    for (const kv of fireList) { await fire(p, kv); rec(p, "events at " + n + ": " + kv); }
+    p.document.hidden = true;
+    await fire(p, "document visibilitychange");
+    rec(p, "events at " + n + ": hidden");
+    p.document.hidden = false;
+    await fire(p, "document visibilitychange");
+    await p.advance(65000);
+    rec(p, "events at " + n + ": shown, clock");
+    done(p);
+  }
+
+  // Run-time listeners must all be pinned.
+  const rt = new Set();
+  seen.forEach(function (p) { p.attached.forEach(function (k) { rt.add(k); }); });
+  rt.forEach(function (k) { if (NQ_LISTENERS.indexOf(k) < 0) add("S1", "listener added at run time is not pinned: " + k); });
+  nqListenerSourceFaults(srcs).forEach(function (m) { add("S1", m); });
+
+  nqSweepLast = states;
+  if (!NQ_STATES) { add("S1", "no pinned state lists"); return states; }
+  Object.keys(states).forEach(function (name) {
+    if (!Object.prototype.hasOwnProperty.call(NQ_STATES, name)) { add("S1", "state not pinned " + name); return; }
+    const want = nqExpandScreen(NQ_STATE_SCREENS[NQ_STATES[name]]);
+    const wantSet = new Set(want), got = new Set(states[name]);
+    states[name].forEach(function (t) { if (!wantSet.has(t)) add("S1", "state " + name + " shows unpinned text " + JSON.stringify(t)); });
+    want.forEach(function (t) { if (!got.has(t)) add("S1", "state " + name + " lost pinned text " + JSON.stringify(t)); });
+  });
+  Object.keys(NQ_STATES).forEach(function (name) { if (!Object.prototype.hasOwnProperty.call(states, name)) add("S1", "pinned state not reached " + name); });
+  return states;
+}
+let nqSweepLast = null;
+// NQ_STATE_PIN_BEGIN
+// Pinned per-state screens: 299 states, 100 distinct screens, 49 strings.
+// A screen lists pool indexes (base 36, a-b is a run).
+const NQ_STATE_POOL = [
+  "A queue is a set of desks on your AIA account.",
+  "Add a desk",
+  "All desks",
+  "C",
+  "Cancel",
+  "Card",
+  "Couldn't load your Queue. Try again.",
+  "Couldn't load. Try again.",
+  "Couldn't save. Try again.",
+  "Desks in this Queue",
+  "East Shop",
+  "East Shop card",
+  "Every desk in this Queue.",
+  "For example, Front counter",
+  "Forget this queue",
+  "Give this a name.",
+  "Loading your Queue…",
+  "Name these desks",
+  "Name this queue",
+  "Needs you",
+  "North Shop",
+  "North Shop card",
+  "Pick at least one desk.",
+  "Pick this desk in the Queue to decide.",
+  "Queue",
+  "Save",
+  "Set 0",
+  "Set 0 in this queue.",
+  "Set 1",
+  "Set 10",
+  "Set 11",
+  "Set 12",
+  "Set 2",
+  "Set 3",
+  "Set 4",
+  "Set 5",
+  "Set 6",
+  "Set 7",
+  "Set 8",
+  "Set 9",
+  "Show this desk",
+  "South Shop",
+  "South Shop card",
+  "Sweep",
+  "Sweep in this queue.",
+  "This account already has 12 queues.",
+  "Try again",
+  "Up to date",
+  "Updated just now"
+];
+const NQ_STATE_SCREENS = [
+  "1-3,5,9-c,g-h,j-l,n-o,14-16,1b",
+  "1-3,5,9-c,h,j-l,n-o,14-16,1b",
+  "0-5,9-d,h-l,n-p,14-16,1b",
+  "1-3,5,9-c,h,j-l,n-o,14-17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,14-18,1b",
+  "1-3,5,9-c,h,j-l,n-o,14-16,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-r,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-r,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-r,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,w,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,w,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,w,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,w,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,w-x,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-x,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,w-x,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-x,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,w-x,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,w-x,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,w-y,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-y,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,w-y,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-y,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,w-y,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,w-y,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,w-z,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-z,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,w-z,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-z,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,w-z,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,w-z,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,w-10,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-10,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,w-10,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-10,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,w-10,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,w-10,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,w-11,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-11,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,w-11,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-11,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,w-11,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,w-11,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,w-12,14-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-12,14-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,w-12,14-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-12,14-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,w-12,14-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,w-12,14-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s,w-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-15,1b",
+  "0-5,9-a,d-e,h-l,n-s,w-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-s,w-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s,w-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s,w-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s-t,w-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-t,w-15,1b",
+  "0-5,9-a,d-e,h-l,n-t,w-15,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-t,w-15,17,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s-t,w-17,1b",
+  "1-3,5,9-c,h,j-l,n-o,s-t,w-17,1c",
+  "1-3,5,9-c,g-h,j-l,n-o,q,s-u,w-16,1b",
+  "1-3,5,9-a,e,h,j-l,n-o,q-u,w-15,1b",
+  "0-5,9-a,d-e,h-l,n-u,w-15,1b",
+  "0-5,9-a,d-e,h-l,n-u,w-15,19,1b",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s-u,w-16,1b",
+  "1-3,5,9-c,h,j-l,n-o,s-u,w-16,1c",
+  "1-3,5,9-c,e,h,j-l,n-o,q,s-16,1b",
+  "1-3,5,9-c,h,j-l,n-o,s-16,1c",
+  "1-2,6-7,9-a,c,g,k,o,15,1a",
+  "1-2,6,9-a,c,h,k,o,q,s,w,15,1a",
+  "1-2,6,9-a,e,g-h,k,o,q-s,w,15,1a",
+  "0-2,4,6,8-a,d-e,h-i,k,o-s,w,15,1a",
+  "1-3,5,8-a,e,g-h,j-l,n-o,q-s,w,14-15,1b",
+  "0-2,4,6,9-a,d-f,h-i,k,o-s,w,15,1a",
+  "0-2,4,6,9-a,d-e,h-i,k,m,o-s,w,15,1a",
+  "1-3,5-6,9-a,c,e,g-h,j-l,n-o,q,s,w,14-15,1a-1b",
+  "0-2,4,6,9-a,d-e,h-i,k,o-s,w,15,19-1a",
+  "1-2,9-a,c,g,k,o,15",
+  "1-2,6-7,9-a,c,k,o,15,1a",
+  "1-2,9-a,e,g-h,k,o,q-s,w,15",
+  "1-2,6,9-a,e,h,k,o,q-s,w,15,1a",
+  "0-2,4,6,9-a,d-e,h-i,k,o-s,w,15,1a",
+  "1-3,5,9-a,e,g-h,j-l,n-o,q-s,w,14-15,1b",
+  "1-3,5,8-a,e,h,j-l,n-o,q-s,w,14-15,1b",
+  "1-3,5,9-c,h,j-l,n-o,q,s,w-y,14-16,1b",
+  "1-3,5,9-c,h,j-l,n-o,q,s,w-y,14-16,1c",
+  "1-3,5,9-c,h,j-l,n-o,q,s-u,w-16,1b",
+  "1-3,5,9-c,h,j-l,n-o,q,s-u,w-16,1c"
+];
+const NQ_STATES = {
+  "queues 0: loaded": 0,
+  "queues 0: queue open": 1,
+  "queues 0: name form": 2,
+  "queues 0: saved": 3,
+  "queues 0: forgot": 4,
+  "queues 0: clock": 5,
+  "queues 1: loaded": 6,
+  "queues 1: queue open": 7,
+  "queues 1: name form": 8,
+  "queues 1: saved": 9,
+  "queues 1: forgot": 10,
+  "queues 1: clock": 11,
+  "queues 2: loaded": 12,
+  "queues 2: queue open": 13,
+  "queues 2: name form": 14,
+  "queues 2: saved": 15,
+  "queues 2: forgot": 16,
+  "queues 2: clock": 17,
+  "queues 3: loaded": 18,
+  "queues 3: queue open": 19,
+  "queues 3: name form": 20,
+  "queues 3: saved": 21,
+  "queues 3: forgot": 22,
+  "queues 3: clock": 23,
+  "queues 4: loaded": 24,
+  "queues 4: queue open": 25,
+  "queues 4: name form": 26,
+  "queues 4: saved": 27,
+  "queues 4: forgot": 28,
+  "queues 4: clock": 29,
+  "queues 5: loaded": 30,
+  "queues 5: queue open": 31,
+  "queues 5: name form": 32,
+  "queues 5: saved": 33,
+  "queues 5: forgot": 34,
+  "queues 5: clock": 35,
+  "queues 6: loaded": 36,
+  "queues 6: queue open": 37,
+  "queues 6: name form": 38,
+  "queues 6: saved": 39,
+  "queues 6: forgot": 40,
+  "queues 6: clock": 41,
+  "queues 7: loaded": 42,
+  "queues 7: queue open": 43,
+  "queues 7: name form": 44,
+  "queues 7: saved": 45,
+  "queues 7: forgot": 46,
+  "queues 7: clock": 47,
+  "queues 8: loaded": 48,
+  "queues 8: queue open": 49,
+  "queues 8: name form": 50,
+  "queues 8: saved": 51,
+  "queues 8: forgot": 52,
+  "queues 8: clock": 53,
+  "queues 9: loaded": 54,
+  "queues 9: queue open": 55,
+  "queues 9: name form": 56,
+  "queues 9: saved": 57,
+  "queues 9: forgot": 58,
+  "queues 9: clock": 59,
+  "queues 10: loaded": 60,
+  "queues 10: queue open": 61,
+  "queues 10: name form": 62,
+  "queues 10: saved": 63,
+  "queues 10: forgot": 64,
+  "queues 10: clock": 65,
+  "queues 11: loaded": 66,
+  "queues 11: queue open": 67,
+  "queues 11: name form": 68,
+  "queues 11: saved": 69,
+  "queues 11: forgot": 70,
+  "queues 11: clock": 71,
+  "queues 12: loaded": 72,
+  "queues 12: queue open": 73,
+  "queues 12: name form": 74,
+  "queues 12: saved": 75,
+  "queues 12: forgot": 76,
+  "queues 12: clock": 77,
+  "queues 13: loaded": 72,
+  "queues 13: queue open": 73,
+  "queues 13: name form": 74,
+  "queues 13: saved": 75,
+  "queues 13: forgot": 78,
+  "queues 13: clock": 79,
+  "queues 14: loaded": 72,
+  "queues 14: queue open": 73,
+  "queues 14: name form": 74,
+  "queues 14: saved": 75,
+  "queues 14: forgot": 78,
+  "queues 14: clock": 79,
+  "answer 200 not ok: load": 80,
+  "answer 200 not ok: load try again": 81,
+  "answer 200 not ok: queue cards": 82,
+  "answer 200 not ok: save": 83,
+  "answer 200 not ok: forget": 84,
+  "answer 204 empty: load": 80,
+  "answer 204 empty: load try again": 81,
+  "answer 204 empty: queue cards": 82,
+  "answer 204 empty: save": 83,
+  "answer 204 empty: forget": 84,
+  "answer 200 bad body: load": 80,
+  "answer 200 bad body: load try again": 81,
+  "answer 200 bad body: queue cards": 82,
+  "answer 200 bad body: save": 83,
+  "answer 200 bad body: forget": 84,
+  "answer 400 name: load": 80,
+  "answer 400 name: load try again": 81,
+  "answer 400 name: queue cards": 82,
+  "answer 400 name: save": 85,
+  "answer 400 name: forget": 84,
+  "answer 400 desks: load": 80,
+  "answer 400 desks: load try again": 81,
+  "answer 400 desks: queue cards": 82,
+  "answer 400 desks: save": 86,
+  "answer 400 desks: forget": 84,
+  "answer 400 other: load": 80,
+  "answer 400 other: load try again": 81,
+  "answer 400 other: queue cards": 82,
+  "answer 400 other: save": 83,
+  "answer 400 other: forget": 84,
+  "answer 401: load": 80,
+  "answer 401: load try again": 81,
+  "answer 401: queue cards": 82,
+  "answer 401: save": 83,
+  "answer 401: forget": 84,
+  "answer 403: load": 80,
+  "answer 403: load try again": 81,
+  "answer 403: queue cards": 82,
+  "answer 403: save": 83,
+  "answer 403: forget": 84,
+  "answer 404 id: load": 80,
+  "answer 404 id: load try again": 81,
+  "answer 404 id: queue cards": 82,
+  "answer 404 id: save": 83,
+  "answer 404 id: forget": 87,
+  "answer 404: load": 80,
+  "answer 404: load try again": 81,
+  "answer 404: queue cards": 82,
+  "answer 404: save": 83,
+  "answer 404: forget": 84,
+  "answer 405: load": 80,
+  "answer 405: load try again": 81,
+  "answer 405: queue cards": 82,
+  "answer 405: save": 83,
+  "answer 405: forget": 84,
+  "answer 408: load": 80,
+  "answer 408: load try again": 81,
+  "answer 408: queue cards": 82,
+  "answer 408: save": 83,
+  "answer 408: forget": 84,
+  "answer 409 full: load": 80,
+  "answer 409 full: load try again": 81,
+  "answer 409 full: queue cards": 82,
+  "answer 409 full: save": 88,
+  "answer 409 full: forget": 84,
+  "answer 410: load": 80,
+  "answer 410: load try again": 81,
+  "answer 410: queue cards": 82,
+  "answer 410: save": 83,
+  "answer 410: forget": 84,
+  "answer 413: load": 80,
+  "answer 413: load try again": 81,
+  "answer 413: queue cards": 82,
+  "answer 413: save": 83,
+  "answer 413: forget": 84,
+  "answer 418: load": 80,
+  "answer 418: load try again": 81,
+  "answer 418: queue cards": 82,
+  "answer 418: save": 83,
+  "answer 418: forget": 84,
+  "answer 422: load": 80,
+  "answer 422: load try again": 81,
+  "answer 422: queue cards": 82,
+  "answer 422: save": 83,
+  "answer 422: forget": 84,
+  "answer 429: load": 80,
+  "answer 429: load try again": 81,
+  "answer 429: queue cards": 82,
+  "answer 429: save": 83,
+  "answer 429: forget": 84,
+  "answer 500: load": 80,
+  "answer 500: load try again": 81,
+  "answer 500: queue cards": 82,
+  "answer 500: save": 83,
+  "answer 500: forget": 84,
+  "answer 501: load": 80,
+  "answer 501: load try again": 81,
+  "answer 501: queue cards": 82,
+  "answer 501: save": 83,
+  "answer 501: forget": 84,
+  "answer 502: load": 80,
+  "answer 502: load try again": 81,
+  "answer 502: queue cards": 82,
+  "answer 502: save": 83,
+  "answer 502: forget": 84,
+  "answer 503: load": 80,
+  "answer 503: load try again": 81,
+  "answer 503: queue cards": 82,
+  "answer 503: save": 83,
+  "answer 503: forget": 84,
+  "answer 504: load": 80,
+  "answer 504: load try again": 81,
+  "answer 504: queue cards": 82,
+  "answer 504: save": 83,
+  "answer 504: forget": 84,
+  "answer 599: load": 80,
+  "answer 599: load try again": 81,
+  "answer 599: queue cards": 82,
+  "answer 599: save": 83,
+  "answer 599: forget": 84,
+  "answer network: load": 80,
+  "answer network: load try again": 81,
+  "answer network: queue cards": 82,
+  "answer network: save": 83,
+  "answer network: forget": 84,
+  "answer timeout: load waiting": 89,
+  "answer timeout: load": 90,
+  "answer timeout: load try again": 81,
+  "answer timeout: queue cards waiting": 91,
+  "answer timeout: queue cards": 92,
+  "answer timeout: save waiting": 93,
+  "answer timeout: save": 83,
+  "answer timeout: forget waiting": 94,
+  "answer timeout: forget": 95,
+  "events at 0: loaded": 0,
+  "events at 0: document click": 1,
+  "events at 0: document focusout": 1,
+  "events at 0: document input": 1,
+  "events at 0: document visibilitychange": 1,
+  "events at 0: element click": 1,
+  "events at 0: window focus": 1,
+  "events at 0: window popstate": 1,
+  "events at 0: window storage": 1,
+  "events at 0: window hashchange": 1,
+  "events at 0: window online": 1,
+  "events at 0: window offline": 1,
+  "events at 0: window pageshow": 1,
+  "events at 0: window pagehide": 1,
+  "events at 0: window blur": 1,
+  "events at 0: window resize": 1,
+  "events at 0: window message": 1,
+  "events at 0: window beforeunload": 1,
+  "events at 0: window load": 1,
+  "events at 0: window error": 1,
+  "events at 0: document keydown": 1,
+  "events at 0: document change": 1,
+  "events at 0: document submit": 1,
+  "events at 0: hidden": 1,
+  "events at 0: shown, clock": 5,
+  "events at 5: loaded": 30,
+  "events at 5: document click": 96,
+  "events at 5: document focusout": 96,
+  "events at 5: document input": 96,
+  "events at 5: document visibilitychange": 96,
+  "events at 5: element click": 96,
+  "events at 5: window focus": 96,
+  "events at 5: window popstate": 96,
+  "events at 5: window storage": 96,
+  "events at 5: window hashchange": 96,
+  "events at 5: window online": 96,
+  "events at 5: window offline": 96,
+  "events at 5: window pageshow": 96,
+  "events at 5: window pagehide": 96,
+  "events at 5: window blur": 96,
+  "events at 5: window resize": 96,
+  "events at 5: window message": 96,
+  "events at 5: window beforeunload": 96,
+  "events at 5: window load": 96,
+  "events at 5: window error": 96,
+  "events at 5: document keydown": 96,
+  "events at 5: document change": 96,
+  "events at 5: document submit": 96,
+  "events at 5: hidden": 96,
+  "events at 5: shown, clock": 97,
+  "events at 12: loaded": 72,
+  "events at 12: document click": 98,
+  "events at 12: document focusout": 98,
+  "events at 12: document input": 98,
+  "events at 12: document visibilitychange": 98,
+  "events at 12: element click": 98,
+  "events at 12: window focus": 98,
+  "events at 12: window popstate": 98,
+  "events at 12: window storage": 98,
+  "events at 12: window hashchange": 98,
+  "events at 12: window online": 98,
+  "events at 12: window offline": 98,
+  "events at 12: window pageshow": 98,
+  "events at 12: window pagehide": 98,
+  "events at 12: window blur": 98,
+  "events at 12: window resize": 98,
+  "events at 12: window message": 98,
+  "events at 12: window beforeunload": 98,
+  "events at 12: window load": 98,
+  "events at 12: window error": 98,
+  "events at 12: document keydown": 98,
+  "events at 12: document change": 98,
+  "events at 12: document submit": 98,
+  "events at 12: hidden": 98,
+  "events at 12: shown, clock": 99
+};
+// NQ_STATE_PIN_END
+function nqStateTable(states) {
+  const fam = {};
+  Object.keys(states).forEach(function (n) {
+    const f = /^queues /.test(n) ? "queue counts 0-14" : /^events /.test(n) ? "events" : "answers (" + NQ_SWEEP_STATUSES.length + " kinds)";
+    (fam[f] = fam[f] || []).push(n);
+  });
+  const distinct = new Set(Object.keys(states).map(function (n) { return states[n].join("\u0001"); })).size;
+  const lines = Object.keys(fam).map(function (f) { return f + ": " + fam[f].length + " states"; });
+  return { total: Object.keys(states).length, distinct: distinct, lines: lines };
+}
+
+async function nqGroups(srcs, opt) {
   const G = {};
   function add(g, msg) { (G[g] = G[g] || []).push(msg); }
   nqOpenPages.length = 0;
+  const ran = [];
+  Object.defineProperty(G, "__ran", { value: ran, enumerable: false });
   async function run(g, fn) {
+    // opt.only: just these groups (a drop names one); opt.stop: stop at the first group that fails (a mutant).
+    if (opt && opt.only && opt.only.indexOf(g) < 0) return;
+    if (opt && opt.stop && Object.keys(G).some(function (k) { return G[k].length; })) return;
+    ran.push(g);
     const from = nqOpenPages.length;
     try { await fn(); } catch (e) { add(g, "threw " + ((e && e.message) || e)); }
     nqOpenPages.slice(from).forEach(function (p) {
@@ -2737,10 +3491,13 @@ async function nqGroups(srcs) {
     if (left.indexOf("Front counter") < 0) add("A7", "a phone row left the phone after a sign-out mid-move " + JSON.stringify(left));
   });
 
+  // S1 state sweep (see nqSweep). Last, so a mutant that an earlier group already fails skips it.
+  await run("S1", async function () { await nqSweep(srcs, add); });
+
   return G;
 }
 
-const NQ_GROUPS = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12", "A1", "A2", "A3", "A4", "A5", "A6", "A7"];
+const NQ_GROUPS = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "S1"];
 
 const NQ_MUTANTS = [
   ["NM1 list read dropped", "queue-login.js", "    if (!tok || !slugs.length) return null;\n", "    return null;\n"],
@@ -2861,7 +3618,24 @@ const NQ_MUTANTS = [
   ["G15 setAttribute placeholder lowercase", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]]],
   ["G16 name field prefilled with ; sentence", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", NAME_HINT);\n    input.value = \"Front desk; for example\";"]]],
   ["G17 CSS content attr() from data attribute", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]]],
-  ["G25 10 queues: capitalised sentence with braces, no colon", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]]]
+  ["G25 10 queues: capitalised sentence with braces, no colon", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]]],
+  // Round 7 (Probe 522b7057 H-series): words built at run time, approved lines recombined, listed tokens
+  // shown, in states only the sweep reaches (5 queues, forget 503, a timeout, storage, hashchange).
+  ["H01 5 queues: allow-listed tokens joined", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = [\"you\", \"drop\", \"card\"].join(\" \"); row.appendChild(h5); }"]]],
+  ["H02 5 queues: regex literal source", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = /two left/.source; row.appendChild(h5); }"]]],
+  ["H03 5 queues: object key", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = Object.keys({ twoLeft: 1 })[0]; row.appendChild(h5); }"]]],
+  ["H04 5 queues: function name", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = (function almostFull() {}).name; row.appendChild(h5); }"]]],
+  ["H05 5 queues: String.fromCharCode", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = String.fromCharCode(116, 119, 111, 32, 108, 101, 102, 116); row.appendChild(h5); }"]]],
+  ["H06 5 queues: words from a comment via Function.toString", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = (function () { /* two left */ }).toString().replace(/^[^*]*\\*\\s*|\\s*\\*[^*]*$/g, \"\"); row.appendChild(h5); }"]]],
+  ["H07 5 queues: single allow-listed token word", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = \"waiting\"; row.appendChild(h5); }"]]],
+  ["H08 5 queues: kebab allow-listed token", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = \"walk-in\"; row.appendChild(h5); }"]]],
+  ["H19 forget 503: regex source line", "queue-login.js", [["    if (!gone) {", "    if (!gone && out.status === 503) { namedNote = /down for a bit/.source; paintNamed(); return; }\n    if (!gone) {"]]],
+  ["H20 load timeout (AbortError): fromCharCode banner", "queue-login.js", [["    } catch (e) {\n      return { ok: false, status: 0, data: null };", "    } catch (e) {\n      if (e && e.name === String.fromCharCode(65,98,111,114,116,69,114,114,111,114)) { var hb = document.createElement(\"p\"); hb.textContent = String.fromCharCode(116,111,111,32,115,108,111,119); document.body.appendChild(hb); }\n      return { ok: false, status: 0, data: null };"]]],
+  ["H21 storage event (second tab): object-key banner", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(String.fromCharCode(115,116,111,114,97,103,101), function () { var hb = document.createElement(\"p\"); hb.textContent = Object.keys({ changedElsewhere: 1 })[0]; document.body.appendChild(hb); });"]]],
+  ["H22 hashchange event: regex banner", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(String.fromCharCode(104,97,115,104,99,104,97,110,103,101), function () { var hb = document.createElement(\"p\"); hb.textContent = /link changed/.source; document.body.appendChild(hb); });"]]],
+  ["H23 visibilitychange (N12 fires it): regex banner", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (document && document.addEventListener) document.addEventListener(String.fromCharCode(118,105,115,105,98,105,108,105,116,121,99,104,97,110,103,101), function () { var hb = document.createElement(\"p\"); hb.textContent = /welcome back/.source; document.body.appendChild(hb); });"]]],
+  ["H24 open queue: regex source (control, reached)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var hx = document.createElement(\"p\"); hx.textContent = /two left/.source; row.appendChild(hx); }"]]],
+  ["H25 5 queues: approved strings recombined", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = NAME_SAVE + \" \" + NAME_FORGET; row.appendChild(h5); }"]]]
 ];
 
 // Drop proofs: remove one code group; the named assert group must fail.
@@ -2964,7 +3738,23 @@ const NQ_DROPS = [
   ["G17 CSS content attr() from data attribute (source)", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]], null, "N10"],
   ["G17 CSS content attr() from data attribute (on screen)", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]], null, "N1"],
   ["G25 10 queues: capitalised sentence with braces, no colon (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]], null, "N10"],
-  ["G25 10 queues: capitalised sentence with braces, no colon (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]], null, "N12"]
+  ["G25 10 queues: capitalised sentence with braces, no colon (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]], null, "N12"],
+  // H-series: each fails the state sweep (S1).
+  ["H01 5 queues: allow-listed tokens joined (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = [\"you\", \"drop\", \"card\"].join(\" \"); row.appendChild(h5); }"]], null, "S1"],
+  ["H02 5 queues: regex literal source (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = /two left/.source; row.appendChild(h5); }"]], null, "S1"],
+  ["H03 5 queues: object key (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = Object.keys({ twoLeft: 1 })[0]; row.appendChild(h5); }"]], null, "S1"],
+  ["H04 5 queues: function name (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = (function almostFull() {}).name; row.appendChild(h5); }"]], null, "S1"],
+  ["H05 5 queues: String.fromCharCode (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = String.fromCharCode(116, 119, 111, 32, 108, 101, 102, 116); row.appendChild(h5); }"]], null, "S1"],
+  ["H06 5 queues: words from a comment via Function.toString (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = (function () { /* two left */ }).toString().replace(/^[^*]*\\*\\s*|\\s*\\*[^*]*$/g, \"\"); row.appendChild(h5); }"]], null, "S1"],
+  ["H07 5 queues: single allow-listed token word (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = \"waiting\"; row.appendChild(h5); }"]], null, "S1"],
+  ["H08 5 queues: kebab allow-listed token (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = \"walk-in\"; row.appendChild(h5); }"]], null, "S1"],
+  ["H19 forget 503: regex source line (state sweep)", "queue-login.js", [["    if (!gone) {", "    if (!gone && out.status === 503) { namedNote = /down for a bit/.source; paintNamed(); return; }\n    if (!gone) {"]], null, "S1"],
+  ["H20 load timeout (AbortError): fromCharCode banner (state sweep)", "queue-login.js", [["    } catch (e) {\n      return { ok: false, status: 0, data: null };", "    } catch (e) {\n      if (e && e.name === String.fromCharCode(65,98,111,114,116,69,114,114,111,114)) { var hb = document.createElement(\"p\"); hb.textContent = String.fromCharCode(116,111,111,32,115,108,111,119); document.body.appendChild(hb); }\n      return { ok: false, status: 0, data: null };"]], null, "S1"],
+  ["H21 storage event (second tab): object-key banner (state sweep)", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(String.fromCharCode(115,116,111,114,97,103,101), function () { var hb = document.createElement(\"p\"); hb.textContent = Object.keys({ changedElsewhere: 1 })[0]; document.body.appendChild(hb); });"]], null, "S1"],
+  ["H22 hashchange event: regex banner (state sweep)", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(String.fromCharCode(104,97,115,104,99,104,97,110,103,101), function () { var hb = document.createElement(\"p\"); hb.textContent = /link changed/.source; document.body.appendChild(hb); });"]], null, "S1"],
+  ["H23 visibilitychange (N12 fires it): regex banner (state sweep)", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (document && document.addEventListener) document.addEventListener(String.fromCharCode(118,105,115,105,98,105,108,105,116,121,99,104,97,110,103,101), function () { var hb = document.createElement(\"p\"); hb.textContent = /welcome back/.source; document.body.appendChild(hb); });"]], null, "S1"],
+  ["H24 open queue: regex source (control, reached) (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var hx = document.createElement(\"p\"); hx.textContent = /two left/.source; row.appendChild(hx); }"]], null, "S1"],
+  ["H25 5 queues: approved strings recombined (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = NAME_SAVE + \" \" + NAME_FORGET; row.appendChild(h5); }"]], null, "S1"]
 ];
 
 async function namedQueues() {
@@ -2976,6 +3766,11 @@ async function namedQueues() {
     else ok("named " + g + " passes");
   });
   Object.keys(live).forEach(function (g) { if (groups.indexOf(g) < 0) fail("named unknown group " + g); });
+  if (nqSweepLast) {
+    const tb = nqStateTable(nqSweepLast);
+    ok("state coverage " + tb.total + " states, " + tb.distinct + " distinct screens, " + NQ_LISTENERS.length + " pinned listeners + " + NQ_FIRE_EXTRA.length + " more events fired");
+    tb.lines.forEach(function (l) { ok("state coverage " + l); });
+  } else fail("state coverage: the sweep did not run");
   // row[2] is one anchor (row[3] its replacement) or a list of [anchor, replacement] edits made in order.
   function apply(row) {
     const orig = srcs[row[1]];
@@ -2995,14 +3790,20 @@ async function namedQueues() {
   const seenRuns = new Map();
   // When the source-only part of N10 already fails, that is N10's result for this edit (no page run).
   // A drop that names another group still runs every page.
+  // A mutant runs the groups in order and stops at the first that fails (caught or not is all it needs);
+  // a drop runs only the group it names. Results for the same edit are shared.
   async function groupsFor(m, want) {
     if (!want || want === "N10") {
       const sf = nqSourceFaults(m.srcs);
       if (sf.length) return { N10: sf };
     }
     const key = JSON.stringify([m.srcs["desk-switch.js"], m.srcs["queue-login.js"]]);
-    if (!seenRuns.has(key)) seenRuns.set(key, await nqGroups(m.srcs));
-    return seenRuns.get(key);
+    if (!seenRuns.has(key)) seenRuns.set(key, { G: {}, ran: new Set() });
+    const e = seenRuns.get(key);
+    const merge = function (g) { Object.keys(g).forEach(function (k) { e.G[k] = g[k]; }); g.__ran.forEach(function (k) { e.ran.add(k); }); };
+    if (want) { if (!e.ran.has(want)) merge(await nqGroups(m.srcs, { only: [want] })); }
+    else if (!Object.keys(e.G).some(function (k) { return e.G[k].length; })) merge(await nqGroups(m.srcs, { stop: true }));
+    return e.G;
   }
   let killed = 0;
   for (const row of NQ_MUTANTS) {
