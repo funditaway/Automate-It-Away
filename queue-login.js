@@ -271,6 +271,103 @@
     p.textContent = label;
     return p;
   }
+  // ID strip at the top of every Queue card: a letter, the kind word, who it is from, and the desk.
+  // Only the words below, as plain text. An unknown, odd or long kind shows Card.
+  var ID_KINDS = {
+    task: "Task", chore: "Errand", list: "List", idea: "Idea", project: "Project", build: "Build",
+    request: "Request", note: "Note", call: "Call", message: "Message", pickup: "Pickup", ride: "Ride",
+    reminder: "Reminder", book: "Booking", form: "Form", photo: "Photo", files: "Files", quote: "Quote",
+    follow: "Follow-up", "walk-in": "Walk-in", repair: "Repair", delivery: "Delivery", "return": "Return",
+    invoice: "Invoice", estimate: "Estimate", "package": "Package", keys: "Keys", school: "School",
+    grocery: "Groceries", custom: "Custom", widget: "Site", email: "Email", text: "Text"
+  };
+  var ID_CARD = "Card";
+  var ID_TINTS = {
+    call: "person", "walk-in": "person", ride: "person", pickup: "person", delivery: "person", repair: "person",
+    form: "paper", photo: "paper", files: "paper", invoice: "paper", estimate: "paper", "package": "paper",
+    task: "everyday", chore: "everyday", list: "everyday", grocery: "everyday", school: "everyday", reminder: "everyday"
+  };
+  function idKind(j) {
+    var raw = typeof (j && j.kind) === "string" ? j.kind.trim().toLowerCase() : "";
+    if (!raw && j && j.from === "widget") raw = "widget";
+    if (!/^[a-z0-9-]{1,24}$/.test(raw)) return "card";
+    return Object.prototype.hasOwnProperty.call(ID_KINDS, raw) ? raw : "card";
+  }
+  function idWord(key) {
+    return Object.prototype.hasOwnProperty.call(ID_KINDS, key) ? ID_KINDS[key] : ID_CARD;
+  }
+  function idTint(key) {
+    return Object.prototype.hasOwnProperty.call(ID_TINTS, key) ? ID_TINTS[key] : "plain";
+  }
+  // A person's name, only for the desk owner. A channel tag (drop, member, widget, ...) is never a name.
+  function idName(j, own) {
+    if (!own) return "";
+    var name = jobClip(j && j.contactName);
+    if (name) return name;
+    var from = jobText(j && j.from);
+    if (!from || /^[a-z0-9][a-z0-9-]{0,40}$/.test(from)) return "";
+    return jobClip(from);
+  }
+  function idFrom(j, own, key) {
+    var name = idName(j, own);
+    if (name) return "From " + name;
+    var from = jobText(j && j.from);
+    if (own && (from === "you" || from === "drop" || from === "desk" || from === "onboard")) return "From you";
+    if (from === "member") return "From a member";
+    if (from === "widget" || key === "widget") return "From the site";
+    if (from === "email" || key === "email") return "From email";
+    if (from === "desk-chat") return "From chat";
+    if (from === "then") return "After a Yes";
+    return "";
+  }
+  function idLetter(text) {
+    var m = String(text || "").match(/[A-Za-z0-9\u00C0-\u024F]/);
+    return m ? m[0].toUpperCase() : "";
+  }
+  // Helpers and unknown roles: the letter comes from the kind word only (never a name or typed text).
+  function idParts(j) {
+    var own = ownsDesk(cardDesk(j));
+    var key = idKind(j);
+    var word = idWord(key);
+    var name = idName(j, own);
+    var letter = (own ? idLetter(name) || idLetter(j && j.title) : "") || idLetter(word);
+    return { key: key, tint: idTint(key), letter: letter, word: word, from: idFrom(j, own, key), desk: deskLabelText(j) };
+  }
+  function idSig(j) {
+    var p = idParts(j);
+    return JSON.stringify([p.key, p.tint, p.letter, p.word, p.from, p.desk]);
+  }
+  function buildIdFace(j) {
+    var p = idParts(j);
+    var box = document.createElement("div");
+    box.className = "queue-idface";
+    box.setAttribute("data-queue-idface", idSig(j));
+    box.setAttribute("data-queue-kind", p.key);
+    box.setAttribute("data-queue-tint", p.tint);
+    var mark = document.createElement("span");
+    mark.className = "queue-id-mark";
+    mark.setAttribute("aria-hidden", "true");
+    mark.textContent = p.letter;
+    box.appendChild(mark);
+    var info = document.createElement("div");
+    info.className = "queue-id-info";
+    var kind = document.createElement("p");
+    kind.className = "queue-id-kind";
+    kind.textContent = p.word;
+    info.appendChild(kind);
+    if (p.from) {
+      var from = document.createElement("p");
+      from.className = "queue-id-from";
+      from.textContent = p.from;
+      info.appendChild(from);
+    }
+    var desk = document.createElement("p");
+    desk.className = "queue-id-desk";
+    desk.textContent = p.desk;
+    info.appendChild(desk);
+    box.appendChild(info);
+    return box;
+  }
   // Job view on a Running card: Action, History, Input, Output, in that order. Each part reads only
   // fields the card already stores, as plain text. A part with nothing to show is left out, label too.
   var PART_ACTION = "Action";
@@ -553,6 +650,18 @@
       "#queue-all-cards h3{margin:4px 0;font-size:1.05rem}" +
       "#queue-all-cards .meta{font-size:13px;color:var(--muted,#5c6b73);margin:0 0 8px}" +
       "#queue-all-cards .queue-desk-label{display:block;font-size:12px;font-weight:700;color:var(--muted,#5c6b73);margin:0 0 4px}" +
+      "#queue-all-cards .queue-idface{display:flex;gap:10px;align-items:center;margin:-14px -14px 10px;padding:10px 14px;border-bottom:1px solid var(--line,#d5e0e0);border-radius:14px 14px 0 0;background:var(--card,#fff);background:color-mix(in srgb,#0d6b6b 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=person]{background:var(--card,#fff);background:color-mix(in srgb,#1a5f8a 14%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=paper]{background:var(--card,#fff);background:color-mix(in srgb,#6b4f1a 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=everyday]{background:var(--card,#fff);background:color-mix(in srgb,#2e6b2e 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-id-mark{flex:0 0 36px;width:36px;height:36px;border-radius:50%;background:#0d6b6b;color:#fff;font:800 16px/36px system-ui,sans-serif;text-align:center}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=person] .queue-id-mark{background:#1a5f8a}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=paper] .queue-id-mark{background:#6b4f1a}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=everyday] .queue-id-mark{background:#2e6b2e}" +
+      "#queue-all-cards .queue-id-info{min-width:0}" +
+      "#queue-all-cards .queue-id-kind{font-size:14px;font-weight:800;color:var(--heading,#0a4f4f);margin:0}" +
+      "#queue-all-cards .queue-id-from,#queue-all-cards .queue-id-desk{font-size:13px;color:var(--ink,#1a2332);margin:0;overflow-wrap:anywhere}" +
+      "#queue-all-cards .queue-idface ~ .queue-desk-label{display:none}" +
       "#queue-all-cards .queue-state{font-weight:800;color:var(--heading,#0a4f4f);margin:0 0 4px}" +
       "#queue-all-cards .queue-controls{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}" +
       "#queue-all-cards .queue-controls button{min-height:44px;padding:8px 16px;border-radius:999px;font-weight:800;cursor:pointer}" +
@@ -903,6 +1012,7 @@
     card.className = "item";
     var key = cardKey(j);
     if (key) card.setAttribute("data-queue-card", key);
+    card.appendChild(buildIdFace(j));
       if (mode === "all") {
         var lab = document.createElement("p");
         lab.className = "queue-desk-label";
@@ -944,11 +1054,12 @@
 
   function cardMatches(el, j) {
     if (!el) return false;
-    var lab = null, status = null, title = null, next = null, state = null, taps = null, job = null;
+    var lab = null, status = null, title = null, next = null, state = null, taps = null, job = null, idf = null;
     var kids = el.children || [];
     for (var i = 0; i < kids.length; i++) {
       var n = kids[i];
-      if (!job && n.getAttribute && n.getAttribute("data-queue-job") !== null) job = n;
+      if (!idf && n.getAttribute && n.getAttribute("data-queue-idface") !== null) idf = n;
+      else if (!job && n.getAttribute && n.getAttribute("data-queue-job") !== null) job = n;
       else if (!state && n.getAttribute && n.getAttribute("data-queue-state") !== null) state = n;
       else if (!taps && n.getAttribute && n.getAttribute("data-queue-controls") !== null) taps = n;
       else if (!lab && n.className === "queue-desk-label") lab = n;
@@ -967,22 +1078,27 @@
     var wantTaps = rowSig(j);
     if ((taps ? taps.getAttribute("data-queue-controls") : ",,") !== wantTaps) return false;
     if ((job ? job.getAttribute("data-queue-job") : "") !== jobSig(j)) return false;
+    if ((idf ? idf.getAttribute("data-queue-idface") : "") !== idSig(j)) return false;
     return true;
   }
 
   function updateCard(el, j) {
     var kids = el.children || [];
-    var oldState = null, oldTaps = null, statusEl = null, nextEl = null, titleEl = null, oldJob = null;
+    var oldState = null, oldTaps = null, statusEl = null, nextEl = null, titleEl = null, oldJob = null, oldId = null;
     for (var s = 0; s < kids.length; s++) {
       var k = kids[s];
       if (!k || !k.getAttribute) continue;
-      if (k.getAttribute("data-queue-job") !== null) oldJob = k;
+      if (k.getAttribute("data-queue-idface") !== null) oldId = k;
+      else if (k.getAttribute("data-queue-job") !== null) oldJob = k;
       else if (k.getAttribute("data-queue-state") !== null) oldState = k;
       else if (k.getAttribute("data-queue-controls") !== null) oldTaps = k;
       else if (k.getAttribute("data-queue-status") === "1") statusEl = k;
       else if (k.getAttribute("data-queue-next") === "1") nextEl = k;
       else if (!titleEl && k.tagName === "H3") titleEl = k;
     }
+    var wantId = idSig(j);
+    if (oldId && oldId.getAttribute("data-queue-idface") !== wantId) { el.removeChild(oldId); oldId = null; }
+    if (!oldId) el.insertBefore(buildIdFace(j), el.firstChild || null);
     var wantState = queueState(j);
     if (oldState && (!wantState || oldState.textContent !== wantState)) { el.removeChild(oldState); oldState = null; }
     if (!oldState && wantState && titleEl) { oldState = buildState(j); el.insertBefore(oldState, titleEl); }
@@ -1383,6 +1499,8 @@
       agentDraft: j.agentDraft && typeof j.agentDraft === "object" ? { at: keepAt(j.agentDraft.at), name: keepStr(j.agentDraft.name), crew: keepStr(j.agentDraft.crew), text: keepStr(j.agentDraft.text) } : null,
       deskAi: j.deskAi && typeof j.deskAi === "object" ? { name: keepStr(j.deskAi.name) } : null,
       grokAt: keepAt(j.grokAt),
+      kind: keepStr(j.kind),
+      contactName: keepStr(j.contactName),
       flow: Array.isArray(j.flow) ? j.flow.map(function (f) { return { step: f && keepStr(f.step), at: f && keepAt(f.at) }; }) : [],
       killReason: keepStr(j.killReason),
       doneAt: keepAt(j.doneAt),
