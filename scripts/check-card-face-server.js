@@ -48,7 +48,7 @@ function check(group, cond, msg) {
 
 // Blob stand-in: the only network seam. Records every call.
 const blob = { files: Object.create(null), meta: Object.create(null), calls: [], delFail: false };
-const HOST = "https://teststore.private.blob.vercel-storage.com/";
+const HOST = "https://fakestore.private.blob.vercel-storage.com/";
 function nameOf(u) { return String(u || "").replace(/^https:\/\/[^/]+\//, ""); }
 const origLoad = Module._load;
 Module._load = function (request) {
@@ -58,6 +58,7 @@ Module._load = function (request) {
         blob.calls.push("put " + key);
         if (key === "aia/store.json") { blob.files[key] = String(body); return { url: HOST + key, pathname: key }; }
         blob.files[key] = String(body);
+        if (key.indexOf("aia/faces/") === 0) faceWrites += 1;
         blob.meta[key] = Object.assign({}, opts || {});
         return { url: HOST + key, downloadUrl: HOST + key + "?download=1", pathname: key };
       },
@@ -84,6 +85,13 @@ Module._load = function (request) {
     };
   }
   return origLoad.apply(this, arguments);
+};
+// Every face object write, in either mode (file fallback or the Blob stand-in).
+let faceWrites = 0;
+const realWriteFileSync = fs.writeFileSync;
+fs.writeFileSync = function (file) {
+  if (String(file).indexOf("aia-faces") >= 0) faceWrites += 1;
+  return realWriteFileSync.apply(this, arguments);
 };
 const outbound = [];
 global.fetch = async function (u) { outbound.push(String(u)); throw new Error("no network in this check"); };
@@ -251,6 +259,49 @@ async function behavior() {
   });
   check("scriptsOff", battery === hostile.length, "scripts-off copy cleans " + battery + "/" + hostile.length + " hostile inputs");
 
+  // ---- Zero-padded character references, URL allow-list, prose ----
+  // The check's own decoder: decimal or hex refs with any zero padding, with or
+  // without ";", plus the named ones a browser maps to scheme characters.
+  function browserDecode(t) {
+    let out = String(t || "");
+    for (let i = 0; i < 16; i++) {
+      const next = out.replace(/&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?/g, (m, hx, dc) => {
+        const cp = parseInt((hx || dc).replace(/^0+/, "") || "0", hx ? 16 : 10);
+        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "\ufffd";
+      }).replace(/&(colon|tab|newline|sol|amp);?/gi, (m, n) => ({ colon: ":", tab: "\t", newline: "\n", sol: "/", amp: "&" })[n.toLowerCase()]);
+      if (next === out) break;
+      out = next;
+    }
+    return out;
+  }
+  const PAD = ["&#x000006A;avascript:alert(1)", "&#000000106;avascript:alert(1)", "&#0000000106;avascript:alert(1)", "&#x0000006a;avascript:alert(1)",
+    "javascript&#x000003a;alert(1)", "javascript&#0000000058;alert(1)", "&#x00000076;bscript:msgbox(1)", "data&#x000003a;text/html,<b>x</b>",
+    "java&#x0000009;script:alert(1)", "&#x6A&#x61vascript:alert(1)", "&#106&#97vascript:alert(1)"];
+  const SCRIPTY = /(?:java|vb)[\s\x00-\x1f]*script[\s\x00-\x1f]*:|data[\s\x00-\x1f]*:[\s\x00-\x1f]*text\/html/i;
+  let padOk = 0;
+  PAD.forEach((c) => {
+    const html = "<p>keep</p><a href=\"" + c + "\">x</a><button formaction=\"" + c + "\">b</button><form action=\"" + c + "\"></form><img src=\"" + c + "\"><div title=\"" + c + "\">t</div><p>" + c + "</p>";
+    const out = mask.faceScriptsOff(html);
+    const bad = out == null || SCRIPTY.test(browserDecode(out)) || /\s(?:href|formaction|action|src)=/i.test(out) || out.indexOf("<p>keep</p>") < 0;
+    if (!bad) padOk += 1; else if (!DROPPED.entityPad) fail("padded reference got through: " + JSON.stringify(c) + " -> " + JSON.stringify(out), "entityPad");
+  });
+  check("entityPad", padOk === PAD.length, "zero-padded and unterminated references are decoded and dropped in href, formaction, action, src, other attributes and text (" + padOk + "/" + PAD.length + ")");
+  const keepUrls = "<a href=\"https://ok.example/p?q=1#f\">a</a><a href=\"/rel/x\">b</a><a href=\"page.html\">c</a><a href=\"#top\">d</a><img src=\"https://ok.example/i.png\" srcset=\"s.png 1x, https://ok.example/s2.png 2x\">";
+  const keptOut = mask.faceScriptsOff(keepUrls);
+  check("urlAllow", keptOut === keepUrls, "https:, relative and # URLs are kept as written, got " + JSON.stringify(keptOut));
+  const dropUrls = [["http", "<a href=\"http://evil.example/\">x</a>"], ["protocol-relative", "<a href=\"//evil.example/\">x</a>"], ["mailto", "<a href=\"mailto:a@b.c\">x</a>"],
+    ["amp left", "<a href=\"x&amp;amp;y\">x</a>"], ["unknown ref", "<a href=\"x&bogus;y\">x</a>"], ["https no slashes", "<a href=\"https:evil\">x</a>"], ["srcset http", "<img srcset=\"a.png 1x, http://evil.example/b.png 2x\">"],
+    ["xlink http", "<svg><a xlink:href=\"http://evil.example/\"><text>t</text></a></svg>"], ["poster ftp", "<video poster=\"ftp://evil.example/p.png\"></video>"], ["background http", "<table background=\"http://evil.example/b.png\"></table>"]];
+  dropUrls.forEach(([label, h]) => {
+    const out = mask.faceScriptsOff(h);
+    check("urlAllow", typeof out === "string" && !/\s(?:href|xlink:href|srcset|poster|background)=/i.test(out), "a " + label + " URL attribute is dropped, got " + JSON.stringify(out));
+  });
+  const PROSE = ["<p>once=twice</p>", "once=twice and onion=3, on=off", "<p title=\"a once=b\">x onx=1</p>"];
+  PROSE.forEach((h) => {
+    const out = mask.faceScriptsOff(h);
+    check("prose", out === h, "prose stays as written: " + JSON.stringify(h) + " -> " + JSON.stringify(out));
+  });
+
   // ---- Helper at each merge site cannot change or blank ----
   async function ownerCard(label) {
     const r = await capture(O, { faceHtml: "<b>" + label + "</b>" });
@@ -305,11 +356,51 @@ async function behavior() {
   check("deskCap", c250.statusCode === 201 && mem.jobs.filter((j) => j && j.workspace === SLUG && j.faceStamp).length === 250, "the 250th face on a desk is accepted");
   const n251 = mem.jobs.length;
   const o251 = faceObjects().join();
+  const w251 = faceWrites;
   const c251 = await capture(O, { faceHtml: "<b>251st</b>" });
   check("deskCap", c251.statusCode === 409 && JSON.stringify(c251.body) === '{"ok":false,"error":"faces_full"}' && mem.jobs.length === n251 && faceObjects().join() === o251, "the 251st is refused 409 faces_full and writes nothing");
+  check("deskCap", faceWrites === w251, "the 251st is refused before any object write (" + (faceWrites - w251) + " writes)");
   const repl = await call(jobs, "POST", O, { action: "fill", id: A.id, custom: { faceHtml: FACE + "<i>v2</i>" } });
   check("deskCap", repl.statusCode === 200, "replacing a face at the limit is allowed (it does not add one)");
+  // Race: at 249, two owner captures (and two first-face fills) in flight at once.
+  // Exactly one lands; the other is 409 faces_full and leaves no object behind.
+  const deskFaces = () => mem.jobs.filter((j) => j && j.workspace === SLUG && j.faceStamp).length;
+  async function together(bodies) {
+    const realNow = Date.now;
+    let tick = realNow() + 1000;
+    Date.now = () => ++tick; // job ids are Date.now() based
+    try { return await Promise.all(bodies.map((b) => call(jobs, "POST", O, b))); } finally { Date.now = realNow; }
+  }
+  const onePlant = mem.jobs.find((j) => j && /^job_plant_/.test(String(j.id)));
+  mem.jobs = mem.jobs.filter((j) => j !== onePlant);
+  const objsR = faceObjects().length;
+  check("raceCap", deskFaces() === 249, "race starts at 249 faces, got " + deskFaces());
+  const race = await together([{ action: "capture", title: "race a", custom: { faceHtml: "<b>race a</b>" } }, { action: "capture", title: "race b", custom: { faceHtml: "<b>race b</b>" } }]);
+  const codes = race.map((r) => r.statusCode).sort().join("/");
+  check("raceCap", codes === "201/409" && race.some((r) => JSON.stringify(r.body) === '{"ok":false,"error":"faces_full"}') && deskFaces() === 250, "two parallel captures at 249: " + codes + ", count " + deskFaces());
+  check("raceCap", faceObjects().length === objsR + 1, "the refused racer leaves no face object (" + (faceObjects().length - objsR) + " new)");
+  const raceWon = race.find((r) => r.statusCode === 201);
+  if (raceWon) mem.jobs = mem.jobs.filter((j) => !(j && j.id === raceWon.body.job.id));
+  const bare = [];
+  for (const t of ["fill a", "fill b"]) {
+    const r = await capture(O, {}, { title: t });
+    bare.push(r.body && r.body.job && r.body.job.id);
+  }
+  const objsF = faceObjects().length;
+  check("raceCap", deskFaces() === 249, "fill race starts at 249 faces, got " + deskFaces());
+  const fills = await together(bare.map((id, i) => ({ action: "fill", id: id, custom: { faceHtml: "<b>fill " + i + "</b>" } })));
+  const fcodes = fills.map((r) => r.statusCode).sort().join("/");
+  check("raceCap", fcodes === "200/409" && deskFaces() === 250 && faceObjects().length === objsF + 1, "two parallel first-face fills at 249: " + fcodes + ", count " + deskFaces() + ", " + (faceObjects().length - objsF) + " new objects");
   mem.jobs = mem.jobs.filter((j) => !/^job_plant_/.test(String(j && j.id)));
+
+  // ---- The 250 cap is per desk ----
+  const OTHER = "face-other-desk";
+  for (let i = 0; i < 250; i++) {
+    mem.jobs.push({ id: "job_oplant_" + i, workspace: OTHER, title: "plant", status: "waiting", faceStamp: { by: owner.id, h: "b".repeat(64), n: 1, ref: "x", share: "", at: "" } });
+  }
+  const perDesk = await capture(O, { faceHtml: "<b>other desk full</b>" });
+  check("deskPer", perDesk.statusCode === 201, "250 faces on another desk do not fill this one, got " + perDesk.statusCode);
+  mem.jobs = mem.jobs.filter((j) => !/^job_oplant_/.test(String(j && j.id)));
 
   // ---- ref never leaves the server ----
   const refs = mem.jobs.filter((j) => j && j.faceStamp).map((j) => j.faceStamp.ref);
@@ -389,15 +480,117 @@ async function behavior() {
   const disk = fs.existsSync(process.env.AIA_STORE_PATH) ? fs.readFileSync(process.env.AIA_STORE_PATH, "utf8") : "";
   check("delFail", df.statusCode === 200 && !df.threw && df.body && df.body.ok === true && !dc.faceStamp && (PROD_CHILD || disk.indexOf(dObj) < 0), "a failed delete never leaves a stamp behind");
 
+  async function listRow(hdr, id) {
+    const l = await call(jobs, "GET", hdr, undefined, {});
+    return ((l.body && l.body.jobs) || []).find((j) => j && j.id === id) || null;
+  }
+  // ---- Probe fixes: share, face_none, &h, Cache-Control, orphan, object by/kind, ref pin, faceInfo ----
+  const sc1 = await ownerCard("share bad");
+  const scShare = sc1 && sc1.faceStamp && sc1.faceStamp.share;
+  const badShare = await call(jobs, "POST", O, { action: "fill", id: sc1 && sc1.id, custom: { faceShare: "everyone" } });
+  check("shareBad", badShare.statusCode === 400 && JSON.stringify(badShare.body) === '{"ok":false,"error":"face_bad"}' && stored(sc1.id).faceStamp.share === scShare, "a bad faceShare on fill is refused 400 face_bad and the share stays");
+  const objsS = faceObjects().length;
+  const badCap = await capture(O, { faceHtml: "<b>x</b>", faceShare: "all" });
+  check("shareBad", badCap.statusCode === 400 && JSON.stringify(badCap.body) === '{"ok":false,"error":"face_bad"}' && faceObjects().length === objsS, "a bad faceShare on capture is refused 400 face_bad and writes nothing");
+
+  const nf = await capture(O, {}, { title: "no face yet" });
+  const nfId = nf.body && nf.body.job && nf.body.job.id;
+  const none409 = await call(jobs, "POST", O, { action: "fill", id: nfId, custom: { faceShare: "helpers" } });
+  check("faceNone", none409.statusCode === 409 && JSON.stringify(none409.body) === '{"ok":false,"error":"face_none"}' && !stored(nfId).faceStamp, "Show to helpers on a card with no face is 409 face_none");
+
+  const cc = await ownerCard("cache");
+  const hRight = cc.faceStamp.h.slice(0, 16);
+  const hBad = hRight === "0".repeat(16) ? "1".repeat(16) : "0".repeat(16);
+  const wrongH = await readFace(O, cc.id, { h: hBad });
+  check("hWrong", wrongH.statusCode === 404 && JSON.stringify(wrongH.body) === '{"ok":false,"error":"not_found"}' && wrongH.headers["Cache-Control"] === "private, no-store", "a wrong &h= is a plain 404 and is not cached");
+  const rightH = await readFace(O, cc.id, { h: hRight });
+  const noH = await readFace(O, cc.id);
+  check("cachePriv", rightH.statusCode === 200 && rightH.headers["Cache-Control"] === "private, max-age=3600", "a matching &h= is cached private only, got " + rightH.headers["Cache-Control"]);
+  check("cachePriv", noH.statusCode === 200 && noH.headers["Cache-Control"] === "private, no-store", "no &h= is private, no-store, got " + noH.headers["Cache-Control"]);
+
+  const oc2 = await ownerCard("orphan");
+  const ocRef = oc2.faceStamp.ref;
+  const objsO = faceObjects().join();
+  ctl.saveFail = true;
+  const ocFail = await call(jobs, "POST", O, { action: "fill", id: oc2.id, custom: { faceHtml: "<b>orphan v2</b>" } });
+  ctl.saveFail = false;
+  check("orphanSave", ocFail.statusCode === 503 && stored(oc2.id).faceStamp.ref === ocRef && faceObjects().join() === objsO, "a refused save on replace keeps the old stamp and leaves no new object");
+
+  // The stored object must name this seat and be a face object.
+  function objName(ref) { return PROD_CHILD ? nameOf(ref) : ref.split("/").pop(); }
+  function objGet(ref) {
+    const n = objName(ref);
+    const raw = PROD_CHILD ? lib.blobOpen(blob.files[n]) : fs.readFileSync(path.join(FACE_DIR, n), "utf8");
+    return JSON.parse(raw);
+  }
+  function objPut(ref, rec) {
+    const n = objName(ref);
+    if (PROD_CHILD) blob.files[n] = lib.blobSeal(JSON.stringify(rec));
+    else fs.writeFileSync(path.join(FACE_DIR, n), JSON.stringify(rec));
+  }
+  const tc = await ownerCard("tamper object");
+  let rec0 = null;
+  try { rec0 = objGet(tc.faceStamp.ref); } catch (e) { rec0 = null; }
+  if (!rec0 || rec0.aia !== "aia-face-1") {
+    check("objBy", false, "the face object opens as aia-face-1 before tampering");
+    check("objKind", false, "the face object opens as aia-face-1 before tampering");
+  } else {
+    objPut(tc.faceStamp.ref, Object.assign({}, rec0, { by: helper.id }));
+    const byRead = await readFace(O, tc.id);
+    objPut(tc.faceStamp.ref, Object.assign({}, rec0, { aia: "aia-face-0" }));
+    const kindRead = await readFace(O, tc.id);
+    objPut(tc.faceStamp.ref, rec0);
+    const backRead = await readFace(O, tc.id);
+    check("objBy", byRead.statusCode === 404 && backRead.statusCode === 200, "an object whose by is another seat fails closed");
+    check("objKind", kindRead.statusCode === 404 && backRead.statusCode === 200, "an object that is not aia-face-1 fails closed");
+  }
+
+  if (PROD_CHILD) {
+    const pr = await ownerCard("ref pin");
+    const goodRef = pr.faceStamp.ref;
+    const goodName = nameOf(goodRef);
+    check("refPin", mask.facePathOf(goodRef) === goodName, "our own store's ref resolves");
+    const badRefs = [["http", goodRef.replace(/^https:/, "http:")], ["query", goodRef + "?x=1"], ["hash", goodRef + "#x"], ["port", goodRef.replace(".com/", ".com:8443/")]];
+    badRefs.forEach(([label, r]) => check("refShape", mask.facePathOf(r) === "", "a " + label + " ref is refused"));
+    const otherStore = goodRef.replace("://fakestore.", "://otherstore.");
+    const foreign = "https://evil.example.com/" + goodName;
+    check("refPin", mask.facePathOf(otherStore) === "" && mask.facePathOf(foreign) === "", "a ref on another Blob store or host is refused");
+    const prRow = stored(pr.id);
+    for (const [label, r] of badRefs.concat([["other store", otherStore], ["foreign host", foreign]])) {
+      prRow.faceStamp.ref = r;
+      const rr = await readFace(O, pr.id);
+      const row = await listRow(O, pr.id);
+      prRow.faceStamp.ref = goodRef;
+      check(label === "other store" || label === "foreign host" ? "refPin" : "refShape", rr.statusCode === 404 && row && !row.faceInfo, "a stamp with a " + label + " ref reads 404 and shows no faceInfo");
+    }
+  }
+
+  // A helper row's faceInfo matches what ?face= serves that helper.
+  const ic = await ownerCard("info match");
+  await call(jobs, "POST", O, { action: "fill", id: ic.id, custom: { faceShare: "helpers" } });
+  const icRow = await listRow(HL, ic.id);
+  const icRead = await readFace(HL, ic.id);
+  check("infoMatch", icRow && icRow.faceInfo && icRead.statusCode === 200 && icRow.faceInfo.h === icRead.body.h && icRow.faceInfo.run === false && icRead.body.run === false, "a shared helper row's faceInfo matches the copy ?face= serves");
+  const ownerSeat = mem.workspaces.find((w) => w && w.slug === SLUG).people.find((x) => x.id === owner.id);
+  const oldStatus = ownerSeat.status;
+  ownerSeat.status = "removed";
+  const icRowGone = await listRow(HL, ic.id);
+  const icReadGone = await readFace(HL, ic.id);
+  ownerSeat.status = oldStatus;
+  check("infoMatch", icRowGone && !icRowGone.faceInfo && icReadGone.statusCode === 404, "a stamp whose owner seat is closed shows no faceInfo and ?face= is 404");
+  const icStored = stored(ic.id);
+  icStored.faceStamp.share = "everyone";
+  const icRowKind = await listRow(HL, ic.id);
+  const icRowKindO = await listRow(O, ic.id);
+  const icReadKind = await readFace(HL, ic.id);
+  icStored.faceStamp.share = "helpers";
+  check("infoMatch", icRowKind && !icRowKind.faceInfo && icRowKindO && !icRowKindO.faceInfo && icReadKind.statusCode === 404, "a stamp with a bad share shows no faceInfo and ?face= is 404");
+
   // ---- hook.js echo (push 2): answer() masks faces like GET /api/jobs ----
   // A seated caller of POST /api/hook gets the card back. It must carry no
   // faceStamp (ref, seat id, hash, share) for any seat, and faceInfo must be
   // the same shape the jobs list gives that seat. A stranger gets no card.
   const HSEATS = [["owner", O], ["helper", HL], ["family", F], ["desk-code owner", D]];
-  async function listRow(hdr, id) {
-    const l = await call(jobs, "GET", hdr, undefined, {});
-    return ((l.body && l.body.jobs) || []).find((j) => j && j.id === id) || null;
-  }
   function stampLeak(echo, stamp) {
     const t = JSON.stringify(echo || "");
     const bits = [];
@@ -541,13 +734,13 @@ const MUTS = [
   { name: "helper reads an Only me face", groups: ["onlyMe", "shareCopy"], file: J, from: '  if (seat !== "owner" && stamp.share !== "helpers") return none();', to: "" },
   { name: "helper copy keeps scripts (raw text)", groups: ["scriptsOff"], file: J, from: "  const copy = jobMask.faceScriptsOff(text);", to: "  const copy = text;" },
   { name: "copy keeps <script> blocks", groups: ["scriptsOff", "shareCopy"], file: M, from: '    s = s.replace(/<\\s*script\\b[\\s\\S]*?(?:<\\s*\\/\\s*script[^>]*>|$)/gi, "");\n', to: "" },
-  { name: "copy keeps on…= handlers", groups: ["scriptsOff", "shareCopy"], file: M, from: '    s = s.replace(FACE_ON, "$1data-off-$2$3");\n', to: "" },
-  { name: "copy keeps javascript: URLs", groups: ["scriptsOff"], file: M, from: '    s = s.replace(FACE_SCHEME, "");\n', to: "" },
-  { name: "copy skips entity decoding", groups: ["scriptsOff"], file: M, from: "    s = faceDecode(s);\n", to: "" },
+  { name: "copy keeps on…= handlers", groups: ["scriptsOff"], file: M, from: "    if (/^on/.test(lower)) {\n", to: "    if (false) {\n" },
+  { name: "copy keeps javascript: URLs", groups: ["entityPad", "scriptsOff"], file: M, from: '    s = s.replace(FACE_SCHEME, "");\n', to: "" },
+  { name: "copy skips entity decoding", groups: ["entityPad"], file: M, from: "    s = faceDecode(s);\n", to: "" },
   { name: "unguarded site: kill", groups: ["siteKill"], file: J, from: '      if (!body.confirm) return res.status(409).json({ ok: false, error: "Kill needs a second tap from the owner.", job });\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '      if (!body.confirm) return res.status(409).json({ ok: false, error: "Kill needs a second tap from the owner.", job });\n      mergeFields(job, body);' },
   { name: "unguarded site: qualify", groups: ["siteQualify"], file: J, from: '    if (action === "qualify") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "qualify") {\n      mergeFields(job, body);' },
   { name: "unguarded site: reply", groups: ["siteReply"], file: J, from: '      if (body.custom && typeof body.custom === "object" && !(await faceMerge(res, job, body, person, face))) return;', to: '      if (body.custom && typeof body.custom === "object") mergeFields(job, body);' },
-  { name: "unguarded site: fill", groups: ["delFail", "delOrder", "delRemove", "delReplace", "hookInfo", "scriptsOff", "shareCopy", "siteFill"], file: J, from: '    if (action === "fill") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "fill") {\n      mergeFields(job, body);' },
+  { name: "unguarded site: fill", groups: ["delFail", "delOrder", "delRemove", "delReplace", "hookInfo", "infoMatch", "orphanSave", "raceCap", "scriptsOff", "shareCopy", "siteFill"], file: J, from: '    if (action === "fill") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "fill") {\n      mergeFields(job, body);' },
   { name: "unguarded site: ship", groups: ["siteShip"], file: J, from: "A person taps Yes.\", never: ais.NEVER.slice(), job });\n      if (!(await faceMerge(res, job, body, person, face))) return;", to: "A person taps Yes.\", never: ais.NEVER.slice(), job });\n      if (!(await faceMerge(res, job, body, person, faceAsk(body, Object.assign({}, person, { role: \"owner\" }), job, workspace)))) return;" },
   { name: "helper acts as owner at qualify", groups: ["siteQualify"], file: J, from: '    if (action === "qualify") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "qualify") {\n      if (!(await faceMerge(res, job, body, person, faceAsk(body, Object.assign({}, person, { role: "owner" }), job, workspace)))) return;' },
   { name: "helper acts as owner at fill", groups: ["helperShare", "siteFill"], file: J, from: '    if (action === "fill") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "fill") {\n      if (!(await faceMerge(res, job, body, person, faceAsk(body, Object.assign({}, person, { role: "owner" }), job, workspace)))) return;' },
@@ -566,10 +759,10 @@ const MUTS = [
   { name: "POST echo skips the face mask", groups: ["capOwner", "refLeak"], file: J, from: "    return sendJson(jobMask.maskFaces(jobMask.maskJobsResponse(body, person, shop && shop.people), person, people));", to: "    return sendJson(jobMask.maskJobsResponse(body, person, shop && shop.people));" },
   { name: "hash tamper accepted", groups: ["tamperH"], file: M, from: "if (n !== stamp.n || rec.n !== n || h !== stamp.h || rec.h !== h) return null;", to: "if (n !== stamp.n || rec.n !== n) return null;" },
   { name: "size tamper accepted", groups: ["tamperN"], file: M, from: "if (n !== stamp.n || rec.n !== n || h !== stamp.h || rec.h !== h) return null;", to: "if (h !== stamp.h || rec.h !== h) return null;" },
-  { name: "seat tamper accepted", groups: ["tamperBy"], file: M, from: "  if (!faceOwnerSeat(people, stamp.by)) return false;\n", to: "" },
+  { name: "seat tamper accepted", groups: ["infoMatch", "tamperBy"], file: M, from: "  if (!faceOwnerSeat(people, stamp.by)) return false;\n", to: "" },
   { name: "ref tamper accepted", groups: ["tamperRef"], file: M, from: "if (!stamp || rec.job !== jobId || rec.by !== stamp.by || rec.path !== name || !name) return null;", to: "if (!stamp || rec.by !== stamp.by || !name) return null;" },
   { name: "old object kept on replace and remove", groups: ["delRemove", "delReplace"], file: J, from: "  await faceDropQuiet(gone);\n  return true;", to: "  return true;" },
-  { name: "delete before save", groups: ["delOrder"], file: J, from: "  if (!gone) return true;\n  if (!(await save())) {", to: "  if (!gone) return true;\n  await faceDropQuiet(gone);\n  if (!(await save())) {" },
+  { name: "delete before save", groups: ["delOrder", "orphanSave"], file: J, from: "  if (!gone) return true;\n  if (!(await save())) {", to: "  if (!gone) return true;\n  await faceDropQuiet(gone);\n  if (!(await save())) {" },
   { name: "delete failure restores the stamp", groups: ["delFail"], file: J, from: "async function faceDropQuiet(ref) {\n  try { await faceDelete(ref); return true; } catch (e) { return false; }\n}", to: "async function faceDropQuiet(ref) {\n  await faceDelete(ref);\n  return true;\n}" },
   { name: "stranger reads a face", groups: ["gate"], file: J, from: "  const session = queueSession(req);\n  if (!session) return none();\n  const found = deskSeat(queueReq(req, workspace), workspace);\n  if (!found || !found.workspace || found.workspace.slug !== workspace || !queueSeatOk(found, session)) return none();\n  const seat = jobMask.faceSeat(found.person);", to: "  const session = queueSession(req);\n  const found = deskSeat(queueReq(req, workspace), workspace);\n  const seat = session && found && found.person && queueSeatOk(found, session) ? jobMask.faceSeat(found.person) : \"owner\";" },
   { name: "PIN or desk code reads a face (no session gate)", groups: ["gate"], file: J, from: "  const session = queueSession(req);\n  if (!session) return none();\n  const found = deskSeat(queueReq(req, workspace), workspace);\n  if (!found || !found.workspace || found.workspace.slug !== workspace || !queueSeatOk(found, session)) return none();", to: "  const found = deskSeat(req, workspace);\n  if (!found || !found.workspace || found.workspace.slug !== workspace || !found.person) return none();" },
@@ -581,7 +774,7 @@ const MUTS = [
   { name: "stamp for a non-owner capture", groups: ["capOthers", "helperShare", "siteFill", "siteQualify", "siteReply", "siteShip"], file: J, from: "  if (jobMask.faceSeat(person) !== \"owner\") return { ignore: true };\n", to: "  if (!person) return { ignore: true };\n" },
   { name: "face text left in custom on capture", groups: ["bodyStamp", "capOthers", "capOwner", "siteFill", "siteKill", "siteQualify", "siteReply", "siteShip"], file: J, from: "      const capClean = faceBodyClean(body);", to: "      const capClean = body;" },
   { name: "refused face still writes", groups: ["deskCap", "sizeCap"], file: J, from: "      if (capFace.error) return faceRefuse(res, capFace.error[0], capFace.error[1]);", to: "      if (capFace.error) { mem.jobs.unshift({ id: \"job_refused\", workspace: workspace, title: \"x\" }); return faceRefuse(res, capFace.error[0], capFace.error[1]); }" },
-  { name: "production object not sealed", groups: ["capOwner", "ctype", "gate", "prodSeal", "scriptsOff", "shareCopy", "tamperH"], file: J, from: "    const sealed = lib.blobSeal(rec);", to: "    const sealed = JSON.stringify({ aia: \"aia-blob-1\", plain: rec });" },
+  { name: "production object not sealed", groups: ["cachePriv", "capOwner", "ctype", "gate", "infoMatch", "objBy", "objKind", "prodSeal", "scriptsOff", "shareCopy", "tamperH"], file: J, from: "    const sealed = lib.blobSeal(rec);", to: "    const sealed = JSON.stringify({ aia: \"aia-blob-1\", plain: rec });" },
   { name: "production object as text/html", groups: ["prodSeal"], file: J, from: "{ contentType: \"application/json\", addRandomSuffix: false, allowOverwrite: false }", to: "{ contentType: \"text/html\", addRandomSuffix: false, allowOverwrite: false }" },
   { name: "unsealed production object accepted", groups: ["prodSeal"], file: J, from: "      if (!wrap || wrap.aia !== \"aia-blob-1\") return null;\n      raw = lib.blobOpen(raw);", to: "      raw = lib.blobOpen(raw);" },
   { name: "hook echo drops the face mask", groups: ["hookEvents", "hookInfo", "hookStamp"], file: K, from: HM, to: "    job = job;\n" },
@@ -593,6 +786,27 @@ const MUTS = [
   { name: "hook echo gives the mask no people", groups: ["hookInfo"], file: K, from: HM, to: "    job = jobMask.maskFaces(job, seat.person, []);\n" },
   { name: "hook echo masks the stored row in place (hand, done, kill)", groups: ["hookInfo", "hookStored"], file: K, from: HM, to: "    const raw = job;\n    job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);\n    if (event !== \"update\") delete raw.faceStamp;\n" },
   { name: "hook stranger answer carries the card", groups: ["hookStranger"], file: K, from: "  return res.status(code).json({ ok: true, id: job.id, status: job.status || \"\", event: event });", to: "  return res.status(code).json({ ok: true, id: job.id, status: job.status || \"\", event: event, job: job });" },
+  { name: "padded references not decoded", groups: ["entityPad"], file: M, from: "const digits = (hex || dec).replace(/^0+/, \"\") || \"0\";", to: "const digits = (hex || dec).length > 7 ? \"110000000\" : ((hex || dec).replace(/^0+/, \"\") || \"0\");" },
+  { name: "references need a semicolon", groups: ["entityPad"], file: M, from: "/&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?/g, function (m, hex, dec)", to: "/&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));/g, function (m, hex, dec)" },
+  { name: "URL attributes allow any scheme", groups: ["entityPad", "urlAllow"], file: M, from: "  return colon === head.length - 1 && head.slice(0, colon).toLowerCase() === \"https\";", to: "  return true;" },
+  { name: "URL keeps & after decoding", groups: ["urlAllow"], file: M, from: "function faceUrlOk(raw) {\n  const d = faceDecodeAll(raw);\n  if (d.indexOf(\"&\") >= 0) return false;\n", to: "function faceUrlOk(raw) {\n  const d = faceDecodeAll(raw);\n" },
+  { name: "formaction not a URL attribute", groups: ["entityPad"], file: M, from: "action: 1, formaction: 1, ", to: "action: 1, " },
+  { name: "protocol-relative URL allowed", groups: ["urlAllow"], file: M, from: "  if (/^[\\/\\\\]{2}/.test(t)) return false;\n", to: "" },
+  { name: "prose handlers renamed", groups: ["prose"], file: M, from: "    s = faceTagsOff(s);\n", to: "    s = faceTagsOff(s);\n    s = s.replace(/([\\s\"'\\/`])on([a-z]+)([\\s\\x00-\\x1f]*=)/gi, \"$1data-off-$2$3\");\n" },
+  { name: "capture race not re-counted", groups: ["raceCap"], file: J, from: "        if (!faceRoom(null, workspace)) {\n", to: "        if (false) {\n" },
+  { name: "fill race not re-counted", groups: ["raceCap"], file: J, from: "  if (ask && ask.staged && !faceRoom(job, job.workspace)) {\n", to: "  if (false) {\n" },
+  { name: "race loser keeps its object", groups: ["raceCap"], file: J, from: "          await faceDropQuiet(capFace.staged.ref);\n", to: "" },
+  { name: "P10 http/query/hash/port refs", groups: ["refShape"], file: M, from: "if (u.protocol !== \"https:\" || u.username || u.password || u.port || u.search || u.hash) return \"\";", to: "if (u.username || u.password) return \"\";" },
+  { name: "P11 any Blob store host", groups: ["refPin"], file: M, from: " || u.hostname.split(\".\")[0] !== faceStoreLabel()) return \"\";", to: ") return \"\";" },
+  { name: "P23 object by unchecked", groups: ["objBy"], file: M, from: "  if (!stamp || rec.job !== jobId || rec.by !== stamp.by || rec.path !== name || !name) return null;", to: "  if (!stamp || rec.job !== jobId || rec.path !== name || !name) return null;" },
+  { name: "P26 object kind unchecked", groups: ["objKind"], file: M, from: "if (!rec || typeof rec !== \"object\" || Array.isArray(rec) || rec.aia !== \"aia-face-1\") return null;", to: "if (!rec || typeof rec !== \"object\" || Array.isArray(rec)) return null;" },
+  { name: "P36 cap counted across desks", groups: ["deskPer"], file: J, from: "  return (mem.jobs || []).filter((j) => j && j.workspace === workspace && j.faceStamp).length;", to: "  return (mem.jobs || []).filter((j) => j && j.faceStamp).length;" },
+  { name: "P42 bad faceShare accepted", groups: ["shareBad"], file: J, from: "    if (c.faceShare !== \"\" && c.faceShare !== \"helpers\") return { error: [400, \"face_bad\"] };\n", to: "" },
+  { name: "P43 face_none silent", groups: ["faceNone"], file: J, from: "    if (job) return { error: [409, \"face_none\"] };", to: "    if (job) return { none: true };" },
+  { name: "P48 wrong &h served", groups: ["hWrong"], file: J, from: "  if (want && want !== h) return none();\n", to: "" },
+  { name: "P52 public cache", groups: ["cachePriv"], file: J, from: "res.setHeader(\"Cache-Control\", cache ? \"private, max-age=3600\" : \"private, no-store\");", to: "res.setHeader(\"Cache-Control\", cache ? \"public, max-age=3600\" : \"private, no-store\");" },
+  { name: "P55 new object orphaned on a failed save", groups: ["orphanSave"], file: J, from: "    if (ask.staged) await faceDropQuiet(ask.staged.ref);\n", to: "" },
+  { name: "faceInfo without the stamp check", groups: ["infoMatch", "refPin", "refShape"], file: M, from: "  if (!faceStampOk(stamp, people)) return null;\n  const seat = faceSeat(person);", to: "  const seat = faceSeat(person);" },
   { name: "off-production writes go to Blob", groups: ["capOwner"], file: J, from: "  if (lib.blobAllowed()) {\n    const sealed", to: "  if (true) {\n    const sealed" }
 ];
 module.exports.__muts = MUTS;

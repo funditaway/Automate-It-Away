@@ -353,6 +353,11 @@ function faceFile(name) {
 function faceCount(workspace) {
   return (mem.jobs || []).filter((j) => j && j.workspace === workspace && j.faceStamp).length;
 }
+// Counted again after the object write, with no await before the stamp is set,
+// so two captures that both passed faceAsk cannot both land past the cap.
+function faceRoom(job, workspace) {
+  return !!(job && job.faceStamp) || faceCount(workspace) < jobMask.FACE_DESK_MAX;
+}
 // custom without the face keys. The body itself is not written.
 function faceBodyClean(body) {
   const c = body && body.custom;
@@ -495,6 +500,12 @@ async function faceStage(res, job, person, ask) {
 // an unreferenced object, never a stamp that points at nothing.
 async function faceMerge(res, job, body, person, ask) {
   if (!(await faceStage(res, job, person, ask))) return false;
+  if (ask && ask.staged && !faceRoom(job, job.workspace)) {
+    await faceDropQuiet(ask.staged.ref);
+    ask.staged = null;
+    faceRefuse(res, 409, "faces_full");
+    return false;
+  }
   mergeFields(job, faceBodyClean(body));
   if (!ask || ask.none || ask.ignore) return true;
   const old = job.faceStamp || null;
@@ -682,6 +693,10 @@ module.exports = async function handler(req, res) {
       const lead = jobs[0];
       if (capFace.text) {
         if (!(await faceStage(res, lead, person, capFace))) return;
+        if (!faceRoom(null, workspace)) {
+          await faceDropQuiet(capFace.staged.ref);
+          return faceRefuse(res, 409, "faces_full");
+        }
         lead.faceStamp = { by: String(person.id), h: capFace.staged.h, n: capFace.staged.n, ref: capFace.staged.ref, share: capFace.share === "helpers" ? "helpers" : "", at: new Date().toISOString() };
       }
       for (let i = jobs.length - 1; i >= 0; i--) mem.jobs.unshift(jobs[i]);

@@ -5,7 +5,7 @@
 // actorLabel is left as stored. The card-thread read path redacts that label.
 // actorKind, role, kind, and whoKind stay so the desk can still show who-kind.
 const crypto = require("crypto");
-const { isOwner, blobAllowed } = require("./_lib");
+const { isOwner, blobAllowed, blobStoreId, blobToken } = require("./_lib");
 
 const BLANK = {
   from: 1,
@@ -343,6 +343,19 @@ function faceTextOk(text) {
   return typeof text === "string" && text.length > 0 && text.indexOf("\u0000") < 0 && faceBytes(text) <= FACE_MAX;
 }
 
+// Our own store's host label: the store id (BLOB_STORE_ID, or the id inside a
+// vercel_blob_rw_<id>_ token), lower case, without "store_". "" when unknown,
+// so a production ref fails closed rather than trusting another store.
+function faceStoreLabel() {
+  let id = String((blobStoreId && blobStoreId()) || "");
+  if (!id) {
+    const t = String((blobToken && blobToken()) || "");
+    if (/^vercel_blob_rw_/.test(t)) id = t.split("_")[3] || "";
+  }
+  id = id.toLowerCase().replace(/^store_/, "");
+  return /^[a-z0-9-]+$/.test(id) ? id : "";
+}
+
 // Production refs are a Blob URL for aia/faces/<uuid>-<hex>; a preview or
 // local run keeps the file driver ("file:aia/faces/..."). Anything else is "".
 function facePathOf(ref) {
@@ -352,7 +365,7 @@ function facePathOf(ref) {
     let u = null;
     try { u = new URL(s); } catch (e) { return ""; }
     if (u.protocol !== "https:" || u.username || u.password || u.port || u.search || u.hash) return "";
-    if (!FACE_HOST.test(u.hostname)) return "";
+    if (!FACE_HOST.test(u.hostname) || u.hostname.split(".")[0] !== faceStoreLabel()) return "";
     const name = u.pathname.slice(1);
     return FACE_NAME.test(name) ? name : "";
   }
@@ -415,27 +428,121 @@ function faceSpaced(word) {
 const FACE_SCHEME = new RegExp("(?:" + faceSpaced("java") + "|" + faceSpaced("vb") + ")" + FACE_GAP + faceSpaced("script") + FACE_GAP + ":", "gi");
 const FACE_DATA = new RegExp(faceSpaced("data") + FACE_GAP + ":" + FACE_GAP + "(?:text\\/html|image\\/svg|application\\/|text\\/xml|text\\/javascript)", "gi");
 const FACE_TAGS = /<\s*\/?\s*(?:iframe|frameset|frame|object|embed|applet|form|meta|base|link|portal)\b[^>]*>?/gi;
-const FACE_ON = /([\s"'\/`])on([a-z]+)([\s\x00-\x1f]*=)/gi;
+// URL-type attributes: only https:, a relative path or #fragment survive.
+const FACE_URL_ATTRS = { href: 1, src: 1, action: 1, formaction: 1, "xlink:href": 1, poster: 1, background: 1, srcset: 1, imagesrcset: 1, data: 1, codebase: 1, cite: 1, longdesc: 1, usemap: 1, lowsrc: 1, dynsrc: 1, manifest: 1, icon: 1, archive: 1, classid: 1, profile: 1 };
+const FACE_NAMED = { colon: ":", tab: "\t", newline: "\n", sol: "/", lpar: "(", rpar: ")", period: ".", comma: ",", excl: "!", quot: "\"", apos: "'", amp: "&", lt: "<", gt: ">", nbsp: "\u00a0", num: "#", percnt: "%", equals: "=", plus: "+", bsol: "\\", semi: ";", quest: "?", commat: "@", grave: "`", hyphen: "-", dash: "-", lowbar: "_" };
 
-// Numeric and a few named references that spell letters, digits, ":" or "/"
-// read the same once decoded, so a scheme or handler can't hide behind them.
-function faceDecode(s) {
-  return s.replace(/&#(?:[xX]([0-9a-fA-F]{1,6})|(\d{1,7}));?/g, function (m, hex, dec) {
-    const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
-    if (!(cp >= 0 && cp <= 0x10ffff)) return m;
+// One pass of character references: decimal or hex with any zero padding,
+// with or without ";", and the named ones above. keep(ch) picks what decodes.
+function faceRefs(s, keep) {
+  return String(s).replace(/&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?/g, function (m, hex, dec) {
+    const digits = (hex || dec).replace(/^0+/, "") || "0";
+    let cp = digits.length > 8 ? 0x110000 : parseInt(digits, hex ? 16 : 10);
+    if (!(cp > 0 && cp <= 0x10ffff) || (cp >= 0xd800 && cp <= 0xdfff)) cp = 0xfffd;
     const ch = String.fromCodePoint(cp);
-    return /^[A-Za-z0-9:\/\t\n\r ]$/.test(ch) ? ch : m;
-  }).replace(/&(colon|tab|newline|sol);?/gi, function (m, name) {
-    return { colon: ":", tab: "\t", newline: "\n", sol: "/" }[name.toLowerCase()];
+    return keep(ch) ? ch : m;
+  }).replace(/&([a-zA-Z]+);?/g, function (m, name) {
+    const ch = FACE_NAMED[name.toLowerCase()];
+    return ch !== undefined && keep(ch) ? ch : m;
   });
+}
+function faceFixed(s, keep) {
+  let out = String(s == null ? "" : s);
+  for (let i = 0; i < 16; i++) {
+    const next = faceRefs(out, keep);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+// Letters, digits, ":" "/" and spaces decode in place (they spell a scheme but
+// never make markup). faceDecodeAll decodes every reference it knows.
+function faceDecode(s) {
+  return faceFixed(s, function (ch) { return /^[A-Za-z0-9:\/\t\n\r ]$/.test(ch); });
+}
+function faceDecodeAll(s) {
+  return faceFixed(s, function () { return true; });
+}
+
+// An attribute value that is a URL: decoded to a fixed point, it must have no
+// "&" left and be https:, relative, or #fragment. Anything else is dropped.
+function faceUrlOk(raw) {
+  const d = faceDecodeAll(raw);
+  if (d.indexOf("&") >= 0) return false;
+  const t = d.replace(/[\t\n\r]/g, "").replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, "");
+  if (/[\x00-\x1f\x7f]/.test(t)) return false;
+  if (t === "" || t.charAt(0) === "#") return true;
+  if (/^[\/\\]{2}/.test(t)) return false;
+  const head = t.split(/[\/?#]/)[0];
+  const colon = head.indexOf(":");
+  if (colon < 0) return true;
+  return colon === head.length - 1 && head.slice(0, colon).toLowerCase() === "https";
+}
+function faceSrcsetOk(raw) {
+  const d = faceDecodeAll(raw);
+  if (d.indexOf("&") >= 0) return false;
+  return d.split(",").every(function (part) {
+    const url = part.trim().split(/\s+/)[0] || "";
+    return faceUrlOk(url);
+  });
+}
+function faceAttrQuote(v) {
+  return "\"" + String(v).replace(/"/g, "&quot;") + "\"";
+}
+// Real tags only: text between tags (prose like "once=twice") is never touched.
+// Each start tag is rebuilt from its parsed attributes: on…= becomes data-off-…,
+// a URL attribute that fails faceUrlOk is dropped. End tags lose any attributes.
+const FACE_START = /<([a-zA-Z][^\s\/>\x00]*)((?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*)(>|$)/g;
+const FACE_END = /<\/([a-zA-Z][^\s\/>\x00]*)[^>]*(>|$)/g;
+const FACE_ATTR = /([^\s"'>\/=\x00][^\s"'>\/=\x00]*)(?:[\s\x00-\x1f]*=[\s\x00-\x1f]*("[^"]*"?|'[^']*'?|[^\s>]+))?/g;
+function faceAttrs(attrText, bad) {
+  const out = [];
+  String(attrText).replace(FACE_ATTR, function (m, name, value) {
+    const lower = name.toLowerCase();
+    let raw = value === undefined ? null : value;
+    if (raw !== null && (raw.charAt(0) === "\"" || raw.charAt(0) === "'")) {
+      const q = raw.charAt(0);
+      raw = raw.length > 1 && raw.charAt(raw.length - 1) === q ? raw.slice(1, -1) : raw.slice(1);
+    }
+    if (/^on/.test(lower)) {
+      bad.n += 1;
+      out.push("data-off-" + lower.slice(2).replace(/[^a-z0-9_-]/g, "") + (raw === null ? "" : "=" + faceAttrQuote(raw)));
+      return m;
+    }
+    if (FACE_URL_ATTRS[lower] && raw !== null) {
+      const ok = lower === "srcset" || lower === "imagesrcset" ? faceSrcsetOk(raw) : faceUrlOk(raw);
+      if (!ok) { bad.n += 1; return m; }
+      out.push(name + "=" + faceAttrQuote(faceDecodeAll(raw)));
+      return m;
+    }
+    out.push(raw === null ? name : name + "=" + faceAttrQuote(raw));
+    return m;
+  });
+  return out;
+}
+function faceTagsOff(s, bad) {
+  const tally = bad || { n: 0 };
+  return String(s).replace(FACE_END, function (m, name, close) {
+    return "</" + name + close;
+  }).replace(FACE_START, function (m, name, attrText, close) {
+    const attrs = faceAttrs(attrText, tally);
+    const self = close === ">" && /(?:^|[\s"'])\/\s*$/.test(attrText) ? " /" : "";
+    return "<" + name + (attrs.length ? " " + attrs.join(" ") : "") + self + close;
+  });
+}
+function faceTagsBad(s) {
+  const tally = { n: 0 };
+  faceTagsOff(s, tally);
+  return tally.n > 0;
 }
 
 function faceDirty(s) {
   const d = faceDecode(s);
+  const all = faceDecodeAll(s);
   return /<\s*\/?\s*(?:script|iframe|frameset|frame|object|embed|applet|form|meta|base|link|portal)\b/i.test(d)
-    || /[\s"'\/`]on[a-z]+[\s\x00-\x1f]*=/i.test(d)
-    || new RegExp(FACE_SCHEME.source, "i").test(d)
-    || new RegExp(FACE_DATA.source, "i").test(d);
+    || faceTagsBad(s)
+    || new RegExp(FACE_SCHEME.source, "i").test(all)
+    || new RegExp(FACE_DATA.source, "i").test(all);
 }
 
 // The helper copy: markup and CSS, no script text. Not the boundary (the
@@ -450,7 +557,7 @@ function faceScriptsOff(html) {
     s = s.replace(/<!\[CDATA\[[\s\S]*?(?:\]\]>|$)/gi, "");
     s = s.replace(/<\s*script\b[\s\S]*?(?:<\s*\/\s*script[^>]*>|$)/gi, "");
     s = s.replace(FACE_TAGS, "");
-    s = s.replace(FACE_ON, "$1data-off-$2$3");
+    s = faceTagsOff(s);
     s = s.replace(FACE_SCHEME, "");
     s = s.replace(FACE_DATA, "");
     if (s === before) break;
