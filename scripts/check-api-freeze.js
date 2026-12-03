@@ -54,7 +54,6 @@ const LANDED = [
   "api/_grok.js",
   "api/_handoff.js",
   "api/_roles.js",
-  "api/hook.js",
   "api/migrate-uploads.js"
 ];
 const MOVED = [
@@ -64,6 +63,7 @@ const MOVED = [
   "api/_plans.js",
   "api/connections.js",
   "api/health.js",
+  "api/hook.js",
   "api/jobs.js"
 ];
 
