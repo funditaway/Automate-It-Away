@@ -665,20 +665,34 @@ async function callHandler(h, headers, body, url, method) {
 
 // Drive the real jobs/hook handlers for both Probe N30 shapes:
 // owner Kill then hook {event:"do"}, and Kill, Reply, then hook do.
-async function hookKillDoFaults() {
+// A card an owner Kill stopped is never changed by a pipe: the do gets 409 {ok:false,error:"killed"}
+// and writes nothing. A Reply reopens the card, so a do after Kill + Reply still takes it off the desk.
+// mode "through" is the mutant: a hook that lets a do through on a person-killed card.
+// dropRefusal turns the 409 + zero-write asserts off (drop proof for that mutant).
+let n30Counts = null;
+async function n30Drive(mode, tag, dropRefusal) {
   const bad = [];
-  const store = path.join(os.tmpdir(), "aia-qnl-n30-" + process.pid + "-" + Date.now() + ".json");
-  const prev = process.env.AIA_STORE_PATH;
-  process.env.AIA_STORE_PATH = store;
   try {
-    delete global.__aia;
-    delete global.__aiaHydrate;
     const auth = require(path.join(root, "api/auth"));
-    const hook = require(path.join(root, "api/hook"));
-    const jobs = require(path.join(root, "api/jobs"));
     const lib = require(path.join(root, "api/_lib"));
+    if (!n30Counts) {
+      n30Counts = { saves: 0, logs: 0 };
+      const realSave = lib.save;
+      lib.save = async function () { n30Counts.saves += 1; return realSave.apply(this, arguments); };
+      const realLog = lib.log;
+      lib.log = function () { n30Counts.logs += 1; return realLog.apply(this, arguments); };
+    }
+    const realHook = require(path.join(root, "api/hook"));
+    const hook = mode === "through"
+      ? async function (req, res) {
+        const j = lib.mem.jobs.find(function (x) { return x && x.id === (req.body || {}).id; });
+        if (j && j.status === "killed") j.status = "waiting";
+        return realHook(req, res);
+      }
+      : realHook;
+    const jobs = require(path.join(root, "api/jobs"));
     await lib.ready();
-    const ws = "qnl-n30-desk";
+    const ws = "qnl-n30-desk-" + tag;
     const opened = await callHandler(auth, { "x-workspace": ws }, { action: "open", slug: ws, biz: "Desk A", name: "James", pin: "4821" }, "/api/auth");
     if (opened.statusCode !== 200 && opened.statusCode !== 201) return ["N30 auth open failed: " + opened.statusCode + " " + JSON.stringify(opened.body)];
     const owner = { "x-workspace": ws, "x-pin": "4821" };
@@ -710,13 +724,57 @@ async function hookKillDoFaults() {
     }
     const paint = makePaintCtx(needs, null);
     const OFF = "Off the desk. Confirm done, or tap Needs a hand. Nothing sent alone.";
-    async function run(name, id, steps) {
+    const STOPPED = "Stopped by a person (Kill). Nothing went out.";
+    const REFUSAL = '{"error":"killed","ok":false}';
+    function memOf() {
+      return JSON.stringify({ jobs: lib.mem.jobs, money: lib.mem.money, inbox: lib.mem.inbox, audit: lib.mem.audit, files: lib.mem.files });
+    }
+    function fileOf() { return fs.existsSync(process.env.AIA_STORE_PATH) ? fs.readFileSync(process.env.AIA_STORE_PATH, "utf8") : ""; }
+    function sorted(o) {
+      if (Array.isArray(o)) return o.map(sorted);
+      if (o && typeof o === "object") { const out = {}; Object.keys(o).sort().forEach(function (k) { out[k] = sorted(o[k]); }); return out; }
+      return o;
+    }
+    // Kill then hook do: the pipe is refused and nothing is written.
+    async function refused(name, id) {
+      seed(id);
+      const k = await kill(id);
+      const before = { job: JSON.stringify(get(id)), mem: memOf(), file: fileOf(), saves: n30Counts.saves, logs: n30Counts.logs };
+      const r = await hookDo(id);
+      const after = { job: JSON.stringify(get(id)), mem: memOf(), file: fileOf(), saves: n30Counts.saves, logs: n30Counts.logs };
+      if (dropRefusal) return;
+      if (k.statusCode !== 200) bad.push("N30 " + name + " owner Kill must answer 200, got " + k.statusCode);
+      if (r.statusCode !== 409) bad.push("N30 " + name + " hook do on a person-killed card must answer 409, got " + r.statusCode);
+      if (JSON.stringify(sorted(r.body)) !== REFUSAL) bad.push("N30 " + name + " hook do body must be exactly " + REFUSAL + ", got " + JSON.stringify(r.body));
+      const job = get(id);
+      if (!job || job.status !== "killed") bad.push("N30 " + name + " the card must stay killed, got " + JSON.stringify(job && job.status));
+      if (job && job.offDesk) bad.push("N30 " + name + " the card must not go off the desk");
+      if (job && (job.flow || []).map(function (f) { return f && f.step; }).join(",") !== "kill") bad.push("N30 " + name + " must keep exactly the kill flow row, got " + JSON.stringify(job.flow));
+      if (after.job !== before.job) bad.push("N30 " + name + " the stored card must be byte-identical after the refused do");
+      if (after.mem !== before.mem) bad.push("N30 " + name + " jobs, money, inbox, audit and files must be byte-identical after the refused do");
+      if (after.file !== before.file) bad.push("N30 " + name + " the store file must be byte-identical after the refused do");
+      if (after.saves !== before.saves) bad.push("N30 " + name + " the refused do must not save");
+      if (after.logs !== before.logs) bad.push("N30 " + name + " the refused do must not write a log row");
+      if (job && (job.thread || []).length) bad.push("N30 " + name + " the refused do must write no talk line, got " + JSON.stringify(job.thread));
+      [job, (await listed(id)) || job].forEach(function (row, idx) {
+        if (!row) return;
+        const html = paint.card(row, false);
+        const line = nextLineParts(html)[0] || "";
+        const label = name + (idx ? " listed" : " mem");
+        if (line !== STOPPED) bad.push("N30 " + label + " must still show the Stopped line, got " + JSON.stringify(line));
+        if (nextLineParts(html).length !== 1) bad.push("N30 " + label + " must still be exactly one next-line");
+      });
+    }
+    // Kill, Reply (reopens the card), then hook do: the card goes off the desk as before.
+    async function reopened(name, id) {
       seed(id);
       const codes = [];
+      const steps = [kill, reply, hookDo];
       for (let i = 0; i < steps.length; i++) {
         const r = await steps[i](id);
         codes.push(r.statusCode);
       }
+      if (dropRefusal) return;
       if (codes.some(function (c) { return c !== 200; })) {
         bad.push("N30 " + name + " handler codes " + JSON.stringify(codes));
         return;
@@ -742,16 +800,36 @@ async function hookKillDoFaults() {
     const kill = function (id) { return callHandler(jobs, owner, { action: "kill", id: id, confirm: true, killReason: "Owner typed reason" }, "/api/jobs"); };
     const reply = function (id) { return callHandler(jobs, owner, { action: "reply", id: id, text: "Here is the number 555" }, "/api/jobs"); };
     const hookDo = function (id) { return callHandler(hook, { "x-workspace": ws }, { id: id, event: "do", notes: "Zap took it" }, "/api/hook"); };
-    await run("Kill then hook do", "n30a", [kill, hookDo]);
-    await run("Kill, Reply, then hook do", "n30b", [kill, reply, hookDo]);
+    await refused("Kill then hook do", "n30a-" + tag);
+    await reopened("Kill, Reply, then hook do", "n30b-" + tag);
   } catch (e) {
     bad.push("N30 handler drive failed: " + (e && e.stack ? e.stack : e));
+  }
+  return bad;
+}
+
+async function hookKillDoFaults() {
+  const store = path.join(os.tmpdir(), "aia-qnl-n30-" + process.pid + "-" + Date.now() + ".json");
+  const prev = process.env.AIA_STORE_PATH;
+  process.env.AIA_STORE_PATH = store;
+  try {
+    delete global.__aia;
+    delete global.__aiaHydrate;
+    const bad = await n30Drive(null, "real", false);
+    // Mutant: a hook that lets a do through on a person-killed card. The refusal asserts catch it,
+    // and with them off it survives, so those asserts are what kill it.
+    const caught = await n30Drive("through", "mut", false);
+    const dropped = await n30Drive("through", "drop", true);
+    if (!caught.length) bad.push("N30 mutant survived: a hook that lets do through on a person-killed card");
+    else console.log("ok  mutant caught: hook lets do through on a person-killed card (" + caught[0] + ")");
+    if (dropped.length) bad.push("N30 drop proof failed: mutant still caught with the refusal asserts off: " + dropped[0]);
+    else console.log("ok  drop proof: with the 409 + zero-write asserts off, the let-through hook survives");
+    return bad;
   } finally {
     if (prev == null) delete process.env.AIA_STORE_PATH;
     else process.env.AIA_STORE_PATH = prev;
     try { fs.rmSync(store, { force: true }); } catch (e) {}
   }
-  return bad;
 }
 
 hookKillDoFaults().then(function (bad) {
