@@ -2,7 +2,7 @@
 // (acc.queues), same pattern as setupCards. No new store. Saved with lib.save().
 // Shape: { id, name, desks }. Gate is the same as GET /api/jobs?desks=all:
 // only a password aia_session. PIN, a desk-code session, and a stranger get
-// 403 with an error code only.
+// 403 with an error code only. Every refusal writes nothing; GET never writes.
 const { cors, mem, save, ready, readBody, slugify, queueSession } = require("./_lib");
 
 const MAX_QUEUES = 12;
@@ -17,8 +17,14 @@ function refuse(res, status, code) {
   return res.status(status).json({ ok: false, error: code });
 }
 
+// Control characters (C0, DEL, C1) become a space; runs of whitespace then
+// collapse to one space. Only ever called with a string.
 function stripControls(s) {
-  return String(s == null ? "" : s).replace(/[\u0000-\u001f\u007f]/g, "");
+  return String(s).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+}
+
+function collapseSpace(s) {
+  return String(s).replace(/\s+/g, " ");
 }
 
 function graphemeCount(s) {
@@ -90,9 +96,16 @@ function cutGraphemes(s, n) {
   return parts.slice(0, Math.max(0, n)).join("");
 }
 
+// A name must be a string. Anything else is refused, never coerced.
 function cleanName(raw) {
-  const stripped = stripControls(raw).trim();
+  if (typeof raw !== "string") return "";
+  const stripped = collapseSpace(stripControls(raw)).trim();
   return cutGraphemes(stripped, MAX_NAME).trim();
+}
+
+// Names compare whitespace-collapsed and case-insensitive.
+function nameKey(s) {
+  return collapseSpace(String(s || "")).trim().toLowerCase();
 }
 
 function desksKey(desks) {
@@ -103,14 +116,29 @@ function sameDesks(a, b) {
   return desksKey(a) === desksKey(b);
 }
 
+// Only ANOTHER queue's name clashes: exceptId is the queue being edited.
 function nameClash(queues, name, exceptId) {
-  const n = String(name || "").toLowerCase();
-  return (queues || []).some((q) => q && q.id !== exceptId && String(q.name || "").toLowerCase() === n);
+  const n = nameKey(name);
+  return (queues || []).some((q) => q && q.id !== exceptId && nameKey(q.name) === n);
 }
 
+// True when a stored name is this name, or this name plus " N" (as uniqueName
+// would have cut it to fit the suffix).
+function sameNameOrNumbered(stored, name) {
+  const q = nameKey(stored);
+  const n = nameKey(name);
+  if (!n) return false;
+  if (q === n) return true;
+  const m = /^(.*) ([0-9]+)$/.exec(q);
+  if (!m) return false;
+  const room = MAX_NAME - graphemeCount(" " + m[2]);
+  return m[1] === n || m[1] === nameKey(cutGraphemes(name, room));
+}
+
+// A queue already saved under this name (or this name plus " N") with the
+// same desk set, compared as a set. A repeat save updates it in place.
 function findSame(queues, name, desks) {
-  const n = String(name || "").toLowerCase();
-  return (queues || []).find((q) => q && String(q.name || "").toLowerCase() === n && sameDesks(q.desks, desks)) || null;
+  return (queues || []).find((q) => q && sameNameOrNumbered(q.name, name) && sameDesks(q.desks, desks)) || null;
 }
 
 function uniqueName(queues, name, exceptId) {
@@ -119,7 +147,7 @@ function uniqueName(queues, name, exceptId) {
   for (;;) {
     const suffix = " " + n;
     const room = MAX_NAME - graphemeCount(suffix);
-    const candidate = cutGraphemes(name, room) + suffix;
+    const candidate = cutGraphemes(name, room).trim() + suffix;
     if (!nameClash(queues, candidate, exceptId)) return candidate;
     n += 1;
   }
@@ -162,6 +190,7 @@ function cleanDesks(input, readable) {
   const seen = {};
   const out = [];
   input.forEach((item) => {
+    if (typeof item !== "string") return;
     const slug = slugify(item);
     if (!slug || seen[slug]) return;
     if (!readable[slug]) return;
@@ -171,6 +200,19 @@ function cleanDesks(input, readable) {
   return out;
 }
 
+
+// A body that is not a JSON object is refused (null), never a 500.
+async function readJson(req) {
+  let body;
+  try {
+    if (typeof req.body === "string") body = JSON.parse(req.body);
+    else body = await readBody(req);
+  } catch (e) {
+    return null;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  return body;
+}
 
 function gateSession(req) {
   return queueSession(req);
@@ -191,54 +233,59 @@ async function handler(req, res) {
   if (!acc) return refuse(res, 403, "session");
 
   if (req.method === "GET") {
-    return res.status(200).json({ ok: true, queues: queuesOf(acc).map(publicQueue) });
+    return res.status(200).json({ ok: true, queues: queuesOf(acc).slice(0, MAX_QUEUES).map(publicQueue) });
   }
 
   if (req.method !== "POST") return refuse(res, 405, "method");
 
-  const body = await readBody(req);
-  const action = String((body && (body.action || (body.forget ? "forget" : "save"))) || "save").toLowerCase();
+  const body = await readJson(req);
+  if (!body) return refuse(res, 400, "body");
+  const action = body.action === undefined ? (body.forget === true ? "forget" : "save") : body.action;
+  if (action !== "save" && action !== "forget") return refuse(res, 400, "action");
 
   if (action === "forget") {
-    const id = String((body && (body.id || body.queueId)) || "").trim();
+    const id = typeof body.id === "string" ? body.id.trim() : "";
     const rows = queuesOf(acc);
     const idx = rows.findIndex((q) => q && q.id === id);
     if (!id || idx < 0) return refuse(res, 404, "id");
     const next = rows.filter((q) => q && q.id !== id);
     acc.queues = next;
     await save();
-    return res.status(200).json({ ok: true, queues: next.map(publicQueue) });
+    return res.status(200).json({ ok: true, queues: next.slice(0, MAX_QUEUES).map(publicQueue) });
   }
 
   const name = cleanName(body && body.name);
   if (!name) return refuse(res, 400, "name");
-  if (!body || !Array.isArray(body.desks)) return refuse(res, 400, "desks");
+  if (!Array.isArray(body.desks)) return refuse(res, 400, "desks");
   const desks = cleanDesks(body.desks, readableSlugs(session, acc));
   if (!desks.length || desks.length > MAX_DESKS) return refuse(res, 400, "desks");
 
-  if (!Array.isArray(acc.queues)) acc.queues = [];
-  const rows = acc.queues;
-  const givenId = String((body && (body.id || body.queueId)) || "").trim();
+  // Work on a copy; acc.queues only changes on a 200.
+  const rows = queuesOf(acc).slice();
+  if (body.id != null && typeof body.id !== "string") return refuse(res, 400, "id");
+  const givenId = typeof body.id === "string" ? body.id.trim() : "";
+  // Only this account's own rows: an id from anywhere else is a plain new save.
   const existing = givenId ? (rows.find((q) => q && q.id === givenId) || null) : null;
 
-  // Same name + same desks is an update/no-op, never a suffix.
-  const match = findSame(rows, name, desks);
-  if (match && (!existing || existing.id === match.id)) {
-    if (existing) {
-      existing.name = name;
-      existing.desks = desks.slice();
-      await save();
-      return res.status(200).json({ ok: true, queue: publicQueue(existing), name: existing.name });
-    }
-    return res.status(200).json({ ok: true, queue: publicQueue(match), name: match.name });
-  }
-
+  // Edit by id: never suffixed against itself, only against another queue.
   if (existing) {
     const savedName = uniqueName(rows, name, existing.id);
-    existing.name = savedName;
-    existing.desks = desks.slice();
+    const edited = { id: existing.id, name: savedName, desks: desks.slice() };
+    acc.queues = rows.map((q) => (q === existing ? edited : q));
     await save();
-    return res.status(200).json({ ok: true, queue: publicQueue(existing), name: savedName });
+    return res.status(200).json({ ok: true, queue: publicQueue(edited), name: savedName });
+  }
+
+  // Same name (or name + " N") and the same desk set: update in place, no new row.
+  const match = findSame(rows, name, desks);
+  if (match) {
+    if ((match.desks || []).join("\n") !== desks.join("\n")) {
+      const updated = { id: match.id, name: match.name, desks: desks.slice() };
+      acc.queues = rows.map((q) => (q === match ? updated : q));
+      await save();
+      return res.status(200).json({ ok: true, queue: publicQueue(updated), name: updated.name });
+    }
+    return res.status(200).json({ ok: true, queue: publicQueue(match), name: match.name });
   }
 
   if (rows.length >= MAX_QUEUES) return refuse(res, 409, "full");

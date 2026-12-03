@@ -64,7 +64,7 @@ const PIN = {
   "api/jobs.js": "c33d8a49587cf8928b4bd92ac921e3c5b435c63b",
   "api/migrate-uploads.js": "a9a47cd366c5b5cf8afcb934c027f1dfe1edf3dc",
   "api/rules.js": "fce01c38e279ae7e4ae4c9fa64077f2db75056e9",
-  "api/queues.js": "77bef97d8bae2fcde2109ebfdbf5df3b8e5e5b2a"
+  "api/queues.js": "4ff18579624402fc3c88481165eea697c860d4b8"
 };
 
 function lines(text) {
