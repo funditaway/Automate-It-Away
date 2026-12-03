@@ -23,6 +23,16 @@ function moneyWord(body) {
   return [body.event, body.action, body.status].some((v) => /paid|sold/i.test(String(v == null ? "" : v)));
 }
 
+// A person's Kill (jobs.js) sets status killed and writes a "kill" flow row. A pipe stop
+// sets status killed with no flow row, so only the person's Kill counts here.
+// A pipe never changes that card: 409, an error code only, and nothing is written.
+function killedByPerson(job) {
+  return !!job && job.status === "killed" && (job.flow || []).some((f) => f && f.step === "kill");
+}
+function refuseKilled(res) {
+  return res.status(409).json({ ok: false, error: "killed" });
+}
+
 function finishDone(job, body, how) {
   const note = String(body.notes || body.text || body.reason || "Pipe confirmed done.").trim();
   job.status = "shipped";
@@ -169,6 +179,7 @@ module.exports = async function handler(req, res) {
   }
 
   if (event === "kill") {
+    if (killedByPerson(job)) return refuseKilled(res);
     job.status = "killed";
     job.awaiting = null;
     job.offDesk = false;
@@ -182,6 +193,7 @@ module.exports = async function handler(req, res) {
   }
 
   if (event === "hand") {
+    if (killedByPerson(job)) return refuseKilled(res);
     const note = String(body.notes || body.text || body.reason || "Pipe could not finish. Needs a hand.").trim();
     job.status = "exception";
     job.awaiting = null;
@@ -201,6 +213,7 @@ module.exports = async function handler(req, res) {
   }
 
   if (event === "done") {
+    if (killedByPerson(job)) return refuseKilled(res);
     finishDone(job, body, body.how || "pipe");
     applyStatusRules(job, workspace);
     job.log = (job.log || []).concat(["Pipe wrote back · done"]);
@@ -209,6 +222,7 @@ module.exports = async function handler(req, res) {
     return answer(res, 200, req, workspace, "done", job);
   }
 
+  if (killedByPerson(job)) return refuseKilled(res);
   job.notes = body.notes || job.notes;
   if (body.status) job.pipeStatus = String(body.status).slice(0, 80);
   if (String(body.event || "").toLowerCase() === "do") {
