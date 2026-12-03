@@ -296,6 +296,68 @@ async function behavior() {
     const out = mask.faceScriptsOff(h);
     check("urlAllow", typeof out === "string" && !/\s(?:href|xlink:href|srcset|poster|background)=/i.test(out), "a " + label + " URL attribute is dropped, got " + JSON.stringify(out));
   });
+  // ---- Raw-text / RCDATA breakouts (Probe f75339cd) and a strict shape check ----
+  // No HTML parser ships in this repo's deps, so the copy is held to a strict
+  // shape: every "<" starts a well-formed tag, attribute names are plain, every
+  // value is double-quoted with no raw < > ", no on… attribute, and raw-text
+  // element bodies hold no "<".
+  function strictProblems(out) {
+    if (typeof out !== "string") return "no copy";
+    const RAW = /^(style|title|textarea|xmp|noembed|noframes|noscript|script|iframe|plaintext)$/i;
+    const TAG = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[a-zA-Z_][a-zA-Z0-9_:.-]*(?:="[^"<>]*")?)*)\s*(\/?)>/;
+    let i = 0;
+    while ((i = out.indexOf("<", i)) >= 0) {
+      const m = TAG.exec(out.slice(i));
+      if (!m) return "stray or malformed < at " + i;
+      const names = (m[3].match(/\s+[^\s=]+/g) || []).map((x) => x.trim());
+      if (names.some((n) => /^on/i.test(n))) return "on… attribute on <" + m[2] + ">";
+      i += m[0].length;
+      if (!m[1] && RAW.test(m[2])) {
+        const end = out.toLowerCase().indexOf("</" + m[2].toLowerCase(), i);
+        const body = out.slice(i, end < 0 ? out.length : end);
+        if (body.indexOf("<") >= 0) return "< inside raw-text <" + m[2] + ">";
+        i += body.length;
+      }
+    }
+    return "";
+  }
+  const MXSS = [
+    "<style><a title=\"</style><img src=x onerror=alert(1)>\"></a></style>",
+    "<title><a title=\"</title><img src=x onerror=alert(1)>\"></a></title>",
+    "<textarea><a title=\"</textarea><img src=x onerror=alert(1)>\"></a></textarea>",
+    "<xmp><a title=\"</xmp><img src=x onerror=alert(1)>\"></a></xmp>",
+    "<noembed><a title=\"</noembed><img src=x onerror=alert(1)>\"></a></noembed>",
+    "<noframes><a title=\"</noframes><img src=x onerror=alert(1)>\"></a></noframes>",
+    "<noscript><a title=\"</noscript><img src=x onerror=alert(1)>\"></a></noscript>",
+    "<svg></p><style><a id=\"</style><img src=1 onerror=alert(1)>\">",
+    "<p title=\"x<y>z\">value markup</p>", "<p>a < b and <!x> c</p>", "<a <img src=x>t</a>", "<b\"x title=1>t</b>", "<style>p{} <b>x</b></style>"
+  ];
+  MXSS.forEach((h) => {
+    const out = mask.faceScriptsOff(h);
+    const why = strictProblems(out);
+    check("rawText", why === "", "copy of " + JSON.stringify(h) + " is strict-safe" + (why ? " (" + why + "): " + JSON.stringify(out) : ""));
+  });
+  // N03 / N04: &colon; and the capitalised &Tab; &NewLine; spell a scheme too.
+  ["javascript&colon;alert(1)", "java&Tab;script:alert(1)", "java&NewLine;script:alert(1)", "javascript&COLON;alert(1)"].forEach((c) => {
+    const out = mask.faceScriptsOff("<p>keep</p><p>" + c + "</p><div title=\"" + c + "\">t</div>");
+    check("namedRefs", typeof out === "string" && !SCRIPTY.test(browserDecode(out)), "named reference " + JSON.stringify(c) + " is decoded and its scheme removed, got " + JSON.stringify(out));
+  });
+  // N05: decoding runs to a fixed point before the dirty check.
+  check("fixedPoint", mask.faceScriptsOff("<p>&amp;#x6A;avascript:alert(1)</p>") === null && mask.faceDirty("<p>&amp;amp;#106;avascript:x</p>") === true, "a doubly encoded scheme fails closed (decoded to a fixed point)");
+  // N15: the dirty check counts what the rebuild would change.
+  check("dirtyTally", mask.faceDirty("<img src=x onerror=alert(1)>") === true && mask.faceDirty("<style>a<b</style>") === true && mask.faceDirty("<a href=\"http://evil.example/\">x</a>") === true && mask.faceDirty("<p class=\"t\">ok</p>") === false, "the dirty check flags on…, raw-text < and bad URLs, and passes clean markup");
+  // N18: #anchors are kept, including ones with ":" in them.
+  const anchors = "<a href=\"#top\">a</a><a href=\"#x:y\">b</a><a href=\"#\">c</a>";
+  check("anchorKeep", mask.faceScriptsOff(anchors) === anchors, "#anchors are kept as written, got " + JSON.stringify(mask.faceScriptsOff(anchors)));
+  // N20: references that would make markup stay references in text.
+  const refsText = "<p>a &lt;img src=x onerror=alert(1)&gt; &amp; b &quot;c&quot;</p>";
+  check("textRefs", mask.faceScriptsOff(refsText) === refsText, "&lt; &gt; &amp; &quot; in text stay as references, got " + JSON.stringify(mask.faceScriptsOff(refsText)));
+  // Viewer seat (used by list rows and hook echoes): a password session with an open seat only.
+  const vO = mask.faceViewerOf({ headers: O, query: {} }, SLUG), vH = mask.faceViewerOf({ headers: HL, query: {} }, SLUG);
+  check("viewerSeat", vO && vO.person.id === owner.id && vH && vH.person.id === helper.id, "owner and helper password sessions are face viewers");
+  check("viewerSeat", !mask.faceViewerOf({ headers: F, query: {} }, SLUG) && !mask.faceViewerOf({ headers: D, query: {} }, SLUG) && !mask.faceViewerOf({ headers: PINH, query: {} }, SLUG) && !mask.faceViewerOf({ headers: S, query: {} }, SLUG), "family, desk-code session, PIN and stranger are not face viewers");
+  const vOP = mask.faceViewerOf({ headers: Object.assign({}, HL, { "x-pin": PIN }), query: {} }, SLUG);
+  check("viewerSeat", vOP && vOP.person.id === helper.id, "a helper session with the owner's x-pin is still the helper");
   const PROSE = ["<p>once=twice</p>", "once=twice and onion=3, on=off", "<p title=\"a once=b\">x onx=1</p>"];
   PROSE.forEach((h) => {
     const out = mask.faceScriptsOff(h);
@@ -734,9 +796,9 @@ const MUTS = [
   { name: "helper reads an Only me face", groups: ["onlyMe", "shareCopy"], file: J, from: '  if (seat !== "owner" && stamp.share !== "helpers") return none();', to: "" },
   { name: "helper copy keeps scripts (raw text)", groups: ["scriptsOff"], file: J, from: "  const copy = jobMask.faceScriptsOff(text);", to: "  const copy = text;" },
   { name: "copy keeps <script> blocks", groups: ["scriptsOff", "shareCopy"], file: M, from: '    s = s.replace(/<\\s*script\\b[\\s\\S]*?(?:<\\s*\\/\\s*script[^>]*>|$)/gi, "");\n', to: "" },
-  { name: "copy keeps on…= handlers", groups: ["scriptsOff"], file: M, from: "    if (/^on/.test(lower)) {\n", to: "    if (false) {\n" },
-  { name: "copy keeps javascript: URLs", groups: ["entityPad", "scriptsOff"], file: M, from: '    s = s.replace(FACE_SCHEME, "");\n', to: "" },
-  { name: "copy skips entity decoding", groups: ["entityPad"], file: M, from: "    s = faceDecode(s);\n", to: "" },
+  { name: "copy keeps on…= handlers", groups: ["dirtyTally",  "rawText",  "scriptsOff"], file: M, from: "    if (/^on/.test(lower)) { bad.n += 1; return m; }\n", to: "" },
+  { name: "copy keeps javascript: URLs", groups: ["entityPad",  "namedRefs",  "scriptsOff"], file: M, from: '    s = s.replace(FACE_SCHEME, "");\n', to: "" },
+  { name: "copy skips entity decoding", groups: ["entityPad",  "namedRefs"], file: M, from: "    s = faceDecode(s);\n", to: "" },
   { name: "unguarded site: kill", groups: ["siteKill"], file: J, from: '      if (!body.confirm) return res.status(409).json({ ok: false, error: "Kill needs a second tap from the owner.", job });\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '      if (!body.confirm) return res.status(409).json({ ok: false, error: "Kill needs a second tap from the owner.", job });\n      mergeFields(job, body);' },
   { name: "unguarded site: qualify", groups: ["siteQualify"], file: J, from: '    if (action === "qualify") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "qualify") {\n      mergeFields(job, body);' },
   { name: "unguarded site: reply", groups: ["siteReply"], file: J, from: '      if (body.custom && typeof body.custom === "object" && !(await faceMerge(res, job, body, person, face))) return;', to: '      if (body.custom && typeof body.custom === "object") mergeFields(job, body);' },
@@ -767,7 +829,7 @@ const MUTS = [
   { name: "stranger reads a face", groups: ["gate"], file: J, from: "  const session = queueSession(req);\n  if (!session) return none();\n  const found = deskSeat(queueReq(req, workspace), workspace);\n  if (!found || !found.workspace || found.workspace.slug !== workspace || !queueSeatOk(found, session)) return none();\n  const seat = jobMask.faceSeat(found.person);", to: "  const session = queueSession(req);\n  const found = deskSeat(queueReq(req, workspace), workspace);\n  const seat = session && found && found.person && queueSeatOk(found, session) ? jobMask.faceSeat(found.person) : \"owner\";" },
   { name: "PIN or desk code reads a face (no session gate)", groups: ["gate"], file: J, from: "  const session = queueSession(req);\n  if (!session) return none();\n  const found = deskSeat(queueReq(req, workspace), workspace);\n  if (!found || !found.workspace || found.workspace.slug !== workspace || !queueSeatOk(found, session)) return none();", to: "  const found = deskSeat(req, workspace);\n  if (!found || !found.workspace || found.workspace.slug !== workspace || !found.person) return none();" },
   { name: "desk-code session reads a face", groups: ["gate"], file: J, from: "  const session = queueSession(req);\n  if (!session) return none();\n  const found", to: "  const session = queueSession(req) || (require(\"./_lib\").sessionFromReq(req, { slide: false }) || {}).session;\n  if (!session) return none();\n  const found" },
-  { name: "family counts as helper", groups: ["gate"], file: M, from: "  if (String(person.role || \"\").toLowerCase() === \"helper\") return \"helper\";", to: "  if (String(person.role || \"\").toLowerCase() !== \"owner\") return \"helper\";" },
+  { name: "family counts as helper", groups: ["gate",  "viewerSeat"], file: M, from: "  if (String(person.role || \"\").toLowerCase() === \"helper\") return \"helper\";", to: "  if (String(person.role || \"\").toLowerCase() !== \"owner\") return \"helper\";" },
   { name: "face read served as text/html", groups: ["ctype"], file: J, from: "  res.setHeader(\"Content-Type\", \"application/json; charset=utf-8\");\n  res.setHeader(\"X-Content-Type-Options\", \"nosniff\");", to: "  res.setHeader(\"Content-Type\", \"text/html; charset=utf-8\");\n  res.setHeader(\"X-Content-Type-Options\", \"nosniff\");" },
   { name: "nosniff dropped", groups: ["ctype", "gate"], file: J, from: "  res.setHeader(\"X-Content-Type-Options\", \"nosniff\");\n  res.setHeader(\"Cache-Control\", cache", to: "  res.setHeader(\"Cache-Control\", cache" },
   { name: "share defaults to helpers", groups: ["capOwner", "helperShare", "onlyMe"], file: J, from: "share: capFace.share === \"helpers\" ? \"helpers\" : \"\"", to: "share: capFace.share === \"\" ? \"\" : \"helpers\"" },
@@ -788,11 +850,11 @@ const MUTS = [
   { name: "hook stranger answer carries the card", groups: ["hookStranger"], file: K, from: "  return res.status(code).json({ ok: true, id: job.id, status: job.status || \"\", event: event });", to: "  return res.status(code).json({ ok: true, id: job.id, status: job.status || \"\", event: event, job: job });" },
   { name: "padded references not decoded", groups: ["entityPad"], file: M, from: "const digits = (hex || dec).replace(/^0+/, \"\") || \"0\";", to: "const digits = (hex || dec).length > 7 ? \"110000000\" : ((hex || dec).replace(/^0+/, \"\") || \"0\");" },
   { name: "references need a semicolon", groups: ["entityPad"], file: M, from: "/&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?/g, function (m, hex, dec)", to: "/&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));/g, function (m, hex, dec)" },
-  { name: "URL attributes allow any scheme", groups: ["entityPad", "urlAllow"], file: M, from: "  return colon === head.length - 1 && head.slice(0, colon).toLowerCase() === \"https\";", to: "  return true;" },
+  { name: "URL attributes allow any scheme", groups: ["dirtyTally",  "entityPad",  "urlAllow"], file: M, from: "  return colon === head.length - 1 && head.slice(0, colon).toLowerCase() === \"https\";", to: "  return true;" },
   { name: "URL keeps & after decoding", groups: ["urlAllow"], file: M, from: "function faceUrlOk(raw) {\n  const d = faceDecodeAll(raw);\n  if (d.indexOf(\"&\") >= 0) return false;\n", to: "function faceUrlOk(raw) {\n  const d = faceDecodeAll(raw);\n" },
   { name: "formaction not a URL attribute", groups: ["entityPad"], file: M, from: "action: 1, formaction: 1, ", to: "action: 1, " },
   { name: "protocol-relative URL allowed", groups: ["urlAllow"], file: M, from: "  if (/^[\\/\\\\]{2}/.test(t)) return false;\n", to: "" },
-  { name: "prose handlers renamed", groups: ["prose"], file: M, from: "    s = faceTagsOff(s);\n", to: "    s = faceTagsOff(s);\n    s = s.replace(/([\\s\"'\\/`])on([a-z]+)([\\s\\x00-\\x1f]*=)/gi, \"$1data-off-$2$3\");\n" },
+  { name: "prose handlers renamed", groups: ["prose",  "textRefs"], file: M, from: "    s = faceTagsOff(s);\n", to: "    s = faceTagsOff(s);\n    s = s.replace(/([\\s\"'\\/`])on([a-z]+)([\\s\\x00-\\x1f]*=)/gi, \"$1data-off-$2$3\");\n" },
   { name: "capture race not re-counted", groups: ["raceCap"], file: J, from: "        if (!faceRoom(null, workspace)) {\n", to: "        if (false) {\n" },
   { name: "fill race not re-counted", groups: ["raceCap"], file: J, from: "  if (ask && ask.staged && !faceRoom(job, job.workspace)) {\n", to: "  if (false) {\n" },
   { name: "race loser keeps its object", groups: ["raceCap"], file: J, from: "          await faceDropQuiet(capFace.staged.ref);\n", to: "" },
@@ -807,6 +869,20 @@ const MUTS = [
   { name: "P52 public cache", groups: ["cachePriv"], file: J, from: "res.setHeader(\"Cache-Control\", cache ? \"private, max-age=3600\" : \"private, no-store\");", to: "res.setHeader(\"Cache-Control\", cache ? \"public, max-age=3600\" : \"private, no-store\");" },
   { name: "P55 new object orphaned on a failed save", groups: ["orphanSave"], file: J, from: "    if (ask.staged) await faceDropQuiet(ask.staged.ref);\n", to: "" },
   { name: "faceInfo without the stamp check", groups: ["infoMatch", "refPin", "refShape"], file: M, from: "  if (!faceStampOk(stamp, people)) return null;\n  const seat = faceSeat(person);", to: "  const seat = faceSeat(person);" },
+  { name: "raw-text bodies parsed as tags", groups: ["rawText"], file: M, from: "    if (FACE_RAW[lower] && m[3] === \">\") {", to: "    if (false) {" },
+  { name: "raw-text body keeps <", groups: ["dirtyTally",  "rawText"], file: M, from: "      const clean = body.replace(/</g, \"\");", to: "      const clean = body;" },
+  { name: "attribute values not escaped", groups: ["entityPad",  "rawText",  "scriptsOff"], file: M, from: ".replace(/\"/g, \"&quot;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\") + \"\\\"\"", to: ".replace(/\"/g, \"&quot;\") + \"\\\"\"" },
+  { name: "stray < kept raw", groups: ["rawText"], file: M, from: "      out += \"&lt;\";\n", to: "      out += \"<\";\n" },
+  { name: "attribute names unchecked", groups: ["rawText"], file: M, from: "    if (!FACE_ATTR_NAME.test(name)) { bad.n += 1; return m; }\n", to: "" },
+  { name: "tag names unchecked", groups: ["rawText"], file: M, from: "    if (!FACE_TAG_NAME.test(name)) { tally.n += 1; continue; }\n", to: "" },
+  { name: "N03 &colon; not known", groups: ["namedRefs"], file: M, from: "const FACE_NAMED = { colon: \":\", ", to: "const FACE_NAMED = { " },
+  { name: "N04 named refs case-sensitive", groups: ["namedRefs"], file: M, from: "const ch = FACE_NAMED[name.toLowerCase()];", to: "const ch = FACE_NAMED[name];" },
+  { name: "N05 single decode pass", groups: ["fixedPoint"], file: M, from: "for (let i = 0; i < 16; i++) {\n    const next = faceRefs(out, keep);", to: "for (let i = 0; i < 1; i++) {\n    const next = faceRefs(out, keep);" },
+  { name: "N15 dirty tally dropped", groups: ["dirtyTally"], file: M, from: "    || faceTagsBad(s)\n", to: "\n" },
+  { name: "N18 #anchors refused", groups: ["anchorKeep",  "urlAllow"], file: M, from: "  if (t === \"\" || t.charAt(0) === \"#\") return true;", to: "  if (t === \"\") return true;\n  if (t.charAt(0) === \"#\") return false;" },
+  { name: "N20 every ref in text decoded", groups: ["fixedPoint",  "textRefs"], file: M, from: "function faceDecode(s) {\n  return faceFixed(s, function (ch) { return /^[A-Za-z0-9:\\/\\t\\n\\r ]$/.test(ch); });", to: "function faceDecode(s) {\n  return faceFixed(s, function (ch) { return true; });" },
+  { name: "viewer is plain deskSeat (no session gate, x-pin kept, no seat match)", groups: ["viewerSeat"], file: M, from: "  const session = lib.queueSession(req);\n  if (!session) return null;\n  const headers = Object.assign({}, (req && req.headers) || {});\n  delete headers[\"x-pin\"];\n  headers[\"x-workspace\"] = workspace;\n  const query = Object.assign({}, (req && req.query) || {});\n  query.workspace = workspace;\n  const found = lib.deskSeat({ headers: headers, query: query, method: \"GET\" }, workspace);\n  const person = found && found.person;\n  const ws = found && found.workspace;\n  if (!person || !ws || ws.slug !== workspace) return null;\n  if (person.status === \"pending\" || person.status === \"denied\") return null;\n  const mine = (person.accountId && person.accountId === session.accountId) || (ws.slug === session.workspace && person.id && person.id === session.personId);\n  if (!mine || !faceSeat(person)) return null;", to: "  const found = lib.deskSeat(req, workspace);\n  const person = found && found.person;\n  const ws = found && found.workspace;\n  if (!person || !ws || ws.slug !== workspace || !faceSeat(person)) return null;" },
+  { name: "viewer accepts any seat kind", groups: ["viewerSeat"], file: M, from: "  if (!mine || !faceSeat(person)) return null;", to: "  if (!mine) return null;" },
   { name: "off-production writes go to Blob", groups: ["capOwner"], file: J, from: "  if (lib.blobAllowed()) {\n    const sealed", to: "  if (true) {\n    const sealed" }
 ];
 module.exports.__muts = MUTS;

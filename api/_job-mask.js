@@ -486,14 +486,24 @@ function faceSrcsetOk(raw) {
     return faceUrlOk(url);
   });
 }
+// Every attribute is written back double-quoted with " < > escaped, so no value
+// can close a tag or an element under any parser.
 function faceAttrQuote(v) {
-  return "\"" + String(v).replace(/"/g, "&quot;") + "\"";
+  return "\"" + String(v).replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "\"";
 }
-// Real tags only: text between tags (prose like "once=twice") is never touched.
-// Each start tag is rebuilt from its parsed attributes: on…= becomes data-off-…,
-// a URL attribute that fails faceUrlOk is dropped. End tags lose any attributes.
-const FACE_START = /<([a-zA-Z][^\s\/>\x00]*)((?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*)(>|$)/g;
-const FACE_END = /<\/([a-zA-Z][^\s\/>\x00]*)[^>]*(>|$)/g;
+// The copy is rebuilt from tokens, so every "<" in it starts a tag written here:
+// - a tag name or attribute name with odd characters is dropped;
+// - every on… attribute is dropped by name; a URL attribute that fails faceUrlOk is dropped;
+// - a "<" that does not start a tag is written as &lt;;
+// - raw-text and RCDATA bodies (style, title, textarea, xmp, noembed, noframes,
+//   noscript, script, iframe, plaintext) are text: their "<" are removed, so they
+//   hold no tag whether a parser reads them as text or as markup.
+// Text between tags (prose like "once=twice") is otherwise untouched.
+const FACE_RAW = { style: 1, title: 1, textarea: 1, xmp: 1, noembed: 1, noframes: 1, noscript: 1, script: 1, iframe: 1, plaintext: 1 };
+const FACE_TAG_NAME = /^[a-zA-Z][a-zA-Z0-9-]*$/;
+const FACE_ATTR_NAME = /^[a-zA-Z_][a-zA-Z0-9_:.-]*$/;
+const FACE_START = /<([a-zA-Z][^\s\/>\x00]*)((?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*)(>|$)/y;
+const FACE_END = /<\/([a-zA-Z][^\s\/>\x00]*)[^>]*(>|$)/y;
 const FACE_ATTR = /([^\s"'>\/=\x00][^\s"'>\/=\x00]*)(?:[\s\x00-\x1f]*=[\s\x00-\x1f]*("[^"]*"?|'[^']*'?|[^\s>]+))?/g;
 function faceAttrs(attrText, bad) {
   const out = [];
@@ -504,17 +514,15 @@ function faceAttrs(attrText, bad) {
       const q = raw.charAt(0);
       raw = raw.length > 1 && raw.charAt(raw.length - 1) === q ? raw.slice(1, -1) : raw.slice(1);
     }
-    if (/^on/.test(lower)) {
-      bad.n += 1;
-      out.push("data-off-" + lower.slice(2).replace(/[^a-z0-9_-]/g, "") + (raw === null ? "" : "=" + faceAttrQuote(raw)));
-      return m;
-    }
+    if (!FACE_ATTR_NAME.test(name)) { bad.n += 1; return m; }
+    if (/^on/.test(lower)) { bad.n += 1; return m; }
     if (FACE_URL_ATTRS[lower] && raw !== null) {
       const ok = lower === "srcset" || lower === "imagesrcset" ? faceSrcsetOk(raw) : faceUrlOk(raw);
       if (!ok) { bad.n += 1; return m; }
       out.push(name + "=" + faceAttrQuote(faceDecodeAll(raw)));
       return m;
     }
+    if (raw !== null && /[<>"]/.test(raw)) bad.n += 1;
     out.push(raw === null ? name : name + "=" + faceAttrQuote(raw));
     return m;
   });
@@ -522,13 +530,49 @@ function faceAttrs(attrText, bad) {
 }
 function faceTagsOff(s, bad) {
   const tally = bad || { n: 0 };
-  return String(s).replace(FACE_END, function (m, name, close) {
-    return "</" + name + close;
-  }).replace(FACE_START, function (m, name, attrText, close) {
-    const attrs = faceAttrs(attrText, tally);
-    const self = close === ">" && /(?:^|[\s"'])\/\s*$/.test(attrText) ? " /" : "";
-    return "<" + name + (attrs.length ? " " + attrs.join(" ") : "") + self + close;
-  });
+  const src = String(s);
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const lt = src.indexOf("<", i);
+    if (lt < 0) { out += src.slice(i); break; }
+    out += src.slice(i, lt);
+    FACE_END.lastIndex = lt;
+    let m = FACE_END.exec(src);
+    if (m) {
+      i = lt + m[0].length;
+      if (FACE_TAG_NAME.test(m[1])) out += "</" + m[1] + m[2];
+      else tally.n += 1;
+      continue;
+    }
+    FACE_START.lastIndex = lt;
+    m = FACE_START.exec(src);
+    if (!m) {
+      out += "&lt;";
+      tally.n += 1;
+      i = lt + 1;
+      continue;
+    }
+    i = lt + m[0].length;
+    const name = m[1];
+    if (!FACE_TAG_NAME.test(name)) { tally.n += 1; continue; }
+    const lower = name.toLowerCase();
+    const attrs = faceAttrs(m[2], tally);
+    const self = m[3] === ">" && /(?:^|[\s"'])\/\s*$/.test(m[2]) && !FACE_RAW[lower] ? " /" : "";
+    const tag = "<" + name + (attrs.length ? " " + attrs.join(" ") : "") + self + m[3];
+    out += tag;
+    if (FACE_RAW[lower] && m[3] === ">") {
+      const endRe = new RegExp("<\\/" + lower + "(?=[\\s\\/>]|$)", "gi");
+      endRe.lastIndex = i;
+      const e = endRe.exec(src);
+      const body = src.slice(i, e ? e.index : src.length);
+      const clean = body.replace(/</g, "");
+      if (clean !== body) tally.n += 1;
+      out += clean;
+      i += body.length;
+    }
+  }
+  return out;
 }
 function faceTagsBad(s) {
   const tally = { n: 0 };
@@ -565,6 +609,29 @@ function faceScriptsOff(html) {
   return faceDirty(s) ? null : s;
 }
 
+// The seat GET /api/jobs?face= answers for, or null: a password aia_session with
+// an open seat on this desk (x-pin ignored). PIN, desk-code and x-pin-only
+// callers get null. Returns { person, workspace }. faceInfo uses the same seat.
+function faceViewerOf(req, workspace) {
+  if (!workspace) return null;
+  const lib = require("./_lib");
+  const session = lib.queueSession(req);
+  if (!session) return null;
+  const headers = Object.assign({}, (req && req.headers) || {});
+  delete headers["x-pin"];
+  headers["x-workspace"] = workspace;
+  const query = Object.assign({}, (req && req.query) || {});
+  query.workspace = workspace;
+  const found = lib.deskSeat({ headers: headers, query: query, method: "GET" }, workspace);
+  const person = found && found.person;
+  const ws = found && found.workspace;
+  if (!person || !ws || ws.slug !== workspace) return null;
+  if (person.status === "pending" || person.status === "denied") return null;
+  const mine = (person.accountId && person.accountId === session.accountId) || (ws.slug === session.workspace && person.id && person.id === session.personId);
+  if (!mine || !faceSeat(person)) return null;
+  return { person: person, workspace: ws };
+}
+
 // Copy-on-write walk: any object carrying faceStamp loses it (faceInfo by
 // seat instead), and any custom block loses the face keys. Input is never written.
 function maskFaces(node, person, people, depth) {
@@ -589,6 +656,8 @@ function maskFaces(node, person, people, depth) {
     delete own().faceStamp;
     if (info) out.faceInfo = info;
     else delete out.faceInfo;
+  } else if (!person && hasOwn(node, "faceInfo")) {
+    delete own().faceInfo;
   }
   const c = node.custom;
   if (c && typeof c === "object" && !Array.isArray(c) && FACE_KEYS.some(function (k) { return hasOwn(c, k); })) {
@@ -623,5 +692,7 @@ module.exports = {
   faceInfoFor,
   faceRecordText,
   faceScriptsOff,
+  faceDirty,
+  faceViewerOf,
   maskFaces
 };
