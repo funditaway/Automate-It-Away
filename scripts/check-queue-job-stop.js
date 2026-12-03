@@ -564,7 +564,7 @@ const RB = 'return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), k
 const MUTANTS = [
   ["Yes on a Running card", "mutant", [[Q, RB, RB.replace("yes: false", "yes: true")]]],
   ["Kill on a Running card", "mutant", [[Q, RB, RB.replace("kill: false", "kill: !!stopSheet()")]]],
-  ["Stop for a seat that does not own the desk", "mutant", [[Q, RB, RB.replace("ownsDesk(cardDesk(j)) && ", "")]]],
+  ["Stop for a seat that does not own the desk (own check in controlsFor and the job-view gate both gone)", "mutant", [[Q, RB, RB.replace("ownsDesk(cardDesk(j)) && ", "")], [Q, "    if (!ownsDesk(cardDesk(j))) return out;\n", ""]]],
   ["unknown role gets Stop", "mutant", [[Q, "return !!(row && row.own === true);", "return !row || row.own === true;"]]],
   ["role check dropped", "drop", [[Q, "return !!(row && row.own === true);", "return true;"]]],
   ["Running Stop dropped", "drop", [[Q, RB, 'return { yes: false, stop: false, kill: false };']]],
@@ -577,7 +577,7 @@ const MUTANTS = [
   ["kill goes to the home desk", "mutant", [[Q, 'out = await postJob(desk, { action: "kill"', 'out = await postJob(slugify(localStorage.getItem("aia_ws") || ""), { action: "kill"']]],
   ["refused Stop rereads", "mutant", [[Q, 'whoTapped: tapName("owner") });\n    } finally {\n      queueTapping = false;\n    }\n    if (!tapOk(out)) { tapRefused(id, desk, out && out.status); return; }', 'whoTapped: tapName("owner") });\n    } finally {\n      queueTapping = false;\n    }\n    if (!tapOk(out)) { tapRefused(id, desk, out && out.status); await refreshCards(); return; }']]],
   ["good Stop does not reread (card stays)", "drop", [[Q, '    if (!tapOk(out)) { tapRefused(id, desk, out && out.status); return; }\n    await refreshCards();\n  }\n\n  function ensureCss', '    if (!tapOk(out)) { tapRefused(id, desk, out && out.status); return; }\n  }\n\n  function ensureCss']]],
-  ["empty Action label for a helper", "mutant", [[Q, '    if (taps !== ",,") out.action = taps;', '    out.action = taps;']]],
+  ["empty Action label for a helper (job-view gate also gone)", "mutant", [[Q, '    if (taps !== ",,") out.action = taps;', '    out.action = taps;'], [Q, "    if (!ownsDesk(cardDesk(j))) return out;\n", ""]]],
   ["Action after History", "mutant", [[Q, "      wrap.appendChild(act);\n    }", "      wrap.lateAct = act;\n    }"], [Q, "    return wrap;\n  }\n  function cardFor(", "    if (wrap.lateAct) wrap.appendChild(wrap.lateAct);\n    return wrap;\n  }\n  function cardFor("]]],
   ["Action label words changed", "mutant", [[Q, 'var PART_ACTION = "Action";', 'var PART_ACTION = "Actions";']]],
   ["Running taps also in the card's own row", "mutant", [[Q, "var taps = queueState(j) === STATE_RUNNING ? null : buildControls(j);", "var taps = buildControls(j);"]]],

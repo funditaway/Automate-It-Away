@@ -342,6 +342,8 @@
   function jobParts(j) {
     var out = { action: "", history: null, input: "", output: "" };
     if (queueState(j) !== STATE_RUNNING) return out;
+    // Only the desk owner sees the job view. A helper seat, an unlisted desk or an unknown role sees the card as before.
+    if (!ownsDesk(cardDesk(j))) return out;
     var taps = controlsSig(j);
     if (taps !== ",,") out.action = taps;
     var h = jobHistory(j);

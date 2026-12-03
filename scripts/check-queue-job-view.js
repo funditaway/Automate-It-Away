@@ -10,6 +10,8 @@ require("./_env-guard");
 // - Input: notes, then why (not "Captured."), then the last ask. Output: draft, then the Desk AI
 //   draft, then the done note, then the last stored draft reply. Never the title, amount, dispatch,
 //   recs, status or needLine. Text only (textContent), clipped at 60 characters like a timeline quote.
+// - Only the desk owner (desk row own === true) sees the job view. A helper seat, an unlisted desk and an
+//   unknown role (phone-only list) see the Running card exactly as before: none of the four parts, no labels.
 // - Needs-you cards are unchanged. Live refresh repaints a changed part and keeps an unchanged one.
 // - No new request: every call on load and on the live tick is on main's live-sync allowlist.
 //   No storage write, no store save.
@@ -370,10 +372,11 @@ const WANT = {
   run_obj: { parts: [] }
 };
 
-function stubAnswer(state) {
+// role: "own" (the desk list says owner), "member" (helper seat), "unlisted" (the list names another desk).
+function stubAnswer(state, role) {
+  const yours = role || "own";
   return (c) => {
-    // A helper seat on north: Running cards show no Action here (Stop is for the desk owner, checked in check-queue-job-stop.js).
-    if (/\/api\/desks/.test(c.url)) return { status: 200, body: { ok: true, desks: [{ slug: "north", name: "North", yours: "member" }] } };
+    if (/\/api\/desks/.test(c.url)) return { status: 200, body: { ok: true, desks: [yours === "unlisted" ? { slug: "elsewhere", name: "Elsewhere", yours: "own" } : { slug: "north", name: "North", yours: yours }] } };
     if (c.method !== "GET") { state.posts.push(c); return { status: 500, body: {} }; }
     if (/desks=all/.test(c.url)) return { status: 200, body: { ok: true, jobs: JSON.parse(JSON.stringify(state.jobs)) } };
     return { status: 200, body: { jobs: JSON.parse(JSON.stringify(state.jobs)) } };
@@ -490,16 +493,17 @@ async function suite(src, liveSyncText, timelineSrc) {
     if (!card) { fail("[cards] " + id + " is on the Queue"); return; }
     ok(stateOf(card).length === 1 && stateOf(card)[0].textContent === "Running", "[cards] " + id + " is Running");
     const names = partsOf(card).map((x) => x.getAttribute("data-queue-part"));
-    ok(JSON.stringify(names) === JSON.stringify(w.parts), "[parts] " + id + " shows " + JSON.stringify(w.parts) + " (got " + JSON.stringify(names) + ")");
+    const wantNames = ["action"].concat(w.parts);
+    ok(JSON.stringify(names) === JSON.stringify(wantNames), "[parts] " + id + " (owner) shows " + JSON.stringify(wantNames) + " (got " + JSON.stringify(names) + ")");
     const order = names.map((n) => PART_ORDER.indexOf(n));
     ok(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])), "[order] " + id + " parts follow Action, History, Input, Output");
     const labels = labelsOf(card);
-    ok(JSON.stringify(labels) === JSON.stringify(w.parts.map((n) => PART_LABEL[n])), "[labels] " + id + " labels " + JSON.stringify(labels) + " match its parts with content");
+    ok(JSON.stringify(labels) === JSON.stringify(wantNames.map((n) => PART_LABEL[n])), "[labels] " + id + " labels " + JSON.stringify(labels) + " match its parts with content");
     partsOf(card).forEach((pt) => {
       const kids = pt.children.filter((k) => k.className !== "queue-part-label");
       ok(kids.length > 0 && kids.some((k) => String(k.textContent || "").trim()), "[labels] " + id + " " + pt.getAttribute("data-queue-part") + " has content under its label");
     });
-    ok(!w.parts.length ? !jobOf(card) : !!jobOf(card), "[parts] " + id + (w.parts.length ? " has one job view" : " has no job view at all"));
+    ok(!!jobOf(card), "[parts] " + id + (w.parts.length ? " has one job view" : " has a job view with only Action (nothing else stored)"));
     ok(partText(card, "input") === (w.input === undefined ? null : w.input), "[input] " + id + " Input is " + JSON.stringify(w.input === undefined ? "left out" : w.input) + " (got " + JSON.stringify(partText(card, "input")) + ")");
     ok(partText(card, "output") === (w.output === undefined ? null : w.output), "[output] " + id + " Output is " + JSON.stringify(w.output === undefined ? "left out" : w.output) + " (got " + JSON.stringify(partText(card, "output")) + ")");
     const rows = historyRows(card);
@@ -552,7 +556,7 @@ async function suite(src, liveSyncText, timelineSrc) {
   ok(drafted && !jobOf(drafted) && !labelsOf(drafted).length && leafTexts(drafted).indexOf("Drafted draft") < 0, "[needs-you] a Drafted card is unchanged too");
   // Running cards have no Yes, Stop or Kill in this push.
   ok(Object.keys(WANT).every((id) => tapsOf(p.article(id + "@north")).yes.length === 0), "[action] no Yes on any Running card");
-  ok(Object.keys(WANT).every((id) => tapsOf(p.article(id + "@north")).all.length === 0 && labelsOf(p.article(id + "@north")).indexOf("Action") < 0), "[action] a seat that does not own the desk gets no Stop and no Action label on a Running card");
+  ok(Object.keys(WANT).every((id) => tapsOf(p.article(id + "@north")).stop.length === 1 && tapsOf(p.article(id + "@north")).all.length === 1), "[action] the owner's Running cards each have exactly one Stop (a non-owner gets none: see the [gate] group)");
   // No new request, no write.
   ok(p.calls.length > 0 && allowed && p.calls.every((c) => allowed(c)), "[fetch] every load call is on main's allowlist (" + p.calls.map((c) => c.method + " " + c.url).join("; ") + ")");
   ok(!state.posts.length && !p.writes.length, "[fetch] no POST and no storage write on load (" + p.writes.join(",") + ")");
@@ -575,13 +579,13 @@ async function suite(src, liveSyncText, timelineSrc) {
   ok(JSON.stringify((historyRows(three) || []).map((r) => r.quote)) === JSON.stringify(["one", "two", "three-new"]) && moreLines(three) === 1, "[live] a new thread row repaints History (last 3, now with the more-than-3 line)");
   ok(jobOf(three) !== threeJob, "[live] the changed job view was rebuilt");
   ok(partText(p.article("run_full@north"), "output") === "Flyers moved to 6pm" && jobOf(p.article("run_full@north")) !== fullJob, "[live] a changed draft repaints Output");
-  ok(partText(p.article("run_bare@north"), "input") === "Bare now has notes" && labelsOf(p.article("run_bare@north")).join(",") === "Input", "[live] a card that gains notes gains Input and its label");
+  ok(partText(p.article("run_bare@north"), "input") === "Bare now has notes" && labelsOf(p.article("run_bare@north")).join(",") === "Action,Input", "[live] a card that gains notes gains Input and its label");
   const bareKids = p.article("run_bare@north").children;
   ok(bareKids.indexOf(jobOf(p.article("run_bare@north"))) === bareKids.length - 2 && bareKids[bareKids.length - 1].getAttribute("data-queue-desk") !== null, "[live] the new job view sits just above Show this desk");
   ok(p.article("run_five@north") === keepCard && jobOf(keepCard) === keepJob, "[live] an unchanged card keeps the same job view node");
   state.jobs.find((j) => j.id === "run_bare").notes = "";
   p.fireIdle(); await settle();
-  ok(!jobOf(p.article("run_bare@north")) && !labelsOf(p.article("run_bare@north")).length, "[live] a card that loses its only part loses the job view and its label");
+  ok(!!jobOf(p.article("run_bare@north")) && labelsOf(p.article("run_bare@north")).join(",") === "Action" && !partNamed(p.article("run_bare@north"), "input"), "[live] a card that loses its notes loses Input and its label; the owner's Action stays");
 
   // ---------- 4. no timeline helper on the page ----------
   const q = startPage(src, { token: "sess-jv", home: "north", answer: stubAnswer({ jobs: fixtures(), posts: [] }) });
@@ -589,7 +593,47 @@ async function suite(src, liveSyncText, timelineSrc) {
   ok(!q.sandbox._bootError && q.articles().length === fixtures().length, "[no-timeline] the page boots and paints without AIACardTimeline");
   ok(q.articles().every((a) => !partNamed(a, "history") && labelsOf(a).indexOf("History") < 0 && moreLines(a) === 0), "[no-timeline] no History anywhere, no made-up rows");
   ok(partText(q.article("run_full@north"), "input") === WANT.run_full.input && partText(q.article("run_full@north"), "output") === WANT.run_full.output, "[no-timeline] Input and Output still show from their own fields");
-  ok(!q.article("run_five@north") || !jobOf(q.article("run_five@north")), "[no-timeline] a card with only History shows no job view");
+  ok(partsOf(q.article("run_five@north")).map((x) => x.getAttribute("data-queue-part")).join(",") === "action", "[no-timeline] a card with only History shows only Action");
+
+  // ---------- 4b. only the desk owner sees the job view ----------
+  // The helper reads the same stored text as the owner (the server leaves notes, drafts and thread text
+  // unmasked for a helper), so the screen hides it. The Running card must look exactly as it did before
+  // this slice: its DOM equals the same card rendered with none of the stored text.
+  const ser = (el) => el.tagName + "|" + el.className + "|" + JSON.stringify(el.attrs) + "|" + (el.children.length ? "" : String(el.text || "")) + "[" + el.children.map(ser).join(",") + "]";
+  const bare = () => fixtures().map((f) => {
+    const o = {}; ["id", "title", "slug", "desk", "workspace", "status", "awaiting", "offDesk", "decide", "needs", "next", "needLine"].forEach((k) => { if (f[k] !== undefined) o[k] = f[k]; });
+    return o;
+  });
+  const runIds = Object.keys(WANT);
+  for (const [who, role, extra] of [["helper", "member", {}], ["unlisted desk", "unlisted", {}], ["unknown role", "own", { unknown: true }]]) {
+    const o = { token: "sess-jv", home: "north", timeline: timelineSrc };
+    const mk = (jobs) => {
+      const st2 = { jobs, posts: [] };
+      const a = stubAnswer(st2, role);
+      o.answer = extra.unknown ? (c) => (/\/api\/desks/.test(c.url) ? { status: 500, body: {} } : a(c)) : a;
+      return startPage(src, Object.assign({}, o, extra.unknown ? { phone: [{ slug: "north", name: "North" }] } : {}));
+    };
+    const full = mk(fixtures());
+    await settle();
+    const stripped = mk(bare());
+    await settle();
+    ok(!full.sandbox._bootError && full.articles().length === fixtures().length, "[gate] " + who + ": the page paints every card");
+    runIds.forEach((id) => {
+      const card = full.article(id + "@north");
+      const plain = stripped.article(id + "@north");
+      ok(card && partsOf(card).length === 0 && labelsOf(card).length === 0 && !jobOf(card) && moreLines(card) === 0 && tapsOf(card).all.length === 0, "[gate] " + who + ": " + id + " shows none of Action, History, Input, Output, no labels, no taps");
+      ok(card && plain && ser(card) === ser(plain), "[gate] " + who + ": " + id + " is the same card with or without its stored text (DOM equal)");
+      ok(card && JSON.stringify(card.children.map((k) => k.tagName)) === JSON.stringify(["P", "P", "P", "H3", "P", "BUTTON"]) && card.children[card.children.length - 1].textContent === "Show this desk", "[gate] " + who + ": " + id + " keeps main's shape: desk, status, state, title, next line, Show this desk");
+    });
+    const all = full.articles().map((a) => leafTexts(a).join("\n")).join("\n");
+    ["Print 40 flyers", "Flyers are at the shop", HOSTILE_IN, "Sent off the desk", "Which venue?", "Desk AI wrote this draft", "Picked up at the shop", "Stored draft reply"].forEach((x) => ok(all.indexOf(x) < 0, "[gate] " + who + ": stored text " + JSON.stringify(x.slice(0, 24)) + " is not on the Queue"));
+    const nd = full.article("need_draft@north");
+    ok(nd && tapsOf(nd).all.length === 3 && !jobOf(nd), "[gate] " + who + ": the Needs-you card is unchanged");
+    ok(full.calls.every((c) => allowed(c)) && !full.writes.length, "[gate] " + who + ": only allowlisted reads, no storage write");
+  }
+  // The owner on the same fixtures still sees all of it (the main group above), with the four parts in order.
+  const ownFull = p.article("run_full@north");
+  ok(JSON.stringify(partsOf(ownFull).map((x) => x.getAttribute("data-queue-part"))) === JSON.stringify(["action", "history", "input", "output"]) && partText(ownFull, "input") === WANT.run_full.input && partText(ownFull, "output") === "Flyers moved to 6pm", "[gate] the owner's run_full still shows Action, History, Input, Output with their text");
 
   // ---------- 5. the real server: names masked for a helper seat, stored rows unchanged ----------
   const srv = await realServer();
@@ -605,16 +649,9 @@ async function suite(src, liveSyncText, timelineSrc) {
   ok(ar && (historyRows(ar) || []).some((x) => x.quote === "Sent off the desk. Confirm when it is done."), "[real] History carries the stored Yes note from the real read");
   const arText = ar ? leafTexts(ar).join("\n") : "";
   ok(arText.indexOf("LOG-LINE") < 0 && arText.indexOf("WHO-TAPPED-NAME") < 0 && arText.indexOf("PHOTO-URL") < 0, "[real] log, whoTapped and photo never show");
-  ok(br && !!partNamed(br, "history") && !!partNamed(br, "input") && !!partNamed(br, "output"), "[real] the helper seat's Running card shows History, Input and Output");
   const brText = br ? leafTexts(br).join("\n") : "";
-  ok(br && partText(br, "input") === "Wants 40 flyers by Friday" && partText(br, "output") === "They will pick them up", "[real] the helper seat's Input and Output are the stored text its own read returns");
-  const labelsB = (historyRows(br) || []).map((x) => x.label);
-  ok(br && labelsB.length > 0 && labelsB.every((l) => l.indexOf("Cora") < 0), "[real] History row labels never carry a person's raw name for a helper seat (" + labelsB.join(" / ") + ")");
-  const readB = await srv.answer({ url: "/api/jobs?desks=all", method: "GET", headers: { "X-Session": srv.token, "X-Workspace": "jv-a" }, body: "" });
-  const rawB = readB.body && Array.isArray(readB.body.jobs) ? readB.body.jobs.find((j) => j && j.id === "b_run") : null;
-  const wantB = rawB ? events(rawB).slice(-3).map((e) => e.label + "|" + (e.quote || "")) : ["no read"];
-  const gotB = (historyRows(br) || []).map((x) => x.label + "|" + x.quote);
-  ok(JSON.stringify(gotB) === JSON.stringify(wantB), "[real] the helper's History is exactly the timeline of its own masked read, nothing more (" + gotB.join(" / ") + ")");
+  ok(br && !partsOf(br).length && !labelsOf(br).length && !jobOf(br) && tapsOf(br).all.length === 0, "[real] the helper seat's real Running card shows none of the four parts, no labels and no taps");
+  ok(br && ["Cora", "Wants 40 flyers", "They will pick them up", "sent it to the printer"].every((x) => brText.indexOf(x) < 0), "[real] the helper's card never shows the notes, draft or thread text (the server's read leaves those unmasked), so no raw name reaches the screen (" + brText.split("\n").filter((l) => l.indexOf("Cora") >= 0).join(" | ") + ")");
   ok(r.calls.every((c) => allowed(c)) && !r.writes.length, "[real] only allowlisted reads and no storage write");
   ok(srv.mem() === before && srv.saves() === savesBefore, "[real] the store is not changed or saved");
   ok(!NETWORK.length, "[net] the server side made no network call");
@@ -670,6 +707,14 @@ const MUTANTS = [
   ["live: updateCard rebuilds an unchanged job view", "mutant", [[Q, "    if (oldJob && oldJob.getAttribute(\"data-queue-job\") !== wantJob) { el.removeChild(oldJob); oldJob = null; }", "    if (oldJob) { el.removeChild(oldJob); oldJob = null; }"], [Q, "    if ((job ? job.getAttribute(\"data-queue-job\") : \"\") !== jobSig(j)) return false;\n", "    if (job) return false;\n"]]],
   ["job view fetches", "mutant", [[Q, "    var wrap = document.createElement(\"div\");\n    wrap.className = \"queue-job\";", "    try { fetch(\"/api/jobs?id=\" + encodeURIComponent(j.id), { headers: headersFor(cardDesk(j)) }); } catch (e) {}\n    var wrap = document.createElement(\"div\");\n    wrap.className = \"queue-job\";"]]],
   ["job view writes storage", "mutant", [[Q, "    var wrap = document.createElement(\"div\");\n    wrap.className = \"queue-job\";", "    try { localStorage.setItem(\"aia_job_seen\", String(j.id)); } catch (e) {}\n    var wrap = document.createElement(\"div\");\n    wrap.className = \"queue-job\";"]]],
+  ["own gate dropped (a helper sees everything)", "drop", [[Q, "    if (!ownsDesk(cardDesk(j))) return out;\n", ""]]],
+  ["own gate inverted", "mutant", [[Q, "    if (!ownsDesk(cardDesk(j))) return out;\n", "    if (ownsDesk(cardDesk(j))) return out;\n"]]],
+  ["unknown role treated as owner", "mutant", [[Q, "return !!(row && row.own === true);", "return !row || row.own === true;"]]],
+  ["a helper is treated as owner", "mutant", [[Q, "return !!(row && row.own === true);", "return !!row;"]]],
+  ["gate hides only Input and Output (History leaks)", "mutant", [[Q, "    if (!ownsDesk(cardDesk(j))) return out;\n", "    if (!ownsDesk(cardDesk(j))) { var hx = jobHistory(j); if (hx.rows.length) out.history = hx; return out; }\n"]]],
+  ["gate hides only History and Output (Input leaks)", "mutant", [[Q, "    if (!ownsDesk(cardDesk(j))) return out;\n", "    if (!ownsDesk(cardDesk(j))) { out.input = jobInput(j); return out; }\n"]]],
+  ["gate hides only History and Input (Output leaks)", "mutant", [[Q, "    if (!ownsDesk(cardDesk(j))) return out;\n", "    if (!ownsDesk(cardDesk(j))) { out.output = jobOutput(j); return out; }\n"]]],
+  ["gate checks the working desk, not the card's desk", "mutant", [[Q, "    if (!ownsDesk(cardDesk(j))) return out;\n", "    if (!ownsDesk(\"north\")) return out;\n"]]],
   ["allowlist edit", "mutant", [["scripts/check-queue-live-sync.js", "function liveCallFaults(calls) {", "function liveCallFaults(calls)  {"]]]
 ];
 
