@@ -1166,6 +1166,339 @@ function nqLowerStrings(src) {
   return Object.keys(found).sort();
 }
 
+// Allow-list source scan. Every "...", '...' and `...` literal with a letter in queue-login.js and
+// desk-switch.js must be an approved on-screen string (NQ_VISIBLE, NQ_MAIN_SHOWN, NQ_SOURCE_SHOWN) or a
+// listed non-visible token (NQ_SOURCE_TOKENS: classes, selectors, ids, attribute and storage keys, API
+// paths, header and event names, kinds, CSS rules). Both lists were taken from queue-login.js and
+// desk-switch.js as they are on main cc6aba50 (0 unlisted there); NQ_SOURCE_TOKENS_615 are the 10
+// non-visible tokens #615 adds ("full" is already a main token). Pieces of a join or concat are literals too, so they are checked one by one.
+// On-screen pieces on main cc6aba50 that the visible list above does not hold (joins, phone lines #615 retires, desk steps).
+const NQ_SOURCE_SHOWN = [
+  "A queue is a set of desks. It stays on this phone. Nothing is sent.",
+  "This phone already has 12 queues.",
+  "From ",
+  " on ",
+  "All desks · ",
+  "No desk",
+  "Capture",
+  "Qualify",
+  "Do",
+  "Collect",
+  "Follow",
+  ". Stop closes this card. It can't take back anything already sent.",
+  ". Nothing goes out.",
+  ". Drop a card to start."
+];
+// Non-visible tokens on main cc6aba50.
+const NQ_SOURCE_TOKENS = [
+  "aia_queue_login_reply",
+  "all",
+  "function",
+  "aia_session",
+  "aia_pin",
+  "Content-Type",
+  "application/json",
+  "aia_ws",
+  "X-Session",
+  "X-Workspace",
+  "X-Pin",
+  "workspace",
+  "desks",
+  "exception",
+  "held",
+  "waiting",
+  "shipped",
+  "killed",
+  "object",
+  "string",
+  "out",
+  "writeback",
+  "sheet",
+  "sheet-card",
+  "yes",
+  "stop",
+  "kill",
+  "button",
+  "data-queue-on",
+  "div",
+  "row queue-controls",
+  "data-queue-controls",
+  "go q-yes",
+  "data-queue-yes",
+  "kill q-stop",
+  "data-queue-stop",
+  "kill q-kill",
+  "data-queue-kill",
+  "p",
+  "meta queue-state",
+  "data-queue-state",
+  "walk-in",
+  "return",
+  "package",
+  "person",
+  "paper",
+  "everyday",
+  "widget",
+  "card",
+  "plain",
+  "you",
+  "drop",
+  "desk",
+  "onboard",
+  "member",
+  "email",
+  "desk-chat",
+  "then",
+  "queue-idface",
+  "data-queue-idface",
+  "data-queue-kind",
+  "data-queue-tint",
+  "span",
+  "queue-id-mark",
+  "aria-hidden",
+  "true",
+  "queue-id-info",
+  "queue-id-kind",
+  "queue-id-from",
+  "queue-id-desk",
+  "ask",
+  "rec",
+  "short",
+  "numeric",
+  "2-digit",
+  "T",
+  "[object Date]",
+  "queue-part",
+  "data-queue-part",
+  "queue-part-label",
+  "queue-job",
+  "data-queue-job",
+  "action",
+  "history",
+  "ol",
+  "queue-history",
+  "li",
+  "meta",
+  "data-queue-history-more",
+  "input",
+  "queue-part-text",
+  "output",
+  "aia_name",
+  "aia_role",
+  "/api/jobs",
+  "POST",
+  "queue-all-cards",
+  "data-queue-card",
+  "data-queue-tap-note",
+  "role",
+  "status",
+  "ship",
+  "h3",
+  "row",
+  "data-queue-stop-confirm",
+  "edit",
+  "click",
+  "on",
+  "owner",
+  "queue-login-css",
+  "style",
+  "#queue-desk-picker{margin:0 0 12px}",
+  "#queue-desk-picker .queue-picker-label{font-weight:800;margin:0 0 8px;color:var(--heading,#0a4f4f)}",
+  "#queue-desk-picker .queue-picker-row,#queue-desk-buttons{display:flex;flex-wrap:wrap;gap:8px;align-items:center}",
+  "#queue-desk-picker button,#queue-desk-picker a{min-height:44px;border-radius:999px;border:1px solid var(--line,#d5e0e0);background:var(--card,#fff);color:inherit;font:700 14px/1.2 inherit;padding:8px 14px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}",
+  "#queue-desk-picker button.on{background:#0d6b6b;color:#fff;border-color:#0d6b6b}",
+  "#queue-all-cards .item{background:var(--card,#fff);border:1px solid var(--line,#d5e0e0);border-radius:14px;padding:14px;margin:10px 0}",
+  "#queue-all-cards h3{margin:4px 0;font-size:1.05rem}",
+  "#queue-all-cards .meta{font-size:13px;color:var(--muted,#5c6b73);margin:0 0 8px}",
+  "#queue-all-cards .queue-desk-label{display:block;font-size:12px;font-weight:700;color:var(--muted,#5c6b73);margin:0 0 4px}",
+  "#queue-all-cards .queue-idface{display:flex;gap:10px;align-items:center;margin:-14px -14px 10px;padding:10px 14px;border-bottom:1px solid var(--line,#d5e0e0);border-radius:14px 14px 0 0;background:var(--card,#fff);background:color-mix(in srgb,#0d6b6b 12%,var(--card,#fff))}",
+  "#queue-all-cards .queue-idface[data-queue-tint=person]{background:var(--card,#fff);background:color-mix(in srgb,#1a5f8a 14%,var(--card,#fff))}",
+  "#queue-all-cards .queue-idface[data-queue-tint=paper]{background:var(--card,#fff);background:color-mix(in srgb,#6b4f1a 12%,var(--card,#fff))}",
+  "#queue-all-cards .queue-idface[data-queue-tint=everyday]{background:var(--card,#fff);background:color-mix(in srgb,#2e6b2e 12%,var(--card,#fff))}",
+  "#queue-all-cards .queue-id-mark{flex:0 0 36px;width:36px;height:36px;border-radius:50%;background:#0d6b6b;color:#fff;font:800 16px/36px system-ui,sans-serif;text-align:center}",
+  "#queue-all-cards .queue-idface[data-queue-tint=person] .queue-id-mark{background:#1a5f8a}",
+  "#queue-all-cards .queue-idface[data-queue-tint=paper] .queue-id-mark{background:#6b4f1a}",
+  "#queue-all-cards .queue-idface[data-queue-tint=everyday] .queue-id-mark{background:#2e6b2e}",
+  "#queue-all-cards .queue-id-info{min-width:0}",
+  "#queue-all-cards .queue-id-kind{font-size:14px;font-weight:800;color:var(--heading,#0a4f4f);margin:0}",
+  "#queue-all-cards .queue-id-from,#queue-all-cards .queue-id-desk{font-size:13px;color:var(--ink,#1a2332);margin:0;overflow-wrap:anywhere}",
+  "#queue-all-cards .queue-idface ~ .queue-desk-label{display:none}",
+  "#queue-all-cards .queue-state{font-weight:800;color:var(--heading,#0a4f4f);margin:0 0 4px}",
+  "#queue-all-cards .queue-controls{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}",
+  "#queue-all-cards .queue-controls button{min-height:44px;padding:8px 16px;border-radius:999px;font-weight:800;cursor:pointer}",
+  "#queue-all-cards .queue-part{margin:0 0 8px}",
+  "#queue-all-cards .queue-part-label{font-size:12px;font-weight:800;color:var(--heading,#0a4f4f);margin:0 0 2px}",
+  "#queue-all-cards .queue-part-text{font-size:14px;margin:0;overflow-wrap:anywhere}",
+  "#queue-all-cards .queue-history{list-style:none;margin:0;padding:0 0 0 10px;border-left:2px solid var(--line,#d5e0e0);font-size:13px}",
+  "#queue-all-cards .queue-history li{margin:0 0 4px;overflow-wrap:anywhere}",
+  "#queue-empty-next{background:var(--card,#fff);border:1px solid var(--line,#d5e0e0);border-radius:14px;padding:16px;margin:10px 0}",
+  "#queue-empty-next .meta{font-size:15px;margin:0 0 12px}",
+  "#queue-empty-next a.go{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 18px;border-radius:999px;font-weight:800;text-decoration:none}",
+  "#queue-all-cards [data-queue-error]{background:var(--card,#fff);border:1px solid var(--line,#d5e0e0);border-radius:14px;padding:16px;margin:10px 0}",
+  "#queue-all-cards [data-queue-error] p{font-size:15px;margin:0 0 12px}",
+  "#queue-all-cards [data-queue-retry]{min-height:44px;padding:10px 18px;border-radius:999px;font-weight:800;cursor:pointer}",
+  "#queue-desk-picker[hidden]{display:none!important}",
+  "#queue-named{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 0}",
+  "#queue-named-sheet{background:var(--card,#fff);border:1px solid var(--line,#d5e0e0);border-radius:14px;padding:14px;margin:10px 0 0}",
+  "#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}",
+  "#queue-named-sheet input{width:100%;min-height:44px;box-sizing:border-box;border:1px solid var(--line,#d5e0e0);border-radius:10px;padding:8px 12px;font:inherit}",
+  "#queue-named-sheet .meta{font-size:13px;color:var(--muted,#5c6b73);margin:6px 0 10px}",
+  "#queue-named-sheet .queue-named-desks,#queue-named-sheet .queue-named-actions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}",
+  "#queue-named-sheet button[aria-pressed=true]{background:#0d6b6b;color:#fff;border-color:#0d6b6b}",
+  "#queue-named-sheet [data-queue-named-error]{font-weight:700;margin:0 0 10px}",
+  "#queue-named-sheet [data-queue-named-error][hidden]{display:none!important}",
+  "#queue-live-status{font-size:13px;color:var(--muted,#5c6b73);margin:0 0 8px}",
+  "#queue-live-status[hidden]{display:none!important}",
+  "html.queue-signed-out main > :not(h1):not(#queue-all-cards){display:none!important}",
+  "@media (max-width:640px){",
+  "#queue-desk-picker .queue-picker-row,#queue-desk-buttons{flex-direction:column;align-items:stretch;width:100%}",
+  "#queue-desk-picker button,#queue-desk-picker a{width:100%}",
+  "queue",
+  "banner",
+  "desk-view",
+  "aia_desk_name",
+  "ws",
+  "queue-desk-buttons",
+  "queue-all-desks",
+  "data-queue-desk",
+  "a",
+  "queue-pause",
+  "data-queue-pause",
+  "/account#acct-desk-",
+  "x",
+  "queue-desk-picker",
+  "queue-named",
+  "data-queue-named",
+  "data-queue-name-open",
+  "data-queue-forget",
+  "queue-named-sheet",
+  "h2",
+  "text",
+  "queue-named-name",
+  "maxlength",
+  "autocomplete",
+  "off",
+  "aria-label",
+  "placeholder",
+  "queue-named-desks",
+  "data-queue-name-pick",
+  "aria-pressed",
+  "false",
+  "data-queue-named-error",
+  "alert",
+  "queue-named-actions",
+  "data-queue-name-save",
+  "data-queue-name-cancel",
+  "name",
+  "q:",
+  "queue-empty-next",
+  "go",
+  "queue-next-step",
+  "data-queue-error",
+  "data-queue-retry",
+  "queue-signed-out",
+  "article",
+  "item",
+  "queue-desk-label",
+  "data-queue-status",
+  "data-queue-next",
+  "H3",
+  "BUTTON",
+  "INPUT",
+  "TEXTAREA",
+  "SELECT",
+  "id",
+  "queue-live-status",
+  "aria-live",
+  "polite",
+  "undefined",
+  "visibilitychange",
+  "focus",
+  "focusout",
+  "class",
+  "/login",
+  "/onboard",
+  "/drop",
+  "own",
+  "denied",
+  "pending",
+  "owned",
+  "/api/desks",
+  "mine",
+  "slug",
+  "number",
+  "/api/jobs?desks=all",
+  "/api/jobs?desks=",
+  "/api/jobs?workspace=",
+  "[data-queue-retry]",
+  "main h1, h1.page-title",
+  "tabindex",
+  "hidden",
+  "nav",
+  "queue-picker-label",
+  "queue-picker-row",
+  "queue-add-desk",
+  "[data-queue-named]",
+  "[data-queue-name-open]",
+  "[data-queue-name-pick]",
+  "[data-queue-name-save]",
+  "[data-queue-name-cancel]",
+  "[data-queue-forget]",
+  "[data-queue-desk]",
+  "[data-queue-yes]",
+  "[data-queue-stop]",
+  "[data-queue-kill]",
+  "popstate",
+  "loading",
+  "DOMContentLoaded",
+  "aia_desks",
+  "aia_queue_view",
+  "null",
+  "many",
+  "one",
+  "aia_photo",
+  "aia_acct",
+  "/drop?ws=",
+  "capture",
+  "qualify",
+  "do",
+  "collect",
+  "follow",
+  "aia_queues",
+  "full",
+  "q"
+];
+// Non-visible tokens #615 adds (account queues API: states, path, method, actions, error codes, two data keys).
+const NQ_SOURCE_TOKENS_615 = [
+  "idle",
+  "ok",
+  "/api/queues",
+  "GET",
+  "error",
+  "save",
+  "data-queue-named-retry",
+  "data-queue-named-note",
+  "forget",
+  "[data-queue-named-retry]"
+];
+function nqUnlistedLiterals(src) {
+  const ok = new Set(NQ_VISIBLE.concat(NQ_MAIN_SHOWN, NQ_SOURCE_SHOWN, NQ_SOURCE_TOKENS, NQ_SOURCE_TOKENS_615));
+  const out = [];
+  nqLiterals(src).forEach(function (l) { if (/[A-Za-z]/.test(l.text) && !ok.has(l.text) && out.indexOf(l.text) < 0) out.push(l.text); });
+  return out;
+}
+// The source-only part of N10 (no page needed): unlisted literals and the lower-case/template scan.
+function nqSourceFaults(srcs) {
+  const f = [];
+  [["queue-login.js", srcs["queue-login.js"]], ["desk-switch.js", srcs["desk-switch.js"]]].forEach(function (x) {
+    const un = nqUnlistedLiterals(x[1]);
+    if (un.length) f.push(x[0] + " has unlisted words or tokens " + JSON.stringify(un));
+    const low = nqLowerStrings(x[1]).filter(function (t) { return NQ_SOURCE_LOWER.indexOf(t) < 0; });
+    if (low.length) f.push(x[0] + " has lower-case, template or CSS-content words " + JSON.stringify(low));
+  });
+  return f;
+}
+
 function nqAugment(el) {
   if (el.__nq) return el;
   el.__nq = true;
@@ -1205,7 +1538,8 @@ function nqAugment(el) {
     get: function () { return el.textContent; },
     set: function (v) { el.textContent = v; }
   });
-  [["title", "title"], ["placeholder", "placeholder"], ["alt", "alt"], ["ariaLabel", "aria-label"]].forEach(function (pa) {
+  [["title", "title"], ["placeholder", "placeholder"], ["alt", "alt"], ["ariaLabel", "aria-label"], ["ariaDescription", "aria-description"],
+    ["ariaRoleDescription", "aria-roledescription"], ["ariaPlaceholder", "aria-placeholder"], ["ariaValueText", "aria-valuetext"]].forEach(function (pa) {
     Object.defineProperty(el, pa[0], {
       get: function () { return el.getAttribute(pa[1]) || ""; },
       set: function (v) { el.setAttribute(pa[1], v); }
@@ -1440,7 +1774,7 @@ function nqNameStoreFaults(p) {
 // Rendered-words pin. A line on screen passes only if it is one of the fixed lines below, a string the
 // page was handed (a queue or desk name from a reply, storage or the name field, cleaned the way the
 // page cleans it), or one of the joins in NQ_RENDER_JOINS with only such strings in the {} slots.
-const NQ_SHOWN_ATTRS = ["aria-label", "title", "placeholder", "alt"];
+const NQ_SHOWN_ATTRS = ["aria-label", "aria-description", "aria-roledescription", "aria-placeholder", "aria-valuetext", "title", "placeholder", "alt"];
 // #616 job view and #618 ID strip, as they are on main cc6aba50 (queue-login.js). The source list above
 // cannot see the two in the kind map with a dash.
 const NQ_MAIN_SHOWN = ["Follow-up", "Walk-in"];
@@ -1464,6 +1798,13 @@ function nqCssContent(css) {
   const re = /content\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
   let m;
   while ((m = re.exec(String(css || "")))) out.push(m[2]);
+  return out;
+}
+function nqCssAttrs(css) {
+  const out = [];
+  const re = /content\s*:[^;}]*?attr\(\s*([\w-]+)\s*\)/g;
+  let m;
+  while ((m = re.exec(String(css || "")))) out.push(m[1]);
   return out;
 }
 function nqNorm(t) { return t == null ? "" : String(t).replace(/\s+/g, " ").trim(); }
@@ -1540,19 +1881,34 @@ async function nqPage(srcs, spec) {
     nqAugment(el);
     el.__onText = function (t) { if (!nqUnshown(el)) note(t); else nqCssContent(t).forEach(note); };
     el.__onAttr = function (k, v) { if (NQ_SHOWN_ATTRS.indexOf(k) >= 0) note(v); };
+    if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+      // A value the page itself puts in a field shows on screen; a value the flow types is handed data.
+      let val = el.value == null ? "" : String(el.value);
+      Object.defineProperty(el, "value", {
+        get: function () { return val; },
+        set: function (v) {
+          val = v == null ? "" : String(v);
+          if (/[\s(](queue-login|desk-switch)\.js:/.test(String(new Error().stack))) { if (!/^hidden$/i.test(el.type || el.getAttribute("type") || "")) note(val); }
+          else nqAddData(data, val);
+        }
+      });
+    }
     return el;
   }
   function snap() {
+    const cssAttrs = {};
     (function look(el) {
       if (!el || !el.tagName || el.tagName === "SCRIPT") return;
-      if (el.tagName === "STYLE") { nqCssContent(el.textContent).forEach(note); return; }
+      if (el.tagName === "STYLE") { nqCssContent(el.textContent).forEach(note); nqCssAttrs(el.textContent).forEach(function (a) { cssAttrs[a] = true; }); return; }
       if (!el.children.length) note(el.text);
       if (el.__html) note(nqHtmlText(el.__html));
       NQ_SHOWN_ATTRS.forEach(function (k) { const v = el.getAttribute(k); if (v !== null) note(v); });
       if (el.tagName === "INPUT" && /^(button|submit|reset)$/i.test(el.type || el.getAttribute("type") || "")) note(el.value);
-      else if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") nqAddData(data, el.value);
       el.children.forEach(look);
     })(document.documentElement);
+    // content:attr(x) shows the value of attribute x on whatever the rule hits; count it on every element.
+    const names = Object.keys(cssAttrs);
+    if (names.length) walk(document.documentElement, function (el) { names.forEach(function (a) { const v = el.getAttribute && el.getAttribute(a); if (v !== null && v !== undefined) note(v); }); });
   }
   walk(document.documentElement, hook);
   document.createElement = function (tag) { return hook(makeEl(tag)); };
@@ -1993,11 +2349,7 @@ async function nqGroups(srcs) {
       if (extra.length) add("N10", "visible queue-string set has extra " + JSON.stringify(extra));
       if (miss.length) add("N10", "visible queue-string set is missing " + JSON.stringify(miss));
     }
-    [["queue-login.js", ql], ["desk-switch.js", srcs["desk-switch.js"]]].forEach(function (f) {
-      const low = nqLowerStrings(f[1]);
-      const extra = low.filter(function (t) { return NQ_SOURCE_LOWER.indexOf(t) < 0; });
-      if (extra.length) add("N10", f[0] + " has lower-case, template or CSS-content words " + JSON.stringify(extra));
-    });
+    nqSourceFaults(srcs).forEach(function (m) { add("N10", m); });
     ["A queue is a set of desks on your AIA account.", "This account already has 12 queues.", "Couldn't save. Try again.", "Couldn't load. Try again."].forEach(function (s) {
       if (want.indexOf(s) < 0) add("N10", "the 4 account-queue lines must stay in the visible set: missing " + JSON.stringify(s));
     });
@@ -2078,6 +2430,49 @@ async function nqGroups(srcs) {
     await o.click(o.byText("BUTTON", "Forget this queue"));
     await o.tick();
     if (o.chips().length !== 11) add("N11", "forget ok without the list must leave 11 chips, saw " + o.chips().length);
+  });
+
+  // N12 the 10-queue state (two left) and the slow-down and offline paths: 429 on load, save and forget,
+  // then offline/online/focus/pageshow events. The rendered pin checks every word these paint.
+  await run("N12", async function () {
+    const slow = http(429, { ok: false, error: "rate" });
+    let g = 0;
+    const l = await nqPage(srcs, { server: nqSeed(10), queuesGet: function () { g += 1; return g === 1 ? slow : null; } });
+    if (l.namedTexts().join("|") !== AQ_LOAD_FAILED) add("N12", "load 429 row shows " + JSON.stringify(l.namedTexts()));
+    const retry = l.attr("data-queue-named-retry")[0];
+    if (!retry) add("N12", "load 429 has no Try again");
+    else { await l.click(retry); await l.tick(); }
+    if (l.chips().length !== 10) add("N12", "10 account queues after Try again must show 10 chips, saw " + l.chips().length);
+    let k = 0, f = 0;
+    const p = await nqPage(srcs, { server: nqSeed(10), listed: nqListedOk, queuesPost: function (b) {
+      if (b && b.action === "save") { k += 1; return k === 1 ? slow : null; }
+      if (b && b.action === "forget") { f += 1; return f === 1 ? slow : null; }
+      return null;
+    } });
+    if (p.chips().length !== 10) add("N12", "10 account queues must show 10 chips, saw " + p.chips().length);
+    await p.click(p.chips()[0]);
+    await p.tick();
+    await p.click(p.chips()[0]);
+    await p.tick();
+    await nqSave(p, "Eleventh");
+    if (p.errText() !== AQ_SAVE_FAILED) add("N12", "save 429 at 10 shows " + JSON.stringify(p.errText()));
+    await nqSave(p, "Eleventh");
+    if (p.chips().length !== 11 || p.sheet()) add("N12", "a good save at 10 must close the form and show 11 chips, saw " + p.chips().length);
+    await p.click(p.chips()[0]);
+    await p.tick();
+    await p.click(p.byText("BUTTON", "Forget this queue"));
+    await p.tick();
+    if (p.alerts().indexOf(AQ_SAVE_FAILED) < 0) add("N12", "forget 429 did not say Couldn't save");
+    await p.click(p.byText("BUTTON", "Forget this queue"));
+    await p.tick();
+    if (p.chips().length !== 10) add("N12", "forget after a 429 must leave 10 chips, saw " + p.chips().length);
+    for (const pg of [l, p]) {
+      for (const ev of ["offline", "online", "focus", "pageshow", "visibilitychange"]) {
+        (pg.winListeners[ev] || []).forEach(function (fn) { fn({ type: ev }); });
+        ((pg.document.listeners && pg.document.listeners[ev]) || []).forEach(function (fn) { fn({ type: ev }); });
+        await pg.tick();
+      }
+    }
   });
 
   // A1 quiet move: phone rows go to the account; a row leaves the phone only after ok:true; a row that does
@@ -2345,7 +2740,7 @@ async function nqGroups(srcs) {
   return G;
 }
 
-const NQ_GROUPS = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "A1", "A2", "A3", "A4", "A5", "A6", "A7"];
+const NQ_GROUPS = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12", "A1", "A2", "A3", "A4", "A5", "A6", "A7"];
 
 const NQ_MUTANTS = [
   ["NM1 list read dropped", "queue-login.js", "    if (!tok || !slugs.length) return null;\n", "    return null;\n"],
@@ -2446,7 +2841,27 @@ const NQ_MUTANTS = [
   ["QM4 move puts a listed line on screen", "queue-login.js", "    if (moved) { syncOpenQueue(); paintNamed(); }", "    if (moved) { syncOpenQueue(); paintNamed(); var mv = document.getElementById(\"queue-named\"); if (mv) { var ml = document.createElement(\"p\"); ml.textContent = NAME_HELP; mv.appendChild(ml); } }"],
   ["QM5 move skipped", "queue-login.js", "    if (moveTried || queuesState !== \"ok\") return;\n    moveTried = true;\n", "    if (moveTried || queuesState !== \"ok\") return;\n    moveTried = true;\n    return;\n"],
   ["QM6 phone row cleared before the account save", "queue-login.js", "      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });", "      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}\n      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });"],
-  ["P35 move ignores sign-out mid-move", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;", "      if (!out.ok) continue;"]
+  ["P35 move ignores sign-out mid-move", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;", "      if (!out.ok) continue;"],
+  // Round 6 (Probe a16b9125 G-series): words reached only at 10 queues, on a 429, offline, or in an
+  // attribute, field value or CSS attr(). Each edit is [anchor, replacement]; G17 makes two.
+  ["G01 10 queues: digit-led sentence with ;", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"2 queues left; save wisely.\"; row.appendChild(g10); }"]]],
+  ["G02 10 queues: capitalised sentence with ;", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"Two left; that is fine.\"; row.appendChild(g10); }"]]],
+  ["G03 10 queues: array join of lowercase words", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = [\"two\", \"left\"].join(\" \"); row.appendChild(g10); }"]]],
+  ["G04 10 queues: concatenation of word pieces", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"two\" + \" left\"; row.appendChild(g10); }"]]],
+  ["G05 10 queues: template with ${} and colon", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = `Left: ${12 - acctQueues.length}`; row.appendChild(g10); }"]]],
+  ["G06 10 queues: sentence starting with @", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"@ two queues left\"; row.appendChild(g10); }"]]],
+  ["G07 10 queues: one all-caps token", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"ALMOST-FULL\"; row.appendChild(g10); }"]]],
+  ["G08 10 queues: helper function joins words", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    function gWords(a, b) { return a + \" \" + b; }\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = gWords(\"almost\", \"full\"); row.appendChild(g10); }"]]],
+  ["G09 10 queues: one lowercase word", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"almost\"; row.appendChild(g10); }"]]],
+  ["G10 10 queues: capitalised sentence with =", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"Room = two more queues.\"; row.appendChild(g10); }"]]],
+  ["G11 429 save: capitalised sentence with ;", "queue-login.js", [["      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";", "      if (out.status === 429) { var sl = document.createElement(\"p\"); sl.textContent = \"Slow down; try in a minute.\"; var shw = document.getElementById(\"queue-named-sheet\"); if (shw) shw.appendChild(sl); return; }\n      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";"]]],
+  ["G12 offline event: banner sentence with ;", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"offline\", function () { var bo = document.getElementById(\"banner\"); if (bo) bo.textContent = \"Offline; nothing saves.\"; });"]]],
+  ["G13 aria-description with ;", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]]],
+  ["G14 setAttribute title one lowercase word", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"title\", \"open\");"]]],
+  ["G15 setAttribute placeholder lowercase", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]]],
+  ["G16 name field prefilled with ; sentence", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", NAME_HINT);\n    input.value = \"Front desk; for example\";"]]],
+  ["G17 CSS content attr() from data attribute", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]]],
+  ["G25 10 queues: capitalised sentence with braces, no colon", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]]]
 ];
 
 // Drop proofs: remove one code group; the named assert group must fail.
@@ -2512,7 +2927,44 @@ const NQ_DROPS = [
   ["QM4 move puts a listed line on screen", "queue-login.js", "    if (moved) { syncOpenQueue(); paintNamed(); }", "    if (moved) { syncOpenQueue(); paintNamed(); var mv = document.getElementById(\"queue-named\"); if (mv) { var ml = document.createElement(\"p\"); ml.textContent = NAME_HELP; mv.appendChild(ml); } }", "A7"],
   ["QM5 move skipped", "queue-login.js", "    if (moveTried || queuesState !== \"ok\") return;\n    moveTried = true;\n", "    if (moveTried || queuesState !== \"ok\") return;\n    moveTried = true;\n    return;\n", "A7"],
   ["QM6 phone row cleared before the account save", "queue-login.js", "      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });", "      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}\n      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });", "A7"],
-  ["P35 move ignores sign-out mid-move", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;", "      if (!out.ok) continue;", "A7"]
+  ["P35 move ignores sign-out mid-move", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;", "      if (!out.ok) continue;", "A7"],
+  // G-series: each fails the source allow-list (N10) and, run as a page, the rendered pin in N12 or N1.
+  ["G01 10 queues: digit-led sentence with ; (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"2 queues left; save wisely.\"; row.appendChild(g10); }"]], null, "N10"],
+  ["G01 10 queues: digit-led sentence with ; (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"2 queues left; save wisely.\"; row.appendChild(g10); }"]], null, "N12"],
+  ["G02 10 queues: capitalised sentence with ; (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"Two left; that is fine.\"; row.appendChild(g10); }"]], null, "N10"],
+  ["G02 10 queues: capitalised sentence with ; (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"Two left; that is fine.\"; row.appendChild(g10); }"]], null, "N12"],
+  ["G03 10 queues: array join of lowercase words (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = [\"two\", \"left\"].join(\" \"); row.appendChild(g10); }"]], null, "N10"],
+  ["G03 10 queues: array join of lowercase words (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = [\"two\", \"left\"].join(\" \"); row.appendChild(g10); }"]], null, "N12"],
+  ["G04 10 queues: concatenation of word pieces (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"two\" + \" left\"; row.appendChild(g10); }"]], null, "N10"],
+  ["G04 10 queues: concatenation of word pieces (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"two\" + \" left\"; row.appendChild(g10); }"]], null, "N12"],
+  ["G05 10 queues: template with ${} and colon (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = `Left: ${12 - acctQueues.length}`; row.appendChild(g10); }"]], null, "N10"],
+  ["G05 10 queues: template with ${} and colon (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = `Left: ${12 - acctQueues.length}`; row.appendChild(g10); }"]], null, "N12"],
+  ["G06 10 queues: sentence starting with @ (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"@ two queues left\"; row.appendChild(g10); }"]], null, "N10"],
+  ["G06 10 queues: sentence starting with @ (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"@ two queues left\"; row.appendChild(g10); }"]], null, "N12"],
+  ["G07 10 queues: one all-caps token (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"ALMOST-FULL\"; row.appendChild(g10); }"]], null, "N10"],
+  ["G07 10 queues: one all-caps token (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"ALMOST-FULL\"; row.appendChild(g10); }"]], null, "N12"],
+  ["G08 10 queues: helper function joins words (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    function gWords(a, b) { return a + \" \" + b; }\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = gWords(\"almost\", \"full\"); row.appendChild(g10); }"]], null, "N10"],
+  ["G08 10 queues: helper function joins words (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    function gWords(a, b) { return a + \" \" + b; }\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = gWords(\"almost\", \"full\"); row.appendChild(g10); }"]], null, "N12"],
+  ["G09 10 queues: one lowercase word (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"almost\"; row.appendChild(g10); }"]], null, "N10"],
+  ["G09 10 queues: one lowercase word (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"almost\"; row.appendChild(g10); }"]], null, "N12"],
+  ["G10 10 queues: capitalised sentence with = (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"Room = two more queues.\"; row.appendChild(g10); }"]], null, "N10"],
+  ["G10 10 queues: capitalised sentence with = (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"Room = two more queues.\"; row.appendChild(g10); }"]], null, "N12"],
+  ["G11 429 save: capitalised sentence with ; (source)", "queue-login.js", [["      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";", "      if (out.status === 429) { var sl = document.createElement(\"p\"); sl.textContent = \"Slow down; try in a minute.\"; var shw = document.getElementById(\"queue-named-sheet\"); if (shw) shw.appendChild(sl); return; }\n      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";"]], null, "N10"],
+  ["G11 429 save: capitalised sentence with ; (on screen)", "queue-login.js", [["      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";", "      if (out.status === 429) { var sl = document.createElement(\"p\"); sl.textContent = \"Slow down; try in a minute.\"; var shw = document.getElementById(\"queue-named-sheet\"); if (shw) shw.appendChild(sl); return; }\n      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";"]], null, "N12"],
+  ["G12 offline event: banner sentence with ; (source)", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"offline\", function () { var bo = document.getElementById(\"banner\"); if (bo) bo.textContent = \"Offline; nothing saves.\"; });"]], null, "N10"],
+  ["G12 offline event: banner sentence with ; (on screen)", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"offline\", function () { var bo = document.getElementById(\"banner\"); if (bo) bo.textContent = \"Offline; nothing saves.\"; });"]], null, "N12"],
+  ["G13 aria-description with ; (source)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]], null, "N10"],
+  ["G13 aria-description with ; (on screen)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]], null, "N1"],
+  ["G14 setAttribute title one lowercase word (source)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"title\", \"open\");"]], null, "N10"],
+  ["G14 setAttribute title one lowercase word (on screen)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"title\", \"open\");"]], null, "N1"],
+  ["G15 setAttribute placeholder lowercase (source)", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]], null, "N10"],
+  ["G15 setAttribute placeholder lowercase (on screen)", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]], null, "N1"],
+  ["G16 name field prefilled with ; sentence (source)", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", NAME_HINT);\n    input.value = \"Front desk; for example\";"]], null, "N10"],
+  ["G16 name field prefilled with ; sentence (on screen)", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", NAME_HINT);\n    input.value = \"Front desk; for example\";"]], null, "N1"],
+  ["G17 CSS content attr() from data attribute (source)", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]], null, "N10"],
+  ["G17 CSS content attr() from data attribute (on screen)", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]], null, "N1"],
+  ["G25 10 queues: capitalised sentence with braces, no colon (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]], null, "N10"],
+  ["G25 10 queues: capitalised sentence with braces, no colon (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]], null, "N12"]
 ];
 
 async function namedQueues() {
@@ -2524,11 +2976,16 @@ async function namedQueues() {
     else ok("named " + g + " passes");
   });
   Object.keys(live).forEach(function (g) { if (groups.indexOf(g) < 0) fail("named unknown group " + g); });
+  // row[2] is one anchor (row[3] its replacement) or a list of [anchor, replacement] edits made in order.
   function apply(row) {
     const orig = srcs[row[1]];
-    if (orig.indexOf(row[2]) < 0) return { err: "ANCHOR GONE" };
-    if (orig.indexOf(row[2]) !== orig.lastIndexOf(row[2])) return { err: "ANCHOR NOT UNIQUE" };
-    const text = orig.replace(row[2], function () { return row[3]; });
+    const edits = Array.isArray(row[2]) ? row[2] : [[row[2], row[3]]];
+    let text = orig;
+    for (const e of edits) {
+      if (text.indexOf(e[0]) < 0) return { err: "ANCHOR GONE" };
+      if (text.indexOf(e[0]) !== text.lastIndexOf(e[0])) return { err: "ANCHOR NOT UNIQUE" };
+      text = text.replace(e[0], function () { return e[1]; });
+    }
     if (text === orig) return { err: "NO-OP" };
     const next = Object.assign({}, srcs);
     next[row[1]] = text;
@@ -2536,7 +2993,13 @@ async function namedQueues() {
   }
   // A drop that makes the same edit as a mutant reuses that run's group results (same source, same run).
   const seenRuns = new Map();
-  async function groupsFor(m) {
+  // When the source-only part of N10 already fails, that is N10's result for this edit (no page run).
+  // A drop that names another group still runs every page.
+  async function groupsFor(m, want) {
+    if (!want || want === "N10") {
+      const sf = nqSourceFaults(m.srcs);
+      if (sf.length) return { N10: sf };
+    }
     const key = JSON.stringify([m.srcs["desk-switch.js"], m.srcs["queue-login.js"]]);
     if (!seenRuns.has(key)) seenRuns.set(key, await nqGroups(m.srcs));
     return seenRuns.get(key);
@@ -2556,7 +3019,7 @@ async function namedQueues() {
   for (const row of NQ_DROPS) {
     const m = apply(row);
     if (m.err) { fail("named drop " + row[0] + " " + m.err); continue; }
-    const g = await groupsFor(m);
+    const g = await groupsFor(m, row[4]);
     if (g[row[4]] && g[row[4]].length) { dropped += 1; ok("named drop " + row[0] + " fails " + row[4] + " (" + g[row[4]][0] + ")"); }
     else fail("named drop " + row[0] + " did not fail " + row[4]);
   }
