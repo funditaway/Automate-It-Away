@@ -15,7 +15,7 @@ require("./_env-guard");
 // - A stranger, a desk with no open seat, a closed seat, a 401/403, an empty or failed read: no cards
 //   and no taps. Opening the Queue writes nothing: no job POST, no PUT/DELETE, no localStorage write,
 //   no store save. Text goes in with textContent only.
-// - The live-sync allowlist in check-queue-live-sync.js is byte-for-byte main's.
+// - The live-sync allowlist in check-queue-live-sync.js is byte-for-byte pinned: main's plus GET /api/queues.
 // The real api/jobs.js answers the page through a stubbed fetch. No network, no jsdom.
 // Usage: node scripts/check-queue-control.js            (the check)
 //        node scripts/check-queue-control.js --mutants  (each mutant must make the check fail)
@@ -161,9 +161,10 @@ function makeEl(tag) {
 }
 
 const LABELS = ["Needs you", "Drafted", "Running", "Done"];
-// main's allowedLiveCall + liveCallFaults in scripts/check-queue-live-sync.js (712 bytes).
-const ALLOW_SHA = "8fa25af04b45fae638cef43476e4fcd39f2e648ee1ec8a8a401dce3bcf0cb59e";
-const ALLOW_BYTES = 712;
+// allowedLiveCall + liveCallFaults in scripts/check-queue-live-sync.js (764 bytes): main's 712-byte
+// block (sha 8fa25af0…b59e) plus exactly one line allowing GET /api/queues (account queues).
+const ALLOW_SHA = "6ef21ba42d6beab8b690ae0d07e6c0802cb95102e069202ec6a28d165e314c31";
+const ALLOW_BYTES = 764;
 
 function allowBlock(text) {
   const a = text.indexOf("function allowedLiveCall(c) {");
@@ -460,13 +461,17 @@ async function suite(src, liveSyncText, loginText) {
   const htmlSinks = (src.match(/\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write\b/g) || []);
   ok(!htmlSinks.length, "[text] queue-login.js has no innerHTML / outerHTML / insertAdjacentHTML / document.write (" + htmlSinks.join(",") + ")");
 
-  // ---------- 3. allowlist byte-unchanged ----------
+  // ---------- 3. allowlist byte-pinned ----------
   const blk = allowBlock(liveSyncText);
   const sha = crypto.createHash("sha256").update(blk).digest("hex");
-  ok(blk.length === ALLOW_BYTES && sha === ALLOW_SHA, "[allowlist] check-queue-live-sync allowedLiveCall + liveCallFaults are main's bytes (" + blk.length + " bytes, " + sha.slice(0, 12) + ")");
+  ok(blk.length === ALLOW_BYTES && sha === ALLOW_SHA, "[allowlist] check-queue-live-sync allowedLiveCall + liveCallFaults are the pinned bytes (" + blk.length + " bytes, " + sha.slice(0, 12) + ")");
   let allowed = null;
   try { const b = {}; vm.createContext(b); vm.runInContext(blk + "\nthis.allowedLiveCall = allowedLiveCall;", b); allowed = b.allowedLiveCall; } catch (e) { allowed = null; }
   ok(typeof allowed === "function", "[allowlist] main's allowedLiveCall loads");
+  const allow = (m, u, body) => !!(allowed && allowed({ method: m, url: u, body: body }));
+  ok(allow("GET", "/api/queues"), "[allowlist] GET /api/queues is the one added call");
+  ok(["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].every((m) => !allow(m, "/api/queues", "{}")), "[allowlist] no other method to /api/queues is allowed");
+  ok(["/api/queues/", "/api/queues/all", "/api/queues?all=1", "/api/queuesx", "/api/queue", "https://x.example/api/queues", "/api/account", "/api/health", "/api/jobs"].every((u) => !allow("GET", u)), "[allowlist] no other new path is allowed");
 
   // ---------- 4. npm hook ----------
   ok(/spawnSync\(process\.execPath, \[path\.join\(root, "scripts\/check-queue-control\.js"\)\]/.test(loginText), "[npm] check-queue-login.js runs scripts/check-queue-control.js");
@@ -779,6 +784,14 @@ const MUTANTS = [
   ["Stop sheet via innerHTML", "queue-login.js", 'h.textContent = "Stop?";', 'h.innerHTML = "Stop?";'],
   ["load writes localStorage", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    try { localStorage.setItem("aia_queue_seen", "1"); } catch (e) {}'],
   ["load sends a job POST", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/jobs", { method: "POST", headers: headersFor(""), body: JSON.stringify({ action: "say", id: "a_wait", text: "seen" }) });'],
+  ["load makes another new live call (GET /api/queues/all)", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues/all", { headers: { "Accept": "application/json" } });'],
+  ["load makes another new live call (GET /api/account)", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/account", { headers: { "Accept": "application/json" } });'],
+  ["load POSTs to /api/queues", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "save", name: "x", desks: ["qc-a"] }) });'],
+  ["load PUTs to /api/queues", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues", { method: "PUT", body: "{}" });'],
+  ["load DELETEs /api/queues", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues", { method: "DELETE" });'],
+  ["load PATCHes /api/queues", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues", { method: "PATCH", body: "{}" });'],
+  ["allowlist edit: any method to /api/queues", "scripts/check-queue-live-sync.js", '  if (u === "/api/queues") return method === "GET";', '  if (u === "/api/queues") return true;'],
+  ["allowlist edit: /api/queues prefix", "scripts/check-queue-live-sync.js", '  if (u === "/api/queues") return method === "GET";', '  if (u.indexOf("/api/queues") === 0) return method === "GET";'],
   ["allowlist edit: POST allowed", "scripts/check-queue-live-sync.js", '  if (u.indexOf("/api/jobs?workspace=") >= 0) return method === "GET";', '  if (u.indexOf("/api/jobs?workspace=") >= 0) return method === "GET";\n  if (method === "POST") return true;'],
   ["allowlist edit: whitespace only", "scripts/check-queue-live-sync.js", 'function liveCallFaults(calls) {', 'function liveCallFaults(calls)  {'],
   ["npm hook removed", "scripts/check-queue-login.js", 'spawnSync(process.execPath, [path.join(root, "scripts/check-queue-control.js")]', 'spawnSync(process.execPath, [path.join(root, "scripts/check-queue-ux.js")]']
