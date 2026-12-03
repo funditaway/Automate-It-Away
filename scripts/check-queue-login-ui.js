@@ -202,6 +202,7 @@ function makeEl(tag) {
     el.attrs[k] = String(v);
     if (k === "id") el.id = String(v);
     if (k === "class") el.className = String(v);
+    if (typeof el.__onAttr === "function") el.__onAttr(k, el.attrs[k]);
   };
   el.getAttribute = function (k) { return Object.prototype.hasOwnProperty.call(el.attrs, k) ? el.attrs[k] : null; };
   el.appendChild = function (c) { c.parentNode = el; el.children.push(c); return c; };
@@ -229,7 +230,11 @@ function makeEl(tag) {
       if (el.children.length) return el.children.map(function (c) { return c.textContent || ""; }).join("");
       return el.text;
     },
-    set: function (v) { el.text = v == null ? "" : String(v); el.children.splice(0, el.children.length); }
+    set: function (v) {
+      el.text = v == null ? "" : String(v);
+      el.children.splice(0, el.children.length);
+      if (typeof el.__onText === "function") el.__onText(el.text);
+    }
   });
   el.addEventListener = function () {};
   return el;
@@ -1030,7 +1035,52 @@ const NQ_VISIBLE = [
   "Updated just now",
   "Waiting on a person",
   "Waiting on the owner",
-  "Yes"
+  "Yes",
+  // #616 job view and #618 ID strip, as they are in queue-login.js on main cc6aba50.
+  "Action",
+  "After a Yes",
+  "Booking",
+  "Build",
+  "Call",
+  "Captured",
+  "Captured.",
+  "Custom",
+  "Delivery",
+  "Drops",
+  "Email",
+  "Errand",
+  "Estimate",
+  "Files",
+  "Form",
+  "From a member",
+  "From chat",
+  "From email",
+  "From the site",
+  "From you",
+  "Groceries",
+  "History",
+  "Idea",
+  "Invoice",
+  "Keys",
+  "List",
+  "Message",
+  "Note",
+  "Output",
+  "Package",
+  "Photo",
+  "Pickup",
+  "Project",
+  "Quote",
+  "Reminder",
+  "Repair",
+  "Request",
+  "Return",
+  "Ride",
+  "School",
+  "Showing the last 3. The rest are in History.",
+  "Site",
+  "Task",
+  "Text"
 ];
 
 function nqStripComments(s) {
@@ -1101,10 +1151,43 @@ function nqAugment(el) {
   };
   Object.defineProperty(el, "innerHTML", {
     get: function () { return el.__html || ""; },
-    set: function (v) { el.__html = String(v); el.text = ""; el.children.splice(0, el.children.length); el.children.push(nqAugment(makeEl("img"))); }
+    set: function (v) {
+      el.__html = String(v); el.text = ""; el.children.splice(0, el.children.length); el.children.push(nqAugment(makeEl("img")));
+      if (typeof el.__onText === "function") el.__onText(nqHtmlText(el.__html));
+    }
   });
+  // Every other way a page can put words on screen goes through textContent or setAttribute, so the
+  // rendered-words pin sees it: innerText, the shown attributes as properties, append/prepend with text,
+  // insertAdjacentText/HTML.
+  Object.defineProperty(el, "innerText", {
+    get: function () { return el.textContent; },
+    set: function (v) { el.textContent = v; }
+  });
+  [["title", "title"], ["placeholder", "placeholder"], ["alt", "alt"], ["ariaLabel", "aria-label"]].forEach(function (pa) {
+    Object.defineProperty(el, pa[0], {
+      get: function () { return el.getAttribute(pa[1]) || ""; },
+      set: function (v) { el.setAttribute(pa[1], v); }
+    });
+  });
+  function nodes(list) {
+    return Array.prototype.map.call(list, function (n) {
+      if (n && typeof n === "object" && n.tagName) return n;
+      const t = nqAugment(makeEl("#text"));
+      t.__onText = el.__onText; t.__onAttr = el.__onAttr;
+      t.textContent = n;
+      return t;
+    });
+  }
+  el.append = function () { nodes(arguments).forEach(function (n) { el.appendChild(n); }); };
+  el.prepend = function () { nodes(arguments).reverse().forEach(function (n) { el.insertBefore(n, el.children[0] || null); }); };
+  el.insertAdjacentText = function (pos, t) { el.append(String(t)); };
+  el.insertAdjacentHTML = function (pos, h) {
+    el.appendChild(nqAugment(makeEl("img")));
+    if (typeof el.__onText === "function") el.__onText(nqHtmlText(String(h)));
+  };
   return el;
 }
+function nqHtmlText(h) { return String(h).replace(/<[^>]*>/g, " "); }
 
 // Stub of api/queues.js@55742d2d, by its contract.
 function aqServer(spec) {
@@ -1203,11 +1286,20 @@ function nqPhoneSeedNames(spec) {
 function nqLooksLikeQueueRow(o) {
   return !!(o && typeof o === "object" && typeof o.name === "string" && (Array.isArray(o.slugs) || Array.isArray(o.desks)));
 }
+const nqWalkMemo = new Map();
 function nqWalkQueueNames(value, found) {
   if (value == null) return;
   let v = value;
   if (typeof v === "string") {
-    try { v = JSON.parse(v); } catch (e) { return; }
+    // Only text that starts like JSON an object, array or string can hold a queue row (numbers, true,
+    // false and null cannot); a remembered answer is reused for the same text.
+    if (!/^\s*[\[{"]/.test(v)) return;
+    if (nqWalkMemo.has(v)) { nqWalkMemo.get(v).forEach(function (n) { found.push(n); }); return; }
+    const here = [];
+    try { nqWalkQueueNames(JSON.parse(v), here); } catch (e) {}
+    if (nqWalkMemo.size < 5000) nqWalkMemo.set(v, here);
+    here.forEach(function (n) { found.push(n); });
+    return;
   }
   if (Array.isArray(v)) { v.forEach(function (x) { nqWalkQueueNames(x, found); }); return; }
   if (v && typeof v === "object") {
@@ -1303,6 +1395,81 @@ function nqNameStoreFaults(p) {
   return unique(faults);
 }
 
+// Rendered-words pin. A line on screen passes only if it is one of the fixed lines below, a string the
+// page was handed (a queue or desk name from a reply, storage or the name field, cleaned the way the
+// page cleans it), or one of the joins in NQ_RENDER_JOINS with only such strings in the {} slots.
+const NQ_SHOWN_ATTRS = ["aria-label", "title", "placeholder", "alt"];
+// #616 job view and #618 ID strip, as they are on main cc6aba50 (queue-login.js). The source list above
+// cannot see the two in the kind map with a dash.
+const NQ_MAIN_SHOWN = ["Follow-up", "Walk-in"];
+// The page heading desk.html gives the Queue (makeDocument).
+const NQ_PAGE_SHOWN = ["Queue"];
+// queue-login.js joins, fixed parts as written there; {} is a string the page was handed, or empty.
+const NQ_RENDER_JOINS = [
+  "{} in this queue.",
+  "{} in this Queue.",
+  "Nothing waiting in {}. Drop a card to start.",
+  "Nothing waiting on {}. Drop a card to start.",
+  "{}. Nothing goes out.",
+  // #616 and #618 on main cc6aba50.
+  "{}. Stop closes this card. It can't take back anything already sent.",
+  "{} · ",
+  "From {}"
+];
+function nqNorm(t) { return t == null ? "" : String(t).replace(/\s+/g, " ").trim(); }
+function nqUnshown(el) {
+  for (let n = el; n; n = n.parentNode) if (n.tagName === "STYLE" || n.tagName === "SCRIPT") return true;
+  return false;
+}
+function nqAddData(out, v, depth) {
+  depth = depth || 0;
+  if (v == null || depth > 8) return;
+  if (typeof v === "string") {
+    const forms = [v, nqNorm(v), nqNorm(v.replace(/[\u0000-\u001f\u007f]/g, "")), nqNorm(v.replace(/[\u0000-\u001f\u007f]/g, " "))];
+    forms.slice().forEach(function (f) { forms.push(nqNorm(Array.from(f).slice(0, 40).join(""))); });
+    forms.forEach(function (f) { if (f) out.add(f); });
+    if (/^[\[{]/.test(v.trim())) { try { nqAddData(out, JSON.parse(v), depth + 1); } catch (e) {} }
+    return;
+  }
+  if (typeof v === "number") { nqAddData(out, String(v), depth); return; }
+  if (typeof v !== "object") return;
+  Object.keys(v).forEach(function (k) { nqAddData(out, v[k], depth + 1); });
+}
+function nqRenderFaults(p) {
+  if (!p.snap) return [];
+  p.snap();
+  const fixed = NQ_VISIBLE.concat(NQ_MAIN_SHOWN, NQ_PAGE_SHOWN);
+  const slot = p.data;
+  const fixedSet = new Set(fixed);
+  // #618 ID strip mark: the first letter or digit, upper case, of a listed line or a handed string.
+  function idLetter(x) { const m = String(x || "").match(/[A-Za-z0-9\u00C0-\u024F]/); return m ? m[0].toUpperCase() : ""; }
+  const letters = {};
+  fixed.concat(Array.from(p.data)).forEach(function (x) { const l = idLetter(x); if (l) letters[l] = true; });
+  function slotOk(v) { return v === "" || slot.has(nqNorm(v)); }
+  function join(t, parts) {
+    // parts: fixed pieces around the {} slots; parts[0] before the first slot, last after the last.
+    if (!t.startsWith(parts[0])) return false;
+    return (function rest(pos, k) {
+      if (k === parts.length) return pos === t.length;
+      const piece = parts[k];
+      for (let at = t.indexOf(piece, pos); at >= 0; at = t.indexOf(piece, at + 1)) {
+        if (k === parts.length - 1 && at + piece.length !== t.length) continue;
+        if (slotOk(t.slice(pos, at)) && rest(at + piece.length, k + 1)) return true;
+        if (!piece) break;
+      }
+      return false;
+    })(parts[0].length, 1);
+  }
+  const faults = [];
+  p.rendered.forEach(function (t) {
+    if (fixedSet.has(t) || p.data.has(t)) return;
+    if (t.length === 1 && letters[t]) return;
+    if (NQ_RENDER_JOINS.some(function (j) { return join(t, j.split("{}")); })) return;
+    faults.push("unlisted words on screen " + JSON.stringify(t));
+  });
+  return faults;
+}
+
 const nqOpenPages = [];
 
 async function nqPage(srcs, spec) {
@@ -1313,14 +1480,38 @@ async function nqPage(srcs, spec) {
   const storeWrites = [];
   const server = aqServer(spec);
   const document = makeDocument();
-  walk(document.documentElement, nqAugment);
-  document.createElement = function (tag) { return nqAugment(makeEl(tag)); };
+  // Rendered words: every text or shown attribute the page writes, plus a look at the whole page after
+  // each click and each wait. data holds the strings the page was given (replies, storage, typing).
+  const rendered = new Set();
+  const data = new Set();
+  function note(t) { const v = nqNorm(t); if (v) rendered.add(v); }
+  function hook(el) {
+    nqAugment(el);
+    el.__onText = function (t) { if (!nqUnshown(el)) note(t); };
+    el.__onAttr = function (k, v) { if (NQ_SHOWN_ATTRS.indexOf(k) >= 0) note(v); };
+    return el;
+  }
+  function snap() {
+    (function look(el) {
+      if (!el || !el.tagName || el.tagName === "STYLE" || el.tagName === "SCRIPT") return;
+      if (!el.children.length) note(el.text);
+      if (el.__html) note(nqHtmlText(el.__html));
+      NQ_SHOWN_ATTRS.forEach(function (k) { const v = el.getAttribute(k); if (v !== null) note(v); });
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") nqAddData(data, el.value);
+      el.children.forEach(look);
+    })(document.documentElement);
+  }
+  walk(document.documentElement, hook);
+  document.createElement = function (tag) { return hook(makeEl(tag)); };
+  document.createTextNode = function (t) { const n = hook(makeEl("#text")); n.textContent = t; return n; };
   const seed = spec.signedOut ? Object.assign({}, spec.local || {}) : Object.assign(
     spec.pinOnly ? { aia_pin: "4321", aia_ws: "east", aia_desk_name: "East Shop" }
       : { aia_session: "sess-test", aia_ws: "east", aia_desk_name: "East Shop", aia_role: "owner", aia_name: "Ann" },
     spec.local || {});
   const local = nqSpyStore(seed, "local", storeWrites, phoneWrites);
   const session = nqSpyStore({ [REPLY_KEY]: replyJson(spec.desks || [NORTH, SOUTH, EAST], null) }, "session", storeWrites, null);
+  nqAddData(data, seed);
+  nqAddData(data, replyJson(spec.desks || [NORTH, SOUTH, EAST], null));
   const search = spec.search || "";
   const location = { href: "http://127.0.0.1/desk.html" + search, pathname: "/desk.html", search: search, hash: "" };
   const winListeners = {};
@@ -1346,6 +1537,7 @@ async function nqPage(srcs, spec) {
       const u = String(url);
       calls.push({ url: u, method: (init && init.method) || "GET", body: init && init.body ? String(init.body) : "", headers: (init && init.headers) || {} });
       const res = nqRoute(spec, u, init, server);
+      nqAddData(data, res.body);
       if (res.status === "throw") return Promise.reject(new Error("network"));
       return Promise.resolve({
         ok: res.status >= 200 && res.status < 300,
@@ -1359,7 +1551,7 @@ async function nqPage(srcs, spec) {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  const tick = async function () { for (let i = 0; i < 40; i++) await new Promise(function (r) { setImmediate(r); }); };
+  const tick = async function () { for (let i = 0; i < 40; i++) await new Promise(function (r) { setImmediate(r); }); snap(); };
   vm.runInContext(srcs["desk-switch.js"], sandbox, { filename: "desk-switch.js" });
   const D = sandbox.AIADesks;
   if (D) {
@@ -1377,16 +1569,18 @@ async function nqPage(srcs, spec) {
   function byText(tag, text) { return all(function (el) { return el.tagName === tag && el.textContent === text; })[0] || null; }
   async function click(el) {
     if (!el) throw new Error("nothing to click");
+    snap();
     for (let n = el; n; n = n.parentNode) {
       ((n.listeners && n.listeners.click) || []).forEach(function (fn) { fn({ target: el }); });
     }
     ((document.listeners && document.listeners.click) || []).forEach(function (fn) { fn({ target: el }); });
+    snap();
   }
   function qcalls(method) { return calls.filter(function (c) { return c.url === "/api/queues" && (!method || c.method === method); }); }
   const page = {
     document: document, local: local, session: session, calls: calls, pushed: pushed, spies: spies, tick: tick, click: click,
     all: all, attr: attr, byText: byText, server: server, qcalls: qcalls, phoneWrites: phoneWrites,
-    storeWrites: storeWrites, seedPhoneNames: nqPhoneSeedNames(spec),
+    storeWrites: storeWrites, seedPhoneNames: nqPhoneSeedNames(spec), rendered: rendered, data: data, snap: snap,
     location: location, winListeners: winListeners, D: D,
     rows: function () { return server.rows; },
     banner: function () { return document.getElementById("banner").textContent; },
@@ -1465,6 +1659,7 @@ async function nqGroups(srcs) {
     try { await fn(); } catch (e) { add(g, "threw " + ((e && e.message) || e)); }
     nqOpenPages.slice(from).forEach(function (p) {
       nqNameStoreFaults(p).forEach(function (m) { add(g, m); });
+      nqRenderFaults(p).forEach(function (m) { add(g, m); });
     });
   }
 
@@ -2057,7 +2252,22 @@ const NQ_MUTANTS = [
   ["AM34 name whitespace not collapsed", "queue-login.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .slice(0, 40)", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .trim()\n      .slice(0, 40)"],
   ["P15 account names written to sessionStorage (aia_queue_names)", "queue-login.js", "    acctQueues = cleanAccountQueues(out.data.queues);\n    queuesState = \"ok\";", "    acctQueues = cleanAccountQueues(out.data.queues);\n    try { sessionStorage.setItem(\"aia_queue_names\", JSON.stringify(acctQueues)); } catch (e) {}\n    queuesState = \"ok\";"],
   ["P16b account names written to localStorage under another key (aia_queue_cache)", "queue-login.js", "    acctQueues = cleanAccountQueues(out.data.queues);\n    queuesState = \"ok\";", "    acctQueues = cleanAccountQueues(out.data.queues);\n    try { localStorage.setItem(\"aia_queue_cache\", JSON.stringify(acctQueues)); } catch (e) {}\n    queuesState = \"ok\";"],
-  ["P19 fifth visible string (Forgotten.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"Forgotten.\";\n    if (out.ok && Array.isArray(out.data.queues))"]
+  ["P19 fifth visible string (Forgotten.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"Forgotten.\";\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R01 lowercase sentence after Forget (forgotten. it is off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"forgotten. it is off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R02 semicolon sentence after Forget (Forgotten; it is off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"Forgotten; it is off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R03 template literal after Forget (`Forgotten.`)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = `Forgotten.`; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R04 joined line after Forget (NAME_FORGET + \"?\")", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = NAME_FORGET + \"?\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R06 braces line after Forget ({name} is off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"{name} is off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R12 equals line after Forget (Forgotten = off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"Forgotten = off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R13 at-sign line after Forget (@ account: queue forgotten.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"@ account: queue forgotten.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R14 one lowercase word after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"forgotten\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R15 built from char codes after Forget (Gone)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = String.fromCharCode(71, 111, 110, 101); nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R16 plain sentence after Forget (Forgotten. It is off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"Forgotten. It is off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R17 innerText after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.innerText = \"forgotten\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R18 text node after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.appendChild(document.createTextNode(\"forgotten\")); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R19 append with text after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.append(\"forgotten\"); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R20 title on the queue row after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.setAttribute(\"title\", \"forgotten\"); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["R21 aria-label property after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.ariaLabel = \"forgotten\"; } });\n    if (out.ok && Array.isArray(out.data.queues))"]
 ];
 
 // Drop proofs: remove one code group; the named assert group must fail.
@@ -2086,7 +2296,22 @@ const NQ_DROPS = [
   ["drop desks-as-a-set compare", "queue-login.js", "    var sameDesks = sameDeskSet(now.slugs, openQueue.slugs);", "    var sameDesks = now.slugs.join(\",\") === openQueue.slugs.join(\",\");", "A6"],
   ["P15 account names written to sessionStorage (aia_queue_names)", "queue-login.js", "    acctQueues = cleanAccountQueues(out.data.queues);\n    queuesState = \"ok\";", "    acctQueues = cleanAccountQueues(out.data.queues);\n    try { sessionStorage.setItem(\"aia_queue_names\", JSON.stringify(acctQueues)); } catch (e) {}\n    queuesState = \"ok\";", "A1"],
   ["P16b account names written to localStorage under another key (aia_queue_cache)", "queue-login.js", "    acctQueues = cleanAccountQueues(out.data.queues);\n    queuesState = \"ok\";", "    acctQueues = cleanAccountQueues(out.data.queues);\n    try { localStorage.setItem(\"aia_queue_cache\", JSON.stringify(acctQueues)); } catch (e) {}\n    queuesState = \"ok\";", "A1"],
-  ["P19 fifth visible string (Forgotten.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"Forgotten.\";\n    if (out.ok && Array.isArray(out.data.queues))", "N10"]
+  ["P19 fifth visible string (Forgotten.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"Forgotten.\";\n    if (out.ok && Array.isArray(out.data.queues))", "N10"],
+  ["R01 lowercase sentence after Forget (forgotten. it is off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"forgotten. it is off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R02 semicolon sentence after Forget (Forgotten; it is off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"Forgotten; it is off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R03 template literal after Forget (`Forgotten.`)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = `Forgotten.`; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R04 joined line after Forget (NAME_FORGET + \"?\")", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = NAME_FORGET + \"?\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R06 braces line after Forget ({name} is off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"{name} is off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R12 equals line after Forget (Forgotten = off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"Forgotten = off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R13 at-sign line after Forget (@ account: queue forgotten.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"@ account: queue forgotten.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R14 one lowercase word after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"forgotten\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R15 built from char codes after Forget (Gone)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = String.fromCharCode(71, 111, 110, 101); nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R16 plain sentence after Forget (Forgotten. It is off your account.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.textContent = \"Forgotten. It is off your account.\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R17 innerText after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { var lf = document.createElement(\"p\"); lf.innerText = \"forgotten\"; nb.appendChild(lf); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R18 text node after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.appendChild(document.createTextNode(\"forgotten\")); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R19 append with text after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.append(\"forgotten\"); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R20 title on the queue row after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.setAttribute(\"title\", \"forgotten\"); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["R21 aria-label property after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.ariaLabel = \"forgotten\"; } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"]
 ];
 
 async function namedQueues() {
@@ -2108,11 +2333,18 @@ async function namedQueues() {
     next[row[1]] = text;
     return { srcs: next };
   }
+  // A drop that makes the same edit as a mutant reuses that run's group results (same source, same run).
+  const seenRuns = new Map();
+  async function groupsFor(m) {
+    const key = JSON.stringify([m.srcs["desk-switch.js"], m.srcs["queue-login.js"]]);
+    if (!seenRuns.has(key)) seenRuns.set(key, await nqGroups(m.srcs));
+    return seenRuns.get(key);
+  }
   let killed = 0;
   for (const row of NQ_MUTANTS) {
     const m = apply(row);
     if (m.err) { fail("named mutant " + row[0] + " " + m.err); continue; }
-    const g = await nqGroups(m.srcs);
+    const g = await groupsFor(m);
     const hit = groups.filter(function (k) { return g[k] && g[k].length; });
     if (hit.length) { killed += 1; ok("named caught " + row[0] + " by " + hit.join("+") + " (" + g[hit[0]][0] + ")"); }
     else fail("named SURVIVED " + row[0]);
@@ -2123,7 +2355,7 @@ async function namedQueues() {
   for (const row of NQ_DROPS) {
     const m = apply(row);
     if (m.err) { fail("named drop " + row[0] + " " + m.err); continue; }
-    const g = await nqGroups(m.srcs);
+    const g = await groupsFor(m);
     if (g[row[4]] && g[row[4]].length) { dropped += 1; ok("named drop " + row[0] + " fails " + row[4] + " (" + g[row[4]][0] + ")"); }
     else fail("named drop " + row[0] + " did not fail " + row[4]);
   }
