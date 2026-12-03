@@ -389,10 +389,56 @@ async function behavior() {
   const disk = fs.existsSync(process.env.AIA_STORE_PATH) ? fs.readFileSync(process.env.AIA_STORE_PATH, "utf8") : "";
   check("delFail", df.statusCode === 200 && !df.threw && df.body && df.body.ok === true && !dc.faceStamp && (PROD_CHILD || disk.indexOf(dObj) < 0), "a failed delete never leaves a stamp behind");
 
-  // ---- hook.js echo (not in this push) ----
-  const leakProbe = await call(hook, "POST", HL, { event: "update", id: A.id, notes: "probe" });
-  const probeText = JSON.stringify(leakProbe.body || "");
-  console.log("GAP hook.js answer() to a seated caller " + (probeText.indexOf("faceStamp") >= 0 ? "RETURNS faceStamp (ref " + (probeText.indexOf(A.faceStamp.ref) >= 0 ? "included" : "absent") + ")" : "does not return faceStamp"));
+  // ---- hook.js echo (push 2): answer() masks faces like GET /api/jobs ----
+  // A seated caller of POST /api/hook gets the card back. It must carry no
+  // faceStamp (ref, seat id, hash, share) for any seat, and faceInfo must be
+  // the same shape the jobs list gives that seat. A stranger gets no card.
+  const HSEATS = [["owner", O], ["helper", HL], ["family", F], ["desk-code owner", D]];
+  async function listRow(hdr, id) {
+    const l = await call(jobs, "GET", hdr, undefined, {});
+    return ((l.body && l.body.jobs) || []).find((j) => j && j.id === id) || null;
+  }
+  function stampLeak(echo, stamp) {
+    const t = JSON.stringify(echo || "");
+    const bits = [];
+    if (/"faceStamp"/.test(t)) bits.push("faceStamp");
+    if (t.indexOf(stamp.ref) >= 0 || t.indexOf(stamp.ref.split("/").pop()) >= 0) bits.push("ref");
+    if (t.indexOf(stamp.h) >= 0) bits.push("hash");
+    if (t.indexOf('"by":"' + stamp.by + '"') >= 0) bits.push("seat");
+    return bits.join("+");
+  }
+  const HSTAMP = {};
+  async function hookEcho(group, label, card, event, extra) {
+    HSTAMP[card.id] = HSTAMP[card.id] || JSON.parse(JSON.stringify(stored(card.id).faceStamp));
+    const stamp = HSTAMP[card.id];
+    for (const [seat, hdr] of HSEATS) {
+      const r = await call(hook, "POST", hdr, Object.assign({ event: event, id: card.id, notes: "echo " + seat }, extra || {}));
+      const job = r.body && r.body.job;
+      check("hookEcho", r.statusCode === 200 && !r.threw && job && job.id === card.id, label + " " + event + " as " + seat + " answers with the card");
+      check("hookStamp", stampLeak(r.body, stamp) === "", label + " " + event + " echo to " + seat + " leaks no faceStamp, ref, seat or hash" + (stampLeak(r.body, stamp) ? " (leaks " + stampLeak(r.body, stamp) + ")" : ""));
+      const row = await listRow(hdr, card.id);
+      check("hookInfo", !!job && JSON.stringify(job.faceInfo === undefined ? null : job.faceInfo) === JSON.stringify(row && row.faceInfo !== undefined ? row.faceInfo : null), label + " " + event + " echo to " + seat + " has the same faceInfo as the jobs list (" + JSON.stringify(job && job.faceInfo) + ")");
+      check("hookStored", !!stored(card.id).faceStamp && stored(card.id).faceStamp.ref === stamp.ref && stored(card.id).faceStamp.h === stamp.h && stored(card.id).faceStamp.by === stamp.by, label + " " + event + " echo to " + seat + " leaves the stored stamp as it was");
+    }
+    const st = await call(hook, "POST", S, { event: event, id: card.id, notes: "echo stranger" }, undefined);
+    check("hookStranger", st.statusCode === 200 && st.body && st.body.id === card.id && !("job" in st.body) && stampLeak(st.body, stamp) === "", label + " " + event + " to a stranger is id and status only");
+  }
+  const HA = stored(A.id);
+  check("hookInfo", HA.faceStamp.share === "", "hook echo base card is Only me");
+  await hookEcho("a", "Only me card", HA, "update");
+  const hs = await call(jobs, "POST", O, { action: "fill", id: HA.id, custom: { faceShare: "helpers" } });
+  check("hookInfo", hs.statusCode === 200 && stored(HA.id).faceStamp.share === "helpers", "hook echo base card is switched to Show to helpers");
+  await hookEcho("a", "Shared card", HA, "update");
+  for (const ev of ["hand", "done", "kill"]) {
+    const hc2 = await ownerCard("hook " + ev);
+    if (!hc2 || !hc2.faceStamp) { check("hookEvents", false, "hook " + ev + " card could not be made"); continue; }
+    await call(jobs, "POST", O, { action: "fill", id: hc2.id, custom: { faceShare: "helpers" } });
+    await hookEcho("a", "Shared card", hc2, ev, ev === "kill" ? { reason: "stop" } : {});
+    const probe = await call(hook, "POST", HL, { event: ev, id: hc2.id });
+    check("hookEvents", !!(probe.body && (probe.body.job || probe.body.error)) && JSON.stringify(probe.body).indexOf('"faceStamp"') < 0, "hook " + ev + " never answers with a faceStamp, even on a repeat");
+  }
+  const capEcho = await call(hook, "POST", O, { event: "capture", title: "Echo capture", notes: "n", faceStamp: forged, custom: { faceStamp: forged, faceHtml: FACE } });
+  check("hookEvents", capEcho.statusCode === 201 && capEcho.body && capEcho.body.job && JSON.stringify(capEcho.body).indexOf("faceStamp") < 0 && JSON.stringify(capEcho.body).indexOf("SECRET_SCRIPT_X") < 0 && !capEcho.body.job.faceInfo, "hook capture echo to the owner has no faceStamp, no face text and no faceInfo");
 
   if (PROD_CHILD) {
     const names = faceObjects();
@@ -489,7 +535,8 @@ async function main() {
   }
 }
 
-const J = "api/jobs.js", M = "api/_job-mask.js";
+const J = "api/jobs.js", M = "api/_job-mask.js", K = "api/hook.js";
+const HM = "    job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);\n";
 const MUTS = [
   { name: "helper reads an Only me face", groups: ["onlyMe", "shareCopy"], file: J, from: '  if (seat !== "owner" && stamp.share !== "helpers") return none();', to: "" },
   { name: "helper copy keeps scripts (raw text)", groups: ["scriptsOff"], file: J, from: "  const copy = jobMask.faceScriptsOff(text);", to: "  const copy = text;" },
@@ -500,21 +547,21 @@ const MUTS = [
   { name: "unguarded site: kill", groups: ["siteKill"], file: J, from: '      if (!body.confirm) return res.status(409).json({ ok: false, error: "Kill needs a second tap from the owner.", job });\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '      if (!body.confirm) return res.status(409).json({ ok: false, error: "Kill needs a second tap from the owner.", job });\n      mergeFields(job, body);' },
   { name: "unguarded site: qualify", groups: ["siteQualify"], file: J, from: '    if (action === "qualify") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "qualify") {\n      mergeFields(job, body);' },
   { name: "unguarded site: reply", groups: ["siteReply"], file: J, from: '      if (body.custom && typeof body.custom === "object" && !(await faceMerge(res, job, body, person, face))) return;', to: '      if (body.custom && typeof body.custom === "object") mergeFields(job, body);' },
-  { name: "unguarded site: fill", groups: ["delFail", "delOrder", "delRemove", "delReplace", "scriptsOff", "shareCopy", "siteFill"], file: J, from: '    if (action === "fill") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "fill") {\n      mergeFields(job, body);' },
+  { name: "unguarded site: fill", groups: ["delFail", "delOrder", "delRemove", "delReplace", "hookInfo", "scriptsOff", "shareCopy", "siteFill"], file: J, from: '    if (action === "fill") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "fill") {\n      mergeFields(job, body);' },
   { name: "unguarded site: ship", groups: ["siteShip"], file: J, from: "A person taps Yes.\", never: ais.NEVER.slice(), job });\n      if (!(await faceMerge(res, job, body, person, face))) return;", to: "A person taps Yes.\", never: ais.NEVER.slice(), job });\n      if (!(await faceMerge(res, job, body, person, faceAsk(body, Object.assign({}, person, { role: \"owner\" }), job, workspace)))) return;" },
   { name: "helper acts as owner at qualify", groups: ["siteQualify"], file: J, from: '    if (action === "qualify") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "qualify") {\n      if (!(await faceMerge(res, job, body, person, faceAsk(body, Object.assign({}, person, { role: "owner" }), job, workspace)))) return;' },
   { name: "helper acts as owner at fill", groups: ["helperShare", "siteFill"], file: J, from: '    if (action === "fill") {\n      if (!(await faceMerge(res, job, body, person, face))) return;', to: '    if (action === "fill") {\n      if (!(await faceMerge(res, job, body, person, faceAsk(body, Object.assign({}, person, { role: "owner" }), job, workspace)))) return;' },
   { name: "helper acts as owner at reply", groups: ["siteReply"], file: J, from: '      if (!(await faceStage(res, job, person, face))) return;\n      const said', to: '      const face2 = faceAsk(body, Object.assign({}, person, { role: "owner" }), job, workspace);\n      if (!(await faceStage(res, job, person, face2))) return;\n      const said' },
   { name: "body sets faceStamp", groups: ["bodyStamp"], file: J, from: "      const lead = jobs[0];\n", to: "      const lead = jobs[0];\n      if (body.faceStamp) lead.faceStamp = body.faceStamp;\n" },
-  { name: "hook sets faceStamp", groups: ["bodyStamp"], file: "api/hook.js", from: "    job.log = [identity ? (\"Mail · \" + identity.address) : \"Captured from a hook\"];\n", to: "    job.log = [identity ? (\"Mail · \" + identity.address) : \"Captured from a hook\"];\n    if (body.faceStamp) job.faceStamp = body.faceStamp;\n" },
+  { name: "hook sets faceStamp", groups: ["bodyStamp", "hookEvents"], file: "api/hook.js", from: "    job.log = [identity ? (\"Mail · \" + identity.address) : \"Captured from a hook\"];\n", to: "    job.log = [identity ? (\"Mail · \" + identity.address) : \"Captured from a hook\"];\n    if (body.faceStamp) job.faceStamp = body.faceStamp;\n" },
   { name: "size cap off by one", groups: ["sizeCap"], file: J, from: "  else if (jobMask.faceBytes(text) > jobMask.FACE_MAX)", to: "  else if (jobMask.faceBytes(text) >= jobMask.FACE_MAX)" },
   { name: "cap counts characters", groups: ["sizeBytes"], file: J, from: "  else if (jobMask.faceBytes(text) > jobMask.FACE_MAX)", to: "  else if (text.length > jobMask.FACE_MAX)" },
   { name: "cap counts sealed bytes", groups: ["sizeCap"], file: J, from: "  else if (jobMask.faceBytes(text) > jobMask.FACE_MAX)", to: "  else if (jobMask.faceBytes(require(\"./_lib\").blobSeal(JSON.stringify({ face: text }))) > jobMask.FACE_MAX)" },
   { name: "250 cap off by one", groups: ["deskCap"], file: J, from: "faceCount(workspace) >= jobMask.FACE_DESK_MAX", to: "faceCount(workspace) > jobMask.FACE_DESK_MAX" },
   { name: "250 cap removed", groups: ["deskCap"], file: J, from: "  if (ask.text && !had && faceCount(workspace) >= jobMask.FACE_DESK_MAX) return { error: [409, \"faces_full\"] };\n", to: "" },
-  { name: "ref leaks to the owner", groups: ["refLeak"], file: M, from: "  if (seat === \"owner\") return { n: stamp.n, h: stamp.h.slice(0, 16), run: true, share: stamp.share };", to: "  if (seat === \"owner\") return { n: stamp.n, h: stamp.h.slice(0, 16), run: true, share: stamp.share, ref: stamp.ref };" },
-  { name: "ref leaks to a shared helper", groups: ["onlyMe", "refLeak"], file: M, from: "  if (seat === \"helper\" && stamp.share === \"helpers\") return { n: stamp.n, h: stamp.h.slice(0, 16), run: false };", to: "  if (seat === \"helper\") return { n: stamp.n, h: stamp.h.slice(0, 16), run: false, ref: stamp.ref };" },
-  { name: "faceStamp kept for non-owners", groups: ["onlyMe", "refLeak"], file: M, from: "    delete own().faceStamp;\n", to: "    own();\n    if (faceSeat(person) === \"owner\") delete out.faceStamp;\n" },
+  { name: "ref leaks to the owner", groups: ["hookStamp", "refLeak"], file: M, from: "  if (seat === \"owner\") return { n: stamp.n, h: stamp.h.slice(0, 16), run: true, share: stamp.share };", to: "  if (seat === \"owner\") return { n: stamp.n, h: stamp.h.slice(0, 16), run: true, share: stamp.share, ref: stamp.ref };" },
+  { name: "ref leaks to a shared helper", groups: ["hookStamp", "onlyMe", "refLeak"], file: M, from: "  if (seat === \"helper\" && stamp.share === \"helpers\") return { n: stamp.n, h: stamp.h.slice(0, 16), run: false };", to: "  if (seat === \"helper\") return { n: stamp.n, h: stamp.h.slice(0, 16), run: false, ref: stamp.ref };" },
+  { name: "faceStamp kept for non-owners", groups: ["hookEvents", "hookStamp", "onlyMe", "refLeak"], file: M, from: "    delete own().faceStamp;\n", to: "    own();\n    if (faceSeat(person) === \"owner\") delete out.faceStamp;\n" },
   { name: "queue read skips the face mask", groups: ["refLeak"], file: J, from: "  return jobMask.maskFaces(out, person, people);\n}", to: "  return out;\n}" },
   { name: "POST echo skips the face mask", groups: ["capOwner", "refLeak"], file: J, from: "    return sendJson(jobMask.maskFaces(jobMask.maskJobsResponse(body, person, shop && shop.people), person, people));", to: "    return sendJson(jobMask.maskJobsResponse(body, person, shop && shop.people));" },
   { name: "hash tamper accepted", groups: ["tamperH"], file: M, from: "if (n !== stamp.n || rec.n !== n || h !== stamp.h || rec.h !== h) return null;", to: "if (n !== stamp.n || rec.n !== n) return null;" },
@@ -537,6 +584,15 @@ const MUTS = [
   { name: "production object not sealed", groups: ["capOwner", "ctype", "gate", "prodSeal", "scriptsOff", "shareCopy", "tamperH"], file: J, from: "    const sealed = lib.blobSeal(rec);", to: "    const sealed = JSON.stringify({ aia: \"aia-blob-1\", plain: rec });" },
   { name: "production object as text/html", groups: ["prodSeal"], file: J, from: "{ contentType: \"application/json\", addRandomSuffix: false, allowOverwrite: false }", to: "{ contentType: \"text/html\", addRandomSuffix: false, allowOverwrite: false }" },
   { name: "unsealed production object accepted", groups: ["prodSeal"], file: J, from: "      if (!wrap || wrap.aia !== \"aia-blob-1\") return null;\n      raw = lib.blobOpen(raw);", to: "      raw = lib.blobOpen(raw);" },
+  { name: "hook echo drops the face mask", groups: ["hookEvents", "hookInfo", "hookStamp"], file: K, from: HM, to: "    job = job;\n" },
+  { name: "hook echo masks the owner seat only", groups: ["hookEvents", "hookInfo", "hookStamp"], file: K, from: HM, to: "    job = jobMask.faceSeat(seat.person) === \"owner\" ? jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []) : job;\n" },
+  { name: "hook echo skips the helper seat", groups: ["hookEvents", "hookInfo", "hookStamp"], file: K, from: HM, to: "    job = jobMask.faceSeat(seat.person) === \"helper\" ? job : jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);\n" },
+  { name: "hook echo skips the family seat", groups: ["hookStamp"], file: K, from: HM, to: "    job = String(seat.person.role || \"\") === \"family\" ? job : jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);\n" },
+  { name: "hook echo masks the update event only", groups: ["hookEvents", "hookInfo", "hookStamp"], file: K, from: HM, to: "    job = event === \"update\" ? jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []) : job;\n" },
+  { name: "hook echo blanks only the ref", groups: ["hookEvents", "hookInfo", "hookStamp"], file: K, from: HM, to: "    job = job.faceStamp ? Object.assign({}, job, { faceStamp: Object.assign({}, job.faceStamp, { ref: \"\" }) }) : job;\n" },
+  { name: "hook echo gives the mask no people", groups: ["hookInfo"], file: K, from: HM, to: "    job = jobMask.maskFaces(job, seat.person, []);\n" },
+  { name: "hook echo masks the stored row in place (hand, done, kill)", groups: ["hookInfo", "hookStored"], file: K, from: HM, to: "    const raw = job;\n    job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);\n    if (event !== \"update\") delete raw.faceStamp;\n" },
+  { name: "hook stranger answer carries the card", groups: ["hookStranger"], file: K, from: "  return res.status(code).json({ ok: true, id: job.id, status: job.status || \"\", event: event });", to: "  return res.status(code).json({ ok: true, id: job.id, status: job.status || \"\", event: event, job: job });" },
   { name: "off-production writes go to Blob", groups: ["capOwner"], file: J, from: "  if (lib.blobAllowed()) {\n    const sealed", to: "  if (true) {\n    const sealed" }
 ];
 module.exports.__muts = MUTS;

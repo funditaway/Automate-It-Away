@@ -5,6 +5,7 @@ const { makeCapturedJob, addTalk } = require("./_fields");
 const talk = require("./_talk");
 const { applyDeskAiDraft } = require("./_handoff");
 const mail = require("./_aia-mail");
+const jobMask = require("./_job-mask");
 
 function eventOf(body) {
   const raw = String(body.event || body.action || body.status || "update").toLowerCase();
@@ -68,6 +69,11 @@ function hasSeat(req, workspace) {
 // No seat: ok, the job id, and the card status. The event name stays so a pipe can
 // tell a capture from an update. The card, photoUrl, files, and the file book stay off.
 function answer(res, code, req, workspace, event, job) {
+  if (hasSeat(req, workspace)) {
+    // Same face mask as GET /api/jobs: faceStamp never leaves; faceInfo by seat.
+    const seat = deskSeat(req, workspace);
+    job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);
+  }
   if (hasSeat(req, workspace)) return res.status(code).json({ ok: true, event: event, job: job });
   return res.status(code).json({ ok: true, id: job.id, status: job.status || "", event: event });
 }
