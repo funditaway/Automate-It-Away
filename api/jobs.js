@@ -540,10 +540,9 @@ function faceSend(res, code, body, cache) {
 async function readFace(req, res, workspace) {
   const none = () => faceSend(res, 404, { ok: false, error: "not_found" }, false);
   if (!workspace) return none();
-  const session = queueSession(req);
-  if (!session) return none();
-  const found = deskSeat(queueReq(req, workspace), workspace);
-  if (!found || !found.workspace || found.workspace.slug !== workspace || !queueSeatOk(found, session)) return none();
+  // One gate for ?face= and for faceInfo on every list row and echo (jobMask.faceViewerOf).
+  const found = jobMask.faceViewerOf(req, workspace);
+  if (!found) return none();
   const seat = jobMask.faceSeat(found.person);
   if (!seat) return none();
   const id = String(req.query.face == null ? "" : req.query.face);
@@ -582,9 +581,11 @@ module.exports = async function handler(req, res) {
   // Every JSON answer on this desk, including a write that echoes the card.
   // Owner seats and strangers are unchanged. The stored row is not written.
   const sendJson = res.json.bind(res);
+  // faceInfo only for the seat GET ?face= answers; PIN, desk-code and x-pin-only seats get none.
+  const viewer = jobMask.faceViewerOf(req, workspace);
   res.json = function (body) {
     const people = (shop && shop.people) || [];
-    return sendJson(jobMask.maskFaces(jobMask.maskJobsResponse(body, person, shop && shop.people), person, people));
+    return sendJson(jobMask.maskFaces(jobMask.maskJobsResponse(body, person, shop && shop.people), viewer ? viewer.person : null, people));
   };
 
   if (req.method === "GET") {

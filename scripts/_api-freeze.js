@@ -60,8 +60,8 @@ const PIN = {
   "api/connections.js": "49d0f57a7398c2a45df38b8bc08677e2b8679f3f",
   "api/auth.js": "bfbb57545da2f16eeebab70f1f401675f5557cd3",
   "api/health.js": "1e2835f35a62a7a1148cfc20d468a54962e84726",
-  "api/hook.js": "8d748b47571967f240a31c2d4c1b90c480434ecd",
-  "api/jobs.js": "dfb820c3e4af74de95dde8df01e78e2d8e62463f",
+  "api/hook.js": "4f7b7836fda559bcf0a15d1979197888f9f5b98b",
+  "api/jobs.js": "3d9516a0b8da09382b2c7b3e45e773e340443b9c",
   "api/migrate-uploads.js": "a9a47cd366c5b5cf8afcb934c027f1dfe1edf3dc",
   "api/rules.js": "fce01c38e279ae7e4ae4c9fa64077f2db75056e9",
   "api/queues.js": "4ff18579624402fc3c88481165eea697c860d4b8"

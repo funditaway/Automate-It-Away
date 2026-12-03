@@ -71,7 +71,9 @@ function hasSeat(req, workspace) {
 function answer(res, code, req, workspace, event, job) {
   if (hasSeat(req, workspace)) {
     // Same face mask as GET /api/jobs: faceStamp never leaves; faceInfo by seat.
-    const seat = deskSeat(req, workspace);
+    // faceInfo only for the seat GET /api/jobs?face= answers (jobMask.faceViewerOf); PIN,
+    // desk-code and x-pin-only seats get none, the same as their ?face= 404.
+    const seat = jobMask.faceViewerOf(req, workspace) || { person: null, workspace: deskSeat(req, workspace).workspace };
     job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);
   }
   if (hasSeat(req, workspace)) return res.status(code).json({ ok: true, event: event, job: job });
