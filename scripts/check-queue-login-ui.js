@@ -957,6 +957,114 @@ const AQ_SAVE_FAILED = "Couldn't save. Try again.";
 const AQ_LOAD_FAILED = "Couldn't load. Try again.";
 const AQ_FULL = "This account already has 12 queues.";
 
+// Visible queue-string set in queue-login.js. After comments are stripped, a literal is
+// visible copy if it is a phrase (a letter, whitespace, then a letter) or a single
+// capitalised word that may end in ".", "!" or "?", and it is not CSS, a selector, a
+// URL, or code (does not start with "#", ".", "[", "/", or "@"; does not contain "{",
+// "}", "=" or ";"; is not a kebab-case token or a data-* / application/* string; does
+// not start with a lowercase letter). That is the full set of on-screen Queue words,
+// including the #613 labels still in use and the 4 account-queue lines. A 5th line
+// such as "Forgotten." must fail the pin.
+const NQ_VISIBLE = [
+  " in this Queue.",
+  " in this queue.",
+  "A queue is a set of desks on your AIA account.",
+  "Accept",
+  "Add a desk",
+  "All desks",
+  "Cancel",
+  "Card",
+  "Could not reach AIA. Nothing changed.",
+  "Couldn't load every desk, so some cards may be missing. Try again.",
+  "Couldn't load your Queue. Try again.",
+  "Couldn't load. Try again.",
+  "Couldn't refresh. Trying again soon.",
+  "Couldn't save. Try again.",
+  "Create a desk",
+  "Desk",
+  "Desks in this Queue",
+  "Done",
+  "Drafted",
+  "Drop a card",
+  "Every desk in this Queue.",
+  "For example, Front counter",
+  "Forget this queue",
+  "Give this a name.",
+  "Keep the card",
+  "Kill",
+  "Loading your Queue…",
+  "Name these desks",
+  "Name this queue",
+  "Needs you",
+  "No desks in this Queue yet. Create a desk to start.",
+  "Nothing changed.",
+  "Nothing waiting in ",
+  "Nothing waiting in this Queue. Drop a card to start.",
+  "Nothing waiting on ",
+  "Open",
+  "Pause",
+  "Pick at least one desk.",
+  "Pick this desk in the Queue to decide.",
+  "Running",
+  "Save",
+  "Sent",
+  "Show this desk",
+  "Sign in",
+  "Sign in to see your Queue. It keeps every desk and card in one place.",
+  "Stop",
+  "Stop?",
+  "Stopped",
+  "This account already has 12 queues.",
+  "This desk",
+  "Try again",
+  "Up to date",
+  "Updated just now",
+  "Waiting on a person",
+  "Waiting on the owner",
+  "Yes"
+];
+
+function nqStripComments(s) {
+  let out = "", i = 0;
+  while (i < s.length) {
+    if (s.startsWith("//", i)) { while (i < s.length && s[i] !== "\n") i++; continue; }
+    if (s.startsWith("/*", i)) { const j = s.indexOf("*/", i + 2); i = j < 0 ? s.length : j + 2; continue; }
+    const c = s[i];
+    if (c === '"' || c === "'") {
+      const q = c; out += c; i++;
+      while (i < s.length) {
+        if (s[i] === "\\") { out += s.slice(i, i + 2); i += 2; continue; }
+        out += s[i];
+        if (s[i] === q) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    out += c; i++;
+  }
+  return out;
+}
+function nqUnescape(s) {
+  return s.replace(/\\u([0-9a-fA-F]{4})/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/\\x([0-9a-fA-F]{2})/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\t/g, "\t")
+    .replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+}
+function nqVisibleStrings(src) {
+  const re = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'/g;
+  const out = {};
+  const clean = nqStripComments(src);
+  let m;
+  while ((m = re.exec(clean))) {
+    const t = nqUnescape(m[1] != null ? m[1] : m[2]);
+    if (!/[A-Za-z].*\s.*[A-Za-z]|^[A-Z][a-z]+[.!?]?$/.test(t)) continue;
+    if (/^[#.\\[/@]|[{}=;]|^\\w+-\\w+$|^data-|application\//.test(t)) continue;
+    if (/^[a-z]/.test(t)) continue;
+    out[t] = true;
+  }
+  return Object.keys(out).sort();
+}
+
 function nqAugment(el) {
   if (el.__nq) return el;
   el.__nq = true;
@@ -1076,11 +1184,124 @@ function nqRoute(spec, u, init, server) {
   return http(404, { ok: false });
 }
 
+function nqPhoneSeedNames(spec) {
+  try {
+    const rows = JSON.parse(((spec && spec.local) || {}).aia_queues || "null");
+    if (!Array.isArray(rows)) return [];
+    return rows.map(function (r) { return r && typeof r.name === "string" ? r.name : ""; }).filter(Boolean);
+  } catch (e) { return []; }
+}
+function nqLooksLikeQueueRow(o) {
+  return !!(o && typeof o === "object" && typeof o.name === "string" && (Array.isArray(o.slugs) || Array.isArray(o.desks)));
+}
+function nqWalkQueueNames(value, found) {
+  if (value == null) return;
+  let v = value;
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch (e) { return; }
+  }
+  if (Array.isArray(v)) { v.forEach(function (x) { nqWalkQueueNames(x, found); }); return; }
+  if (v && typeof v === "object") {
+    if (nqLooksLikeQueueRow(v)) found.push(v.name);
+    Object.keys(v).forEach(function (k) { nqWalkQueueNames(v[k], found); });
+  }
+}
+function nqSpyStore(seed, kind, writes, phoneWrites) {
+  const m = Object.assign({}, seed || {});
+  function rec(op, key, value) {
+    const row = { store: kind, op: op, key: String(key) };
+    if (value !== undefined) row.value = String(value);
+    writes.push(row);
+    if (kind === "local" && phoneWrites && String(key) === "aia_queues") {
+      if (op === "set" || op === "key") phoneWrites.push({ op: "set", value: String(value) });
+      else phoneWrites.push({ op: "remove" });
+    }
+  }
+  const api = {
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; },
+    setItem: function (k, v) { rec("set", k, v); m[k] = String(v); },
+    removeItem: function (k) { rec("remove", k); delete m[k]; },
+    key: function (i) { return Object.keys(m)[i] || null; }
+  };
+  Object.defineProperty(api, "length", { get: function () { return Object.keys(m).length; } });
+  api._map = m;
+  return new Proxy(api, {
+    set: function (t, prop, val) {
+      if (prop === "length" || prop === "_map") return true;
+      if (typeof prop === "string" && !Object.prototype.hasOwnProperty.call(api, prop) && typeof t[prop] !== "function") {
+        rec("key", prop, val);
+        m[prop] = String(val);
+        return true;
+      }
+      t[prop] = val;
+      return true;
+    },
+    deleteProperty: function (t, prop) {
+      rec("key-del", prop);
+      delete m[prop];
+      return true;
+    },
+    get: function (t, prop) {
+      if (prop in t) {
+        const v = t[prop];
+        return typeof v === "function" ? v.bind(t) : v;
+      }
+      if (Object.prototype.hasOwnProperty.call(m, prop)) return m[prop];
+      return undefined;
+    },
+    has: function (t, prop) { return prop in t || Object.prototype.hasOwnProperty.call(m, prop); },
+    ownKeys: function () { return Object.keys(api).concat(Object.keys(m)); }
+  });
+}
+function nqNameStoreFaults(p) {
+  const faults = [];
+  const allowed = {};
+  (p.seedPhoneNames || []).forEach(function (n) { allowed[n] = true; });
+  const account = [];
+  (p.rows() || []).forEach(function (r) { if (r && r.name) account.push(r.name); });
+  (p.chips() || []).forEach(function (c) { if (c.textContent) account.push(c.textContent); });
+  function unique(list) {
+    const s = {}; const out = [];
+    list.forEach(function (n) { if (n && !s[n]) { s[n] = true; out.push(n); } });
+    return out;
+  }
+  function check(store, key, value, via) {
+    if (value == null) return;
+    const found = [];
+    nqWalkQueueNames(value, found);
+    const s = String(value);
+    account.forEach(function (n) { if (n && s.indexOf(n) >= 0) found.push(n); });
+    const names = unique(found);
+    if (!names.length) return;
+    if (store === "local" && key === "aia_queues") {
+      // The quiet move may rewrite leftover phone rows; only flag an account name that was not already on the phone.
+      const extra = names.filter(function (n) { return account.indexOf(n) >= 0 && !allowed[n]; });
+      if (!extra.length) return;
+      faults.push(via + " local aia_queues wrote account name " + extra.join(", "));
+      return;
+    }
+    faults.push(via + " " + store + " " + key + " holds queue name " + names.join(", "));
+  }
+  (p.storeWrites || []).forEach(function (w) {
+    if (w.op === "set" || w.op === "key") check(w.store, w.key, w.value, "write");
+  });
+  ["local", "session"].forEach(function (kind) {
+    const st = kind === "local" ? p.local : p.session;
+    const map = st && st._map;
+    if (!map) return;
+    Object.keys(map).forEach(function (k) { check(kind, k, map[k], "stored"); });
+  });
+  return unique(faults);
+}
+
+const nqOpenPages = [];
+
 async function nqPage(srcs, spec) {
   spec = spec || {};
   const calls = [];
   const pushed = [];
   const phoneWrites = [];
+  const storeWrites = [];
   const server = aqServer(spec);
   const document = makeDocument();
   walk(document.documentElement, nqAugment);
@@ -1089,12 +1310,8 @@ async function nqPage(srcs, spec) {
     spec.pinOnly ? { aia_pin: "4321", aia_ws: "east", aia_desk_name: "East Shop" }
       : { aia_session: "sess-test", aia_ws: "east", aia_desk_name: "East Shop", aia_role: "owner", aia_name: "Ann" },
     spec.local || {});
-  const local = memStore(seed);
-  const rawSet = local.setItem;
-  const rawRemove = local.removeItem;
-  local.setItem = function (k, v) { if (k === "aia_queues") phoneWrites.push({ op: "set", value: String(v) }); return rawSet(k, v); };
-  local.removeItem = function (k) { if (k === "aia_queues") phoneWrites.push({ op: "remove" }); return rawRemove(k); };
-  const session = memStore({ [REPLY_KEY]: replyJson(spec.desks || [NORTH, SOUTH, EAST], null) });
+  const local = nqSpyStore(seed, "local", storeWrites, phoneWrites);
+  const session = nqSpyStore({ [REPLY_KEY]: replyJson(spec.desks || [NORTH, SOUTH, EAST], null) }, "session", storeWrites, null);
   const search = spec.search || "";
   const location = { href: "http://127.0.0.1/desk.html" + search, pathname: "/desk.html", search: search, hash: "" };
   const winListeners = {};
@@ -1157,9 +1374,10 @@ async function nqPage(srcs, spec) {
     ((document.listeners && document.listeners.click) || []).forEach(function (fn) { fn({ target: el }); });
   }
   function qcalls(method) { return calls.filter(function (c) { return c.url === "/api/queues" && (!method || c.method === method); }); }
-  return {
-    document: document, local: local, calls: calls, pushed: pushed, spies: spies, tick: tick, click: click,
+  const page = {
+    document: document, local: local, session: session, calls: calls, pushed: pushed, spies: spies, tick: tick, click: click,
     all: all, attr: attr, byText: byText, server: server, qcalls: qcalls, phoneWrites: phoneWrites,
+    storeWrites: storeWrites, seedPhoneNames: nqPhoneSeedNames(spec),
     location: location, winListeners: winListeners, D: D,
     rows: function () { return server.rows; },
     banner: function () { return document.getElementById("banner").textContent; },
@@ -1174,6 +1392,8 @@ async function nqPage(srcs, spec) {
     sheet: function () { return document.getElementById("queue-named-sheet"); },
     input: function () { return document.getElementById("queue-named-name"); }
   };
+  nqOpenPages.push(page);
+  return page;
 }
 
 function nqSeed(n, extra) {
@@ -1230,8 +1450,13 @@ function nqFetchFaults(calls, listedOk) {
 async function nqGroups(srcs) {
   const G = {};
   function add(g, msg) { (G[g] = G[g] || []).push(msg); }
+  nqOpenPages.length = 0;
   async function run(g, fn) {
+    const from = nqOpenPages.length;
     try { await fn(); } catch (e) { add(g, "threw " + ((e && e.message) || e)); }
+    nqOpenPages.slice(from).forEach(function (p) {
+      nqNameStoreFaults(p).forEach(function (m) { add(g, m); });
+    });
   }
 
   // N1 save / open / forget round-trip on the account, with desk labels and the queue banner.
@@ -1493,6 +1718,17 @@ async function nqGroups(srcs) {
     const ql = srcs["queue-login.js"];
     NQ_NEW.forEach(function (s) { if (ql.indexOf(s) < 0) add("N10", "missing OK'd string " + JSON.stringify(s)); });
     NQ_GONE.forEach(function (s) { if (ql.indexOf(s) >= 0) add("N10", "replaced phone line still in queue-login.js " + JSON.stringify(s)); });
+    const vis = nqVisibleStrings(ql);
+    const want = NQ_VISIBLE.slice().sort();
+    if (vis.join("\n") !== want.join("\n")) {
+      const extra = vis.filter(function (t) { return want.indexOf(t) < 0; });
+      const miss = want.filter(function (t) { return vis.indexOf(t) < 0; });
+      if (extra.length) add("N10", "visible queue-string set has extra " + JSON.stringify(extra));
+      if (miss.length) add("N10", "visible queue-string set is missing " + JSON.stringify(miss));
+    }
+    ["A queue is a set of desks on your AIA account.", "This account already has 12 queues.", "Couldn't save. Try again.", "Couldn't load. Try again."].forEach(function (s) {
+      if (want.indexOf(s) < 0) add("N10", "the 4 account-queue lines must stay in the visible set: missing " + JSON.stringify(s));
+    });
     [ql, srcs["desk-switch.js"]].forEach(function (text, i) {
       if (/terminal|control cent/i.test(text) || /\bHOLD\b/.test(text) || /\bsecure\b/i.test(text)) add("N10", (i ? "desk-switch.js" : "queue-login.js") + " says terminal, control center, HOLD or secure");
     });
@@ -1809,7 +2045,10 @@ const NQ_MUTANTS = [
   ["AM31 desks compared in written order, not as a set", "queue-login.js", "    var sameDesks = sameDeskSet(now.slugs, openQueue.slugs);", "    var sameDesks = now.slugs.join(\",\") === openQueue.slugs.join(\",\");"],
   ["AM32 stale-open name compare is case-sensitive", "queue-login.js", "    if (sameDesks && sameQueueName(now.name, openQueue.name)) return;", "    if (sameDesks && now.name === openQueue.name) return;"],
   ["AM33 same-name detect is case-sensitive", "queue-login.js", "    savedQueues().forEach(function (q) { if (!same && sameQueueName(q.name, name)) same = q; });", "    savedQueues().forEach(function (q) { if (!same && q.name === name) same = q; });"],
-  ["AM34 name whitespace not collapsed", "queue-login.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .slice(0, 40)", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .trim()\n      .slice(0, 40)"]
+  ["AM34 name whitespace not collapsed", "queue-login.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .slice(0, 40)", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .trim()\n      .slice(0, 40)"],
+  ["P15 account names written to sessionStorage (aia_queue_names)", "queue-login.js", "    acctQueues = cleanAccountQueues(out.data.queues);\n    queuesState = \"ok\";", "    acctQueues = cleanAccountQueues(out.data.queues);\n    try { sessionStorage.setItem(\"aia_queue_names\", JSON.stringify(acctQueues)); } catch (e) {}\n    queuesState = \"ok\";"],
+  ["P16b account names written to localStorage under another key (aia_queue_cache)", "queue-login.js", "    acctQueues = cleanAccountQueues(out.data.queues);\n    queuesState = \"ok\";", "    acctQueues = cleanAccountQueues(out.data.queues);\n    try { localStorage.setItem(\"aia_queue_cache\", JSON.stringify(acctQueues)); } catch (e) {}\n    queuesState = \"ok\";"],
+  ["P19 fifth visible string (Forgotten.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"Forgotten.\";\n    if (out.ok && Array.isArray(out.data.queues))"]
 ];
 
 // Drop proofs: remove one code group; the named assert group must fail.
@@ -1835,7 +2074,10 @@ const NQ_DROPS = [
   ["drop the whitespace collapse on names", "queue-login.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .slice(0, 40)", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .trim()\n      .slice(0, 40)", "A5"],
   ["drop same-name case folding", "queue-login.js", "    savedQueues().forEach(function (q) { if (!same && sameQueueName(q.name, name)) same = q; });", "    savedQueues().forEach(function (q) { if (!same && q.name === name) same = q; });", "N2"],
   ["drop stale-open case folding", "queue-login.js", "    if (sameDesks && sameQueueName(now.name, openQueue.name)) return;", "    if (sameDesks && now.name === openQueue.name) return;", "A6"],
-  ["drop desks-as-a-set compare", "queue-login.js", "    var sameDesks = sameDeskSet(now.slugs, openQueue.slugs);", "    var sameDesks = now.slugs.join(\",\") === openQueue.slugs.join(\",\");", "A6"]
+  ["drop desks-as-a-set compare", "queue-login.js", "    var sameDesks = sameDeskSet(now.slugs, openQueue.slugs);", "    var sameDesks = now.slugs.join(\",\") === openQueue.slugs.join(\",\");", "A6"],
+  ["P15 account names written to sessionStorage (aia_queue_names)", "queue-login.js", "    acctQueues = cleanAccountQueues(out.data.queues);\n    queuesState = \"ok\";", "    acctQueues = cleanAccountQueues(out.data.queues);\n    try { sessionStorage.setItem(\"aia_queue_names\", JSON.stringify(acctQueues)); } catch (e) {}\n    queuesState = \"ok\";", "A1"],
+  ["P16b account names written to localStorage under another key (aia_queue_cache)", "queue-login.js", "    acctQueues = cleanAccountQueues(out.data.queues);\n    queuesState = \"ok\";", "    acctQueues = cleanAccountQueues(out.data.queues);\n    try { localStorage.setItem(\"aia_queue_cache\", JSON.stringify(acctQueues)); } catch (e) {}\n    queuesState = \"ok\";", "A1"],
+  ["P19 fifth visible string (Forgotten.)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"Forgotten.\";\n    if (out.ok && Array.isArray(out.data.queues))", "N10"]
 ];
 
 async function namedQueues() {
