@@ -1124,6 +1124,48 @@ function nqVisibleStrings(src) {
   return Object.keys(out).sort();
 }
 
+// Second source scan: every "...", '...' and `...` literal, comments skipped. A template literal with a
+// letter, or a quoted literal that starts lower case and has two words, counts as words unless it is a
+// class name or selector (className =, classList, querySelector, closest, controlButton's class) or CSS
+// ({...} rules). The set is pinned (NQ_SOURCE_LOWER, empty on main cc6aba50 and on #615). Also flags a
+// CSS content:"..." with words.
+const NQ_SOURCE_LOWER = [];
+function nqLiterals(src) {
+  const out = [];
+  let i = 0;
+  while (i < src.length) {
+    if (src.startsWith("//", i)) { while (i < src.length && src[i] !== "\n") i++; continue; }
+    if (src.startsWith("/*", i)) { const j = src.indexOf("*/", i + 2); i = j < 0 ? src.length : j + 2; continue; }
+    const c = src[i];
+    if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1, raw = "";
+      while (j < src.length && src[j] !== c) {
+        if (src[j] === "\\") { raw += src.slice(j, j + 2); j += 2; continue; }
+        if (c !== "`" && src[j] === "\n") break;
+        raw += src[j]; j++;
+      }
+      out.push({ q: c, text: nqUnescape(raw), before: src.slice(Math.max(0, i - 48), i) });
+      i = j + 1;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+function nqLowerStrings(src) {
+  const found = {};
+  nqLiterals(src).forEach(function (l) {
+    const t = l.text;
+    const cssWords = nqCssContent(t).filter(function (x) { return /[A-Za-z]/.test(x); });
+    cssWords.forEach(function (x) { found["css content: " + x] = true; });
+    if (/[{}]/.test(t) && /:/.test(t)) return; // CSS rules
+    if (/(className\s*=\s*|classList\.\w+\(\s*|querySelector(All)?\(\s*|closest\(\s*|matches\(\s*|controlButton\(\s*)$/.test(l.before)) return;
+    if (l.q === "`") { if (/[A-Za-z]/.test(t)) found[t] = true; return; }
+    if (/^[a-z]/.test(t) && /[A-Za-z]\s+[A-Za-z]/.test(t)) found[t] = true;
+  });
+  return Object.keys(found).sort();
+}
+
 function nqAugment(el) {
   if (el.__nq) return el;
   el.__nq = true;
@@ -1416,6 +1458,14 @@ const NQ_RENDER_JOINS = [
   "{} · ",
   "From {}"
 ];
+// CSS content:"..." / content:'...' puts words on screen too (::before / ::after).
+function nqCssContent(css) {
+  const out = [];
+  const re = /content\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
+  let m;
+  while ((m = re.exec(String(css || "")))) out.push(m[2]);
+  return out;
+}
 function nqNorm(t) { return t == null ? "" : String(t).replace(/\s+/g, " ").trim(); }
 function nqUnshown(el) {
   for (let n = el; n; n = n.parentNode) if (n.tagName === "STYLE" || n.tagName === "SCRIPT") return true;
@@ -1487,23 +1537,30 @@ async function nqPage(srcs, spec) {
   function note(t) { const v = nqNorm(t); if (v) rendered.add(v); }
   function hook(el) {
     nqAugment(el);
-    el.__onText = function (t) { if (!nqUnshown(el)) note(t); };
+    el.__onText = function (t) { if (!nqUnshown(el)) note(t); else nqCssContent(t).forEach(note); };
     el.__onAttr = function (k, v) { if (NQ_SHOWN_ATTRS.indexOf(k) >= 0) note(v); };
     return el;
   }
   function snap() {
     (function look(el) {
-      if (!el || !el.tagName || el.tagName === "STYLE" || el.tagName === "SCRIPT") return;
+      if (!el || !el.tagName || el.tagName === "SCRIPT") return;
+      if (el.tagName === "STYLE") { nqCssContent(el.textContent).forEach(note); return; }
       if (!el.children.length) note(el.text);
       if (el.__html) note(nqHtmlText(el.__html));
       NQ_SHOWN_ATTRS.forEach(function (k) { const v = el.getAttribute(k); if (v !== null) note(v); });
-      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") nqAddData(data, el.value);
+      if (el.tagName === "INPUT" && /^(button|submit|reset)$/i.test(el.type || el.getAttribute("type") || "")) note(el.value);
+      else if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") nqAddData(data, el.value);
       el.children.forEach(look);
     })(document.documentElement);
   }
   walk(document.documentElement, hook);
   document.createElement = function (tag) { return hook(makeEl(tag)); };
   document.createTextNode = function (t) { const n = hook(makeEl("#text")); n.textContent = t; return n; };
+  let docTitle = "";
+  Object.defineProperty(document, "title", {
+    get: function () { return docTitle; },
+    set: function (v) { docTitle = v == null ? "" : String(v); note(docTitle); }
+  });
   const seed = spec.signedOut ? Object.assign({}, spec.local || {}) : Object.assign(
     spec.pinOnly ? { aia_pin: "4321", aia_ws: "east", aia_desk_name: "East Shop" }
       : { aia_session: "sess-test", aia_ws: "east", aia_desk_name: "East Shop", aia_role: "owner", aia_name: "Ann" },
@@ -1546,7 +1603,11 @@ async function nqPage(srcs, spec) {
       });
     },
     addEventListener: function (ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
-    load: function () { spies.load += 1; }
+    load: function () { spies.load += 1; },
+    // Pop-up words count as on screen: alert, confirm (answers yes, so the flow goes on) and prompt.
+    alert: function (t) { note(t); },
+    confirm: function (t) { note(t); return true; },
+    prompt: function (t, d) { note(t); note(d); return null; }
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
@@ -1930,6 +1991,11 @@ async function nqGroups(srcs) {
       if (extra.length) add("N10", "visible queue-string set has extra " + JSON.stringify(extra));
       if (miss.length) add("N10", "visible queue-string set is missing " + JSON.stringify(miss));
     }
+    [["queue-login.js", ql], ["desk-switch.js", srcs["desk-switch.js"]]].forEach(function (f) {
+      const low = nqLowerStrings(f[1]);
+      const extra = low.filter(function (t) { return NQ_SOURCE_LOWER.indexOf(t) < 0; });
+      if (extra.length) add("N10", f[0] + " has lower-case, template or CSS-content words " + JSON.stringify(extra));
+    });
     ["A queue is a set of desks on your AIA account.", "This account already has 12 queues.", "Couldn't save. Try again.", "Couldn't load. Try again."].forEach(function (s) {
       if (want.indexOf(s) < 0) add("N10", "the 4 account-queue lines must stay in the visible set: missing " + JSON.stringify(s));
     });
@@ -1947,6 +2013,69 @@ async function nqGroups(srcs) {
     });
     const e = await nqPage(srcs, { queuesGet: function () { return http(500, {}); } });
     if (e.namedTexts().join("|") !== AQ_LOAD_FAILED) add("N10", "load error row says " + JSON.stringify(e.namedTexts()));
+  });
+
+  // N11 one left (11 queues) and every error branch of the queue code, so the rendered-words pin sees each
+  // state: load 403/500/network/not json/200 without ok/ok without a list/list not an array, then Try again;
+  // save blank name, no desk, 409 full, 400 name, 400 desks, 500, 403, network, not json, 200 without ok,
+  // ok without a queue, then a good save to 12 and a refused 13th; forget 500, 403, network, not json,
+  // 200 without ok, then 404 id (gone) and ok without the list.
+  await run("N11", async function () {
+    const loads = [http(403, { ok: false, error: "session" }), http(500, {}), { status: "throw" }, http(200, "not json"),
+      http(200, { queues: [] }), http(200, { ok: true }), http(200, { ok: true, queues: { a: 1 } })];
+    let g = 0;
+    const l = await nqPage(srcs, { server: nqSeed(11), queuesGet: function () { g += 1; return g <= loads.length ? loads[g - 1] : null; } });
+    for (let i = 0; i < loads.length; i++) {
+      if (l.namedTexts().join("|") !== AQ_LOAD_FAILED) add("N11", "load step " + i + " row shows " + JSON.stringify(l.namedTexts()));
+      const retry = l.attr("data-queue-named-retry")[0];
+      if (!retry) { add("N11", "load step " + i + " has no Try again"); break; }
+      await l.click(retry);
+      await l.tick();
+    }
+    if (l.chips().length !== 11) add("N11", "11 account queues after Try again must show 11 chips, saw " + l.chips().length);
+    const saves = [["409 full", http(409, { ok: false, error: "full" }), AQ_FULL], ["400 name", http(400, { ok: false, error: "name" }), "Give this a name."],
+      ["400 desks", http(400, { ok: false, error: "desks" }), "Pick at least one desk."], ["500", http(500, {}), AQ_SAVE_FAILED],
+      ["403", http(403, { ok: false, error: "session" }), AQ_SAVE_FAILED], ["network", { status: "throw" }, AQ_SAVE_FAILED],
+      ["not json", http(200, "not json"), AQ_SAVE_FAILED], ["200 without ok", http(200, { queue: { id: "qz", name: "Twelfth", desks: ["north"] } }), AQ_SAVE_FAILED],
+      ["ok without a queue", http(200, { ok: true }), AQ_SAVE_FAILED]];
+    let k = 0, f = 0;
+    const forgets = [http(500, {}), http(403, { ok: false, error: "session" }), { status: "throw" }, http(200, "not json"), http(200, { queues: [] }), http(404, { ok: false, error: "id" })];
+    const p = await nqPage(srcs, { server: nqSeed(11), listed: nqListedOk, queuesPost: function (b) {
+      if (b && b.action === "save") { k += 1; return k <= saves.length ? saves[k - 1][1] : null; }
+      if (b && b.action === "forget") { f += 1; return f <= forgets.length ? forgets[f - 1] : null; }
+      return null;
+    } });
+    if (p.chips().length !== 11) add("N11", "11 account queues must show 11 chips, saw " + p.chips().length);
+    await nqSave(p, "   ");
+    if (p.errText() !== "Give this a name.") add("N11", "blank name at 11 shows " + JSON.stringify(p.errText()));
+    await nqSave(p, "Twelfth", ["north", "south", "east"]);
+    if (p.errText() !== "Pick at least one desk.") add("N11", "no desk at 11 shows " + JSON.stringify(p.errText()));
+    for (const sv of saves) {
+      await nqSave(p, "Twelfth");
+      if (p.errText() !== sv[2]) add("N11", "save " + sv[0] + " at 11 shows " + JSON.stringify(p.errText()));
+    }
+    if (p.chips().length !== 11) add("N11", "a refused save at 11 changed the chips");
+    await nqSave(p, "Twelfth");
+    if (p.chips().length !== 12 || p.sheet()) add("N11", "a good save at 11 must close the form and show 12 chips, saw " + p.chips().length);
+    await nqSave(p, "Thirteenth");
+    if (p.errText() !== AQ_FULL) add("N11", "13th after one left shows " + JSON.stringify(p.errText()));
+    await p.click(p.attr("data-queue-name-cancel")[0]);
+    await p.click(p.chips()[0]);
+    await p.tick();
+    for (let i = 0; i < forgets.length - 1; i++) {
+      await p.click(p.byText("BUTTON", "Forget this queue"));
+      await p.tick();
+      if (p.alerts().indexOf(AQ_SAVE_FAILED) < 0) add("N11", "forget step " + i + " did not say Couldn't save");
+    }
+    await p.click(p.byText("BUTTON", "Forget this queue"));
+    await p.tick();
+    if (p.chips().length !== 11) add("N11", "forget 404 id must leave 11 chips, saw " + p.chips().length);
+    const o = await nqPage(srcs, { server: nqSeed(12), listed: nqListedOk, queuesPost: function (b) { return b && b.action === "forget" ? http(200, { ok: true }) : null; } });
+    await o.click(o.chips()[0]);
+    await o.tick();
+    await o.click(o.byText("BUTTON", "Forget this queue"));
+    await o.tick();
+    if (o.chips().length !== 11) add("N11", "forget ok without the list must leave 11 chips, saw " + o.chips().length);
   });
 
   // A1 quiet move: phone rows go to the account; a row leaves the phone only after ok:true; a row that does
@@ -2181,7 +2310,7 @@ async function nqGroups(srcs) {
   return G;
 }
 
-const NQ_GROUPS = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "A1", "A2", "A3", "A4", "A5", "A6"];
+const NQ_GROUPS = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "A1", "A2", "A3", "A4", "A5", "A6"];
 
 const NQ_MUTANTS = [
   ["NM1 list read dropped", "queue-login.js", "    if (!tok || !slugs.length) return null;\n", "    return null;\n"],
@@ -2267,7 +2396,15 @@ const NQ_MUTANTS = [
   ["R18 text node after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.appendChild(document.createTextNode(\"forgotten\")); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
   ["R19 append with text after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.append(\"forgotten\"); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
   ["R20 title on the queue row after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.setAttribute(\"title\", \"forgotten\"); } });\n    if (out.ok && Array.isArray(out.data.queues))"],
-  ["R21 aria-label property after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.ariaLabel = \"forgotten\"; } });\n    if (out.ok && Array.isArray(out.data.queues))"]
+  ["R21 aria-label property after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.ariaLabel = \"forgotten\"; } });\n    if (out.ok && Array.isArray(out.data.queues))"],
+  ["F17 alert with template literal", "queue-login.js", "    if (!gone) {", "    if (gone && window.alert) window.alert(`Queue removed.`);\n    if (!gone) {"],
+  ["F18 template sentence only at 11 queues", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 11) { var one = document.createElement(\"p\"); one.textContent = `One more queue fits.`; row.appendChild(one); }"],
+  ["F19 document.title template", "queue-login.js", "  function paintNamed() {\n", "  function paintNamed() {\n    document.title = `Your queues`;\n"],
+  ["F20 confirm with template literal", "queue-login.js", "  async function forgetNamed(id) {\n    if (!queuesOn() || !id || queuesState !== \"ok\" || namedPosting) return;\n", "  async function forgetNamed(id) {\n    if (!queuesOn() || !id || queuesState !== \"ok\" || namedPosting) return;\n    if (window.confirm && !window.confirm(`Forget this queue for good?`)) return;\n"],
+  ["F21 lowercase sentence only at 11 queues", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 11) { var one = document.createElement(\"p\"); one.textContent = \"one more queue fits.\"; row.appendChild(one); }"],
+  ["F07 CSS ::after content string", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named::after{content:\\\"Tap a queue to open it\\\";display:block}\" +"],
+  ["F22 CSS ::before on chips", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::before{content:\\\"Queue: \\\"}\" +"],
+  ["F13 input type=button value", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var ib = document.createElement(\"input\"); ib.type = \"button\"; ib.value = \"Done for now\"; row.appendChild(ib); }"]
 ];
 
 // Drop proofs: remove one code group; the named assert group must fail.
@@ -2311,7 +2448,22 @@ const NQ_DROPS = [
   ["R18 text node after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.appendChild(document.createTextNode(\"forgotten\")); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
   ["R19 append with text after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.append(\"forgotten\"); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
   ["R20 title on the queue row after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.setAttribute(\"title\", \"forgotten\"); } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
-  ["R21 aria-label property after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.ariaLabel = \"forgotten\"; } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"]
+  ["R21 aria-label property after Forget (forgotten)", "queue-login.js", "    namedNote = \"\";\n    if (out.ok && Array.isArray(out.data.queues))", "    namedNote = \"\";\n    Promise.resolve().then(function () { var nb = document.getElementById(\"queue-named\"); if (nb) { nb.ariaLabel = \"forgotten\"; } });\n    if (out.ok && Array.isArray(out.data.queues))", "N1"],
+  ["F17 alert with template literal (N1)", "queue-login.js", "    if (!gone) {", "    if (gone && window.alert) window.alert(`Queue removed.`);\n    if (!gone) {", "N1"],
+  ["F17 alert with template literal (N10)", "queue-login.js", "    if (!gone) {", "    if (gone && window.alert) window.alert(`Queue removed.`);\n    if (!gone) {", "N10"],
+  ["F18 template sentence only at 11 queues (N11)", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 11) { var one = document.createElement(\"p\"); one.textContent = `One more queue fits.`; row.appendChild(one); }", "N11"],
+  ["F18 template sentence only at 11 queues (N10)", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 11) { var one = document.createElement(\"p\"); one.textContent = `One more queue fits.`; row.appendChild(one); }", "N10"],
+  ["F19 document.title template (N1)", "queue-login.js", "  function paintNamed() {\n", "  function paintNamed() {\n    document.title = `Your queues`;\n", "N1"],
+  ["F19 document.title template (N10)", "queue-login.js", "  function paintNamed() {\n", "  function paintNamed() {\n    document.title = `Your queues`;\n", "N10"],
+  ["F20 confirm with template literal (N1)", "queue-login.js", "  async function forgetNamed(id) {\n    if (!queuesOn() || !id || queuesState !== \"ok\" || namedPosting) return;\n", "  async function forgetNamed(id) {\n    if (!queuesOn() || !id || queuesState !== \"ok\" || namedPosting) return;\n    if (window.confirm && !window.confirm(`Forget this queue for good?`)) return;\n", "N1"],
+  ["F20 confirm with template literal (N10)", "queue-login.js", "  async function forgetNamed(id) {\n    if (!queuesOn() || !id || queuesState !== \"ok\" || namedPosting) return;\n", "  async function forgetNamed(id) {\n    if (!queuesOn() || !id || queuesState !== \"ok\" || namedPosting) return;\n    if (window.confirm && !window.confirm(`Forget this queue for good?`)) return;\n", "N10"],
+  ["F21 lowercase sentence only at 11 queues (N11)", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 11) { var one = document.createElement(\"p\"); one.textContent = \"one more queue fits.\"; row.appendChild(one); }", "N11"],
+  ["F21 lowercase sentence only at 11 queues (N10)", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 11) { var one = document.createElement(\"p\"); one.textContent = \"one more queue fits.\"; row.appendChild(one); }", "N10"],
+  ["F07 CSS ::after content string (N1)", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named::after{content:\\\"Tap a queue to open it\\\";display:block}\" +", "N1"],
+  ["F07 CSS ::after content string (N10)", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named::after{content:\\\"Tap a queue to open it\\\";display:block}\" +", "N10"],
+  ["F22 CSS ::before on chips (N1)", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::before{content:\\\"Queue: \\\"}\" +", "N1"],
+  ["F22 CSS ::before on chips (N10)", "queue-login.js", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::before{content:\\\"Queue: \\\"}\" +", "N10"],
+  ["F13 input type=button value (N1)", "queue-login.js", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var ib = document.createElement(\"input\"); ib.type = \"button\"; ib.value = \"Done for now\"; row.appendChild(ib); }", "N1"]
 ];
 
 async function namedQueues() {
