@@ -624,7 +624,7 @@ async function suite(src, liveSyncText, timelineSrc) {
       const plain = stripped.article(id + "@north");
       ok(card && partsOf(card).length === 0 && labelsOf(card).length === 0 && !jobOf(card) && moreLines(card) === 0 && tapsOf(card).all.length === 0, "[gate] " + who + ": " + id + " shows none of Action, History, Input, Output, no labels, no taps");
       ok(card && plain && ser(card) === ser(plain), "[gate] " + who + ": " + id + " is the same card with or without its stored text (DOM equal)");
-      ok(card && JSON.stringify(card.children.map((k) => k.tagName)) === JSON.stringify(["P", "P", "P", "H3", "P", "BUTTON"]) && card.children[card.children.length - 1].textContent === "Show this desk", "[gate] " + who + ": " + id + " keeps main's shape: desk, status, state, title, next line, Show this desk");
+      ok(card && JSON.stringify(card.children.map((k) => k.tagName)) === JSON.stringify(["DIV", "P", "P", "P", "H3", "P", "BUTTON"]) && card.children[0].getAttribute("data-queue-idface") !== null && card.children.filter((k) => k.tagName === "DIV").length === 1 && card.children[card.children.length - 1].textContent === "Show this desk", "[gate] " + who + ": " + id + " keeps main's shape under the ID strip: strip, desk, status, state, title, next line, Show this desk");
     });
     const all = full.articles().map((a) => leafTexts(a).join("\n")).join("\n");
     ["Print 40 flyers", "Flyers are at the shop", HOSTILE_IN, "Sent off the desk", "Which venue?", "Desk AI wrote this draft", "Picked up at the shop", "Stored draft reply"].forEach((x) => ok(all.indexOf(x) < 0, "[gate] " + who + ": stored text " + JSON.stringify(x.slice(0, 24)) + " is not on the Queue"));
