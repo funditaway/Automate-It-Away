@@ -4,7 +4,8 @@
 // only by reading what this returns.
 // actorLabel is left as stored. The card-thread read path redacts that label.
 // actorKind, role, kind, and whoKind stay so the desk can still show who-kind.
-const { isOwner } = require("./_lib");
+const crypto = require("crypto");
+const { isOwner, blobAllowed } = require("./_lib");
 
 const BLANK = {
   from: 1,
@@ -312,10 +313,208 @@ function maskJobsResponse(body, person, people) {
   return copy;
 }
 
+// ---- Custom card faces (C1) ----
+// The face text never rides on a job row. job.faceStamp is server-only (top
+// level, not on pickFields' list, so no body and no hook can set it) and holds
+// { by: owner seat id, h: sha-256 hex, n: raw UTF-8 bytes, ref, share, at }.
+// Every response drops faceStamp (ref included) for every seat. A row carries
+// faceInfo instead: the owner gets { n, h, run: true, share }; a helper gets
+// { n, h, run: false } only when share is "helpers"; anyone else gets nothing.
+// The cap counts raw UTF-8 bytes of the text, not the sealed object.
+const FACE_MAX = 1048576;
+const FACE_DESK_MAX = 250;
+const FACE_KEYS = ["faceHtml", "faceShare", "faceStamp", "faceInfo"];
+const FACE_NAME = /^aia\/faces\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{16}$/;
+const FACE_HOST = /^[a-z0-9-]+\.(public|private)\.blob\.vercel-storage\.com$/;
+
+function hasOwn(node, key) {
+  return !!node && Object.prototype.hasOwnProperty.call(node, key);
+}
+
+function faceBytes(text) {
+  return Buffer.byteLength(String(text), "utf8");
+}
+
+function faceHash(text) {
+  return crypto.createHash("sha256").update(String(text), "utf8").digest("hex");
+}
+
+function faceTextOk(text) {
+  return typeof text === "string" && text.length > 0 && text.indexOf("\u0000") < 0 && faceBytes(text) <= FACE_MAX;
+}
+
+// Production refs are a Blob URL for aia/faces/<uuid>-<hex>; a preview or
+// local run keeps the file driver ("file:aia/faces/..."). Anything else is "".
+function facePathOf(ref) {
+  const s = typeof ref === "string" ? ref : "";
+  if (!s) return "";
+  if (blobAllowed()) {
+    let u = null;
+    try { u = new URL(s); } catch (e) { return ""; }
+    if (u.protocol !== "https:" || u.username || u.password || u.port || u.search || u.hash) return "";
+    if (!FACE_HOST.test(u.hostname)) return "";
+    const name = u.pathname.slice(1);
+    return FACE_NAME.test(name) ? name : "";
+  }
+  const m = /^file:(.+)$/.exec(s);
+  return m && FACE_NAME.test(m[1]) ? m[1] : "";
+}
+
+function faceSeatOpen(p) {
+  return !!(p && p.status !== "pending" && p.status !== "denied" && p.status !== "removed");
+}
+
+function faceOwnerSeat(people, id) {
+  if (typeof id !== "string" || !id) return false;
+  return (people || []).some(function (p) {
+    return p && String(p.id || "") === id && faceSeatOpen(p) && isOwner(p) && !p.deskAi;
+  });
+}
+
+// "owner", "helper" (a helper seat, never family, friend, staff or a desk AI), or "".
+function faceSeat(person) {
+  if (!person || person.deskAi || !faceSeatOpen(person)) return "";
+  if (isOwner(person)) return "owner";
+  if (String(person.role || "").toLowerCase() === "helper") return "helper";
+  return "";
+}
+
+function faceStampOk(stamp, people) {
+  if (!stamp || typeof stamp !== "object" || Array.isArray(stamp)) return false;
+  if (!faceOwnerSeat(people, stamp.by)) return false;
+  if (typeof stamp.h !== "string" || !/^[0-9a-f]{64}$/.test(stamp.h)) return false;
+  if (!Number.isInteger(stamp.n) || stamp.n < 1 || stamp.n > FACE_MAX) return false;
+  if (stamp.share !== "" && stamp.share !== "helpers") return false;
+  return !!facePathOf(stamp.ref);
+}
+
+function faceInfoFor(stamp, person, people) {
+  if (!faceStampOk(stamp, people)) return null;
+  const seat = faceSeat(person);
+  if (seat === "owner") return { n: stamp.n, h: stamp.h.slice(0, 16), run: true, share: stamp.share };
+  if (seat === "helper" && stamp.share === "helpers") return { n: stamp.n, h: stamp.h.slice(0, 16), run: false };
+  return null;
+}
+
+// The opened object must name this job, this seat, this path, this hash and
+// this size, and its text must hash and measure the same. Else null.
+function faceRecordText(rec, stamp, jobId, name) {
+  if (!rec || typeof rec !== "object" || Array.isArray(rec) || rec.aia !== "aia-face-1") return null;
+  if (!stamp || rec.job !== jobId || rec.by !== stamp.by || rec.path !== name || !name) return null;
+  if (!faceTextOk(rec.face)) return null;
+  const n = faceBytes(rec.face);
+  const h = faceHash(rec.face);
+  if (n !== stamp.n || rec.n !== n || h !== stamp.h || rec.h !== h) return null;
+  return rec.face;
+}
+
+const FACE_GAP = "[\\s\\x00-\\x1f]*";
+function faceSpaced(word) {
+  return word.split("").join(FACE_GAP);
+}
+const FACE_SCHEME = new RegExp("(?:" + faceSpaced("java") + "|" + faceSpaced("vb") + ")" + FACE_GAP + faceSpaced("script") + FACE_GAP + ":", "gi");
+const FACE_DATA = new RegExp(faceSpaced("data") + FACE_GAP + ":" + FACE_GAP + "(?:text\\/html|image\\/svg|application\\/|text\\/xml|text\\/javascript)", "gi");
+const FACE_TAGS = /<\s*\/?\s*(?:iframe|frameset|frame|object|embed|applet|form|meta|base|link|portal)\b[^>]*>?/gi;
+const FACE_ON = /([\s"'\/`])on([a-z]+)([\s\x00-\x1f]*=)/gi;
+
+// Numeric and a few named references that spell letters, digits, ":" or "/"
+// read the same once decoded, so a scheme or handler can't hide behind them.
+function faceDecode(s) {
+  return s.replace(/&#(?:[xX]([0-9a-fA-F]{1,6})|(\d{1,7}));?/g, function (m, hex, dec) {
+    const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+    if (!(cp >= 0 && cp <= 0x10ffff)) return m;
+    const ch = String.fromCodePoint(cp);
+    return /^[A-Za-z0-9:\/\t\n\r ]$/.test(ch) ? ch : m;
+  }).replace(/&(colon|tab|newline|sol);?/gi, function (m, name) {
+    return { colon: ":", tab: "\t", newline: "\n", sol: "/" }[name.toLowerCase()];
+  });
+}
+
+function faceDirty(s) {
+  const d = faceDecode(s);
+  return /<\s*\/?\s*(?:script|iframe|frameset|frame|object|embed|applet|form|meta|base|link|portal)\b/i.test(d)
+    || /[\s"'\/`]on[a-z]+[\s\x00-\x1f]*=/i.test(d)
+    || new RegExp(FACE_SCHEME.source, "i").test(d)
+    || new RegExp(FACE_DATA.source, "i").test(d);
+}
+
+// The helper copy: markup and CSS, no script text. Not the boundary (the
+// helper frame is sandbox="" with script-src 'none'); it keeps the owner's
+// code off a helper's phone. Repeats until nothing changes; null if still dirty.
+function faceScriptsOff(html) {
+  let s = String(html == null ? "" : html);
+  for (let pass = 0; pass < 12; pass++) {
+    const before = s;
+    s = faceDecode(s);
+    s = s.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+    s = s.replace(/<!\[CDATA\[[\s\S]*?(?:\]\]>|$)/gi, "");
+    s = s.replace(/<\s*script\b[\s\S]*?(?:<\s*\/\s*script[^>]*>|$)/gi, "");
+    s = s.replace(FACE_TAGS, "");
+    s = s.replace(FACE_ON, "$1data-off-$2$3");
+    s = s.replace(FACE_SCHEME, "");
+    s = s.replace(FACE_DATA, "");
+    if (s === before) break;
+  }
+  return faceDirty(s) ? null : s;
+}
+
+// Copy-on-write walk: any object carrying faceStamp loses it (faceInfo by
+// seat instead), and any custom block loses the face keys. Input is never written.
+function maskFaces(node, person, people, depth) {
+  const d = depth || 0;
+  if (!node || typeof node !== "object" || d > 24) return node;
+  if (Array.isArray(node)) {
+    let changed = false;
+    const list = node.map(function (item) {
+      const next = maskFaces(item, person, people, d + 1);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? list : node;
+  }
+  let out = node;
+  function own() {
+    if (out === node) out = Object.assign({}, node);
+    return out;
+  }
+  if (hasOwn(node, "faceStamp")) {
+    const info = faceInfoFor(node.faceStamp, person, people);
+    delete own().faceStamp;
+    if (info) out.faceInfo = info;
+    else delete out.faceInfo;
+  }
+  const c = node.custom;
+  if (c && typeof c === "object" && !Array.isArray(c) && FACE_KEYS.some(function (k) { return hasOwn(c, k); })) {
+    const copy = Object.assign({}, c);
+    FACE_KEYS.forEach(function (k) { delete copy[k]; });
+    own().custom = copy;
+  }
+  Object.keys(out).forEach(function (k) {
+    const v = out[k];
+    if (!v || typeof v !== "object") return;
+    const next = maskFaces(v, person, people, d + 1);
+    if (next !== v) own()[k] = next;
+  });
+  return out;
+}
+
 module.exports = {
   seatSeesNames,
   maskJob,
   maskText,
   maskNeeds,
-  maskJobsResponse
+  maskJobsResponse,
+  FACE_MAX,
+  FACE_DESK_MAX,
+  FACE_KEYS,
+  faceBytes,
+  faceHash,
+  faceTextOk,
+  facePathOf,
+  faceSeat,
+  faceStampOk,
+  faceInfoFor,
+  faceRecordText,
+  faceScriptsOff,
+  maskFaces
 };

@@ -51,7 +51,7 @@ const PIN = {
   "api/_engine.js": "df0441d3300b0ba4550bcc627a8c45346a1608b8",
   "api/_grok.js": "9bfc353d37edf476dd6145965c569dccd6e4a141",
   "api/_handoff.js": "d38aef2cc068cf810b7932413a929c786f2e2fe2",
-  "api/_job-mask.js": "b34fb96e24646bcc88c3e9453d8a7c638266a132",
+  "api/_job-mask.js": "4170540820c1e927f72c898449eb8900af332e2b",
   "api/_lib.js": "706ce49878eedd29245f7d7fe2775833bf063e2f",
   "api/_packs.js": "df4f4fe32ded262ead7a12d28e4eb0f9ff718c75",
   "api/_plans.js": "1fc8a398ea714523ae4ff1972f3b0791632ddd5c",
@@ -61,7 +61,7 @@ const PIN = {
   "api/auth.js": "bfbb57545da2f16eeebab70f1f401675f5557cd3",
   "api/health.js": "1e2835f35a62a7a1148cfc20d468a54962e84726",
   "api/hook.js": "88ad0ee02c70d32c2bec6a8280350a89cbd76608",
-  "api/jobs.js": "c33d8a49587cf8928b4bd92ac921e3c5b435c63b",
+  "api/jobs.js": "84249b9e0a726e7faa1662b2384a0eab31894980",
   "api/migrate-uploads.js": "a9a47cd366c5b5cf8afcb934c027f1dfe1edf3dc",
   "api/rules.js": "fce01c38e279ae7e4ae4c9fa64077f2db75056e9",
   "api/queues.js": "4ff18579624402fc3c88481165eea697c860d4b8"

@@ -1,4 +1,7 @@
 const { dropCannedSeeds, hasCannedSeeds } = require("./_drop-seed");
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 const { cors, mem, log, save, ready, readyRead, slugify, queueSession, PROVIDERS, readBody, deskSeat, isOwner, ensureRules, defaultRules, ensureNouns, defaultNouns, widgetCount, moneyWaitOf, moneyNeedsOwner, ensurePeople, publicPerson, ruleWantsOwner, ruleWantsStop, ruleWhy, pipeWroteBack, hookUrl } = require("./_lib");
 const { pickFields, mergeFields, slugField, ensureFields, addTalk, makeCapturedJob, makeFanOutJobs, holdCapturedJob, applyImplement } = require("./_fields");
 const { qualifyJob, recommend, icsOf, runWorkspace, markFlow, applyRules, thenAfterYes } = require("./_engine");
@@ -123,7 +126,7 @@ function presentJob(j, person) {
   const view = function (entry) { return talk.readTalk(entry, { redact: redact }); };
   if (Array.isArray(out.thread)) out.thread = out.thread.map(view);
   if (Array.isArray(out.replies)) out.replies = out.replies.map(view);
-  return out;
+  return jobMask.maskFaces(out, person, people);
 }
 function tagQueueJob(card, slug) {
   return Object.assign({}, card, { slug: slug, desk: slug });
@@ -334,6 +337,221 @@ function findBuildLogJob(workspace, pr, head) {
   }) || null;
 }
 
+// ---- Custom card faces (C1) ----
+// The text lives in its own object, never on the job row: production writes it
+// sealed (blobSeal, application/json) with blobPutAt at aia/faces/<uuid>-<hex>;
+// a preview or local run keeps upload.js's file fallback (blobPutAt has none off production).
+// Only this file writes job.faceStamp. Errors are codes only.
+const FACE_MERGE = { kill: 1, qualify: 1, reply: 1, fill: 1, ship: 1 };
+// Same off-production fallback as api/upload.js dir(): AIA_UPLOAD_DIR or /tmp/aia-uploads.
+function faceDir() {
+  return path.join(process.env.AIA_UPLOAD_DIR || path.join("/tmp", "aia-uploads"), "aia-faces");
+}
+function faceFile(name) {
+  return path.join(faceDir(), path.basename(name));
+}
+function faceCount(workspace) {
+  return (mem.jobs || []).filter((j) => j && j.workspace === workspace && j.faceStamp).length;
+}
+// custom without the face keys. The body itself is not written.
+function faceBodyClean(body) {
+  const c = body && body.custom;
+  if (!c || typeof c !== "object" || Array.isArray(c)) return body;
+  if (!jobMask.FACE_KEYS.some((k) => Object.prototype.hasOwnProperty.call(c, k))) return body;
+  const custom = Object.assign({}, c);
+  jobMask.FACE_KEYS.forEach((k) => { delete custom[k]; });
+  return Object.assign({}, body, { custom: custom });
+}
+// What a body asks of the face. A seat that is not the owner is ignored (the
+// rest of its change still lands). Checked before anything is written.
+function faceAsk(body, person, job, workspace) {
+  const c = body && body.custom && typeof body.custom === "object" && !Array.isArray(body.custom) ? body.custom : null;
+  const hasHtml = !!c && Object.prototype.hasOwnProperty.call(c, "faceHtml");
+  const hasShare = !!c && Object.prototype.hasOwnProperty.call(c, "faceShare");
+  if (!hasHtml && !hasShare) return { none: true };
+  if (jobMask.faceSeat(person) !== "owner") return { ignore: true };
+  if (!person.id) return { error: [403, "face_seat"] };
+  const ask = {};
+  if (hasHtml) {
+    const text = c.faceHtml;
+    if (text === "") ask.clear = true;
+    else if (typeof text !== "string" || text.indexOf("\u0000") >= 0) return { error: [400, "face_bad"] };
+    else if (jobMask.faceBytes(text) > jobMask.FACE_MAX) return { error: [413, "face_too_big"] };
+    else ask.text = text;
+  }
+  if (hasShare) {
+    if (c.faceShare !== "" && c.faceShare !== "helpers") return { error: [400, "face_bad"] };
+    if (!ask.clear) ask.share = c.faceShare;
+  }
+  const had = !!(job && job.faceStamp);
+  if (ask.text && !had && faceCount(workspace) >= jobMask.FACE_DESK_MAX) return { error: [409, "faces_full"] };
+  if (ask.share !== undefined && !ask.text && !had) {
+    if (job) return { error: [409, "face_none"] };
+    delete ask.share;
+  }
+  return ask;
+}
+async function faceWrite(text, jobId, by) {
+  const lib = require("./_lib");
+  const name = "aia/faces/" + crypto.randomUUID() + "-" + crypto.randomBytes(8).toString("hex");
+  const h = jobMask.faceHash(text);
+  const n = jobMask.faceBytes(text);
+  const rec = JSON.stringify({ aia: "aia-face-1", job: jobId, by: by, h: h, n: n, path: name, face: text });
+  if (lib.blobAllowed()) {
+    const sealed = lib.blobSeal(rec);
+    let wrap = null;
+    try { wrap = JSON.parse(sealed); } catch (e) { wrap = null; }
+    if (!wrap || wrap.aia !== "aia-blob-1") throw new Error("face_seal");
+    const put = await lib.blobPutAt(name, sealed, { contentType: "application/json", addRandomSuffix: false, allowOverwrite: false });
+    const ref = put && put.url;
+    if (jobMask.facePathOf(ref) !== name) {
+      if (ref) { try { await lib.blobDel(ref); } catch (e) {} }
+      throw new Error("face_ref");
+    }
+    return { ref: ref, h: h, n: n };
+  }
+  fs.mkdirSync(faceDir(), { recursive: true });
+  fs.writeFileSync(faceFile(name), rec, { flag: "wx" });
+  return { ref: "file:" + name, h: h, n: n };
+}
+async function faceBlobText(ref) {
+  const lib = require("./_lib");
+  const { get } = require("@vercel/blob");
+  const access = /\.public\.blob\./i.test(ref) ? "public" : "private";
+  const tries = [lib.blobAuthOpts()];
+  if (lib.blobToken()) tries.push({ token: lib.blobToken() });
+  let last = null;
+  for (let i = 0; i < tries.length; i++) {
+    try {
+      const got = await get(ref, Object.assign({ access: access, useCache: false }, tries[i]));
+      if (!got) return null;
+      const status = got.statusCode || got.status;
+      if (status && status !== 200) return null;
+      const stream = got.stream || (got.blob && got.blob.body);
+      if (!stream) return null;
+      if (typeof stream.text === "function") return await stream.text();
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+      return Buffer.concat(chunks).toString("utf8");
+    } catch (e) {
+      last = e;
+    }
+  }
+  if (last) throw last;
+  return null;
+}
+// Fail closed: any read error, unsealed production object, or mismatch is null.
+async function faceRead(stamp, jobId) {
+  const lib = require("./_lib");
+  const name = jobMask.facePathOf(stamp && stamp.ref);
+  if (!name) return null;
+  let raw = null;
+  try {
+    if (lib.blobAllowed()) {
+      raw = await faceBlobText(stamp.ref);
+      let wrap = null;
+      try { wrap = JSON.parse(String(raw || "")); } catch (e) { wrap = null; }
+      if (!wrap || wrap.aia !== "aia-blob-1") return null;
+      raw = lib.blobOpen(raw);
+    } else {
+      raw = fs.readFileSync(faceFile(name), "utf8");
+    }
+  } catch (e) {
+    return null;
+  }
+  let rec = null;
+  try { rec = JSON.parse(String(raw || "")); } catch (e) { return null; }
+  return jobMask.faceRecordText(rec, stamp, jobId, name);
+}
+async function faceDelete(ref) {
+  const lib = require("./_lib");
+  if (lib.blobAllowed()) return lib.blobDel(ref);
+  const name = jobMask.facePathOf(ref);
+  if (!name) throw new Error("face_ref");
+  try { fs.unlinkSync(faceFile(name)); } catch (e) { if (!e || e.code !== "ENOENT") throw e; }
+  return { ok: true };
+}
+async function faceDropQuiet(ref) {
+  try { await faceDelete(ref); return true; } catch (e) { return false; }
+}
+function faceRefuse(res, code, error) {
+  return res.status(code).json({ ok: false, error: error });
+}
+// Writes the new object before anything on the card changes. A failed write
+// leaves the card as it was.
+async function faceStage(res, job, person, ask) {
+  if (!ask || !ask.text || ask.staged) return true;
+  try {
+    ask.staged = await faceWrite(ask.text, job.id, String(person.id));
+  } catch (e) {
+    faceRefuse(res, 503, "face_store");
+    return false;
+  }
+  return true;
+}
+// The one guarded merge for every mergeFields site. Face keys never reach
+// custom. Only the owner moves job.faceStamp. A replaced or removed object is
+// deleted only after the new stamp is saved, so a failed delete leaves at most
+// an unreferenced object, never a stamp that points at nothing.
+async function faceMerge(res, job, body, person, ask) {
+  if (!(await faceStage(res, job, person, ask))) return false;
+  mergeFields(job, faceBodyClean(body));
+  if (!ask || ask.none || ask.ignore) return true;
+  const old = job.faceStamp || null;
+  let next = old;
+  if (ask.clear) next = null;
+  else if (ask.staged) {
+    next = { by: String(person.id), h: ask.staged.h, n: ask.staged.n, ref: ask.staged.ref, share: ask.share !== undefined ? ask.share : (old && old.share === "helpers" ? "helpers" : ""), at: new Date().toISOString() };
+  } else if (ask.share !== undefined && old) next = Object.assign({}, old, { share: ask.share });
+  if (next) job.faceStamp = next;
+  else delete job.faceStamp;
+  const gone = old && old.ref && (!next || next.ref !== old.ref) ? old.ref : "";
+  if (!gone) return true;
+  if (!(await save())) {
+    job.faceStamp = old;
+    if (ask.staged) await faceDropQuiet(ask.staged.ref);
+    faceRefuse(res, 503, "face_store");
+    return false;
+  }
+  await faceDropQuiet(gone);
+  return true;
+}
+function faceSend(res, code, body, cache) {
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", cache ? "private, max-age=3600" : "private, no-store");
+  return res.status(code).end(JSON.stringify(body));
+}
+// GET /api/jobs?face=<id>[&h=<16 hex>]. A password aia_session with an open
+// seat on this desk only: PIN, a desk-code session, and a stranger get the same
+// 404 as a missing card. The owner gets the text; a helper gets the scripts-off
+// copy only when the owner picked Show to helpers. JSON with nosniff, never HTML.
+async function readFace(req, res, workspace) {
+  const none = () => faceSend(res, 404, { ok: false, error: "not_found" }, false);
+  if (!workspace) return none();
+  const session = queueSession(req);
+  if (!session) return none();
+  const found = deskSeat(queueReq(req, workspace), workspace);
+  if (!found || !found.workspace || found.workspace.slug !== workspace || !queueSeatOk(found, session)) return none();
+  const seat = jobMask.faceSeat(found.person);
+  if (!seat) return none();
+  const id = String(req.query.face == null ? "" : req.query.face);
+  const job = (mem.jobs || []).find((j) => j && j.id === id && j.workspace === workspace);
+  if (!job) return none();
+  const stamp = job.faceStamp;
+  if (!jobMask.faceStampOk(stamp, found.workspace.people || [])) return none();
+  if (seat !== "owner" && stamp.share !== "helpers") return none();
+  const h = stamp.h.slice(0, 16);
+  const want = req.query.h == null ? "" : String(req.query.h);
+  if (want && want !== h) return none();
+  const text = await faceRead(stamp, job.id);
+  if (text == null) return none();
+  if (seat === "owner") return faceSend(res, 200, { ok: true, html: text, h: h, n: stamp.n, run: true, share: stamp.share }, !!want);
+  const copy = jobMask.faceScriptsOff(text);
+  if (copy == null) return none();
+  return faceSend(res, 200, { ok: true, html: copy, h: h, run: false }, !!want);
+}
+
 module.exports = async function handler(req, res) {
   cors(res);
   if (req.method === "OPTIONS") return res.status(204).end();
@@ -345,6 +563,7 @@ module.exports = async function handler(req, res) {
   await ready();
   if (hasCannedSeeds(mem)) require("./_lib").quietFill(function () { dropCannedSeeds(mem); });
   const workspace = namedWorkspace(req);
+  if (req.method === "GET" && req.query && req.query.face != null) return readFace(req, res, workspace);
   if (!workspace) return res.status(400).json({ error: "Open a desk first." });
   const found = deskSeat(req, workspace);
   const shop = found.workspace;
@@ -353,7 +572,8 @@ module.exports = async function handler(req, res) {
   // Owner seats and strangers are unchanged. The stored row is not written.
   const sendJson = res.json.bind(res);
   res.json = function (body) {
-    return sendJson(jobMask.maskJobsResponse(body, person, shop && shop.people));
+    const people = (shop && shop.people) || [];
+    return sendJson(jobMask.maskFaces(jobMask.maskJobsResponse(body, person, shop && shop.people), person, people));
   };
 
   if (req.method === "GET") {
@@ -429,9 +649,12 @@ module.exports = async function handler(req, res) {
       if (!shop) return res.status(404).json({ ok: false, error: "No desk with that name. Open one first." });
       // A signed-in seat captures as itself: who tapped is the session's seat, never the name in the body.
       // A stranger's drop (no seat) keeps the name it sent, as before.
-      const capBody = person ? Object.assign({}, body, { whoTapped: actorName(person, {}) }) : body;
+      const capClean = faceBodyClean(body);
+      const capBody = person ? Object.assign({}, capClean, { whoTapped: actorName(person, {}) }) : capClean;
       const capActor = seatActor(person, shop, capBody);
       if (refuseActor(res, body, capActor)) return;
+      const capFace = faceAsk(body, person, null, workspace);
+      if (capFace.error) return faceRefuse(res, capFace.error[0], capFace.error[1]);
       const jobs = makeFanOutJobs(workspace, shop, capBody, capActor);
       if (person) jobs.forEach((j) => { j.whoTapped = actorName(person, {}); j.whoTappedId = actorId(person); });
       const incomingCites = normalizeCites(body.citations || []);
@@ -457,6 +680,10 @@ module.exports = async function handler(req, res) {
         addTalk(job, "desk", job.why || "In the queue.", "rec", talk.aiActor("desk"));
       }
       const lead = jobs[0];
+      if (capFace.text) {
+        if (!(await faceStage(res, lead, person, capFace))) return;
+        lead.faceStamp = { by: String(person.id), h: capFace.staged.h, n: capFace.staged.n, ref: capFace.staged.ref, share: capFace.share === "helpers" ? "helpers" : "", at: new Date().toISOString() };
+      }
       for (let i = jobs.length - 1; i >= 0; i--) mem.jobs.unshift(jobs[i]);
       const inboxText = jobs.length > 1
         ? (jobs.length + " cards · " + ((lead.custom && lead.custom.dropHeading) || lead.title))
@@ -709,11 +936,13 @@ module.exports = async function handler(req, res) {
     if (refuseActor(res, body, actor)) return;
     const job = mem.jobs.find((j) => j.id === body.id && j.workspace === workspace);
     if (!job) return res.status(404).json({ error: "Job not found" });
+    const face = FACE_MERGE[action] ? faceAsk(body, person, job, workspace) : { none: true };
+    if (face.error) return faceRefuse(res, face.error[0], face.error[1]);
     if (action === "kill") {
       if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never Stop. A person taps Kill.", never: ais.NEVER.slice(), job });
       if (shop && !isOwner(person)) return res.status(403).json({ ok: false, error: "Only the owner can Stop a live job.", job });
       if (!body.confirm) return res.status(409).json({ ok: false, error: "Kill needs a second tap from the owner.", job });
-      mergeFields(job, body);
+      if (!(await faceMerge(res, job, body, person, face))) return;
       job.status = "killed";
       markFlow(job, "kill");
       job.killReason = body.killReason || job.killReason || "Owner kill";
@@ -725,7 +954,7 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({ ok: true, job });
     }
     if (action === "qualify") {
-      mergeFields(job, body);
+      if (!(await faceMerge(res, job, body, person, face))) return;
       qualifyJob(job, shop);
       if (body.why) job.why = body.why;
       const grok = await grokRecommend(job, shop, workspace);
@@ -760,6 +989,7 @@ module.exports = async function handler(req, res) {
       if (!person) return res.status(403).json({ ok: false, error: "Open this desk to reply.", job });
       const text = String(body.text || body.notes || body.reply || "").trim();
       if (!text) return res.status(400).json({ error: "Type a reply on the card." });
+      if (!(await faceStage(res, job, person, face))) return;
       const said = talk.talkEntry({
         actorKind: actor.actorKind,
         actorLabel: actor.actorLabel,
@@ -778,7 +1008,7 @@ module.exports = async function handler(req, res) {
         output: ""
       }]).slice(-20);
       applyImplement(job, shop, { implement: text, notes: text });
-      if (body.custom && typeof body.custom === "object") mergeFields(job, body);
+      if (body.custom && typeof body.custom === "object" && !(await faceMerge(res, job, body, person, face))) return;
       const wasWaiting = String(job.waitingOn || "").toLowerCase();
       qualifyJob(job, shop);
       const miss = missingOf(job);
@@ -811,7 +1041,7 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({ ok: true, job });
     }
     if (action === "fill") {
-      mergeFields(job, body);
+      if (!(await faceMerge(res, job, body, person, face))) return;
       clock.applyClock(job, body);
       if (!job.custom) job.custom = {};
       if (body.key) job.custom[slugField(body.key)] = body.value == null ? "" : String(body.value).slice(0, 200);
@@ -855,7 +1085,7 @@ module.exports = async function handler(req, res) {
     }
     if (action === "ship") {
       if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never Yes themselves. No silent money or mail. A person taps Yes.", never: ais.NEVER.slice(), job });
-      mergeFields(job, body);
+      if (!(await faceMerge(res, job, body, person, face))) return;
       const amount = Number(body.amount || job.amount || job.ask || 0);
       const rules = shop ? ensureRules(shop) : [];
       const holdAt = shop ? moneyWaitOf(rules) : null;
