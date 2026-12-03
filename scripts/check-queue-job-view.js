@@ -3,7 +3,7 @@ require("./_env-guard");
 // Job view on a Running card in the signed-in Queue (queue-login.js, screen only).
 // - A Running card shows its job in four parts, in this order: Action, History, Input, Output.
 //   Each part reads only fields the card already stores. A part with nothing to show is left out,
-//   label included. Labels are exactly "Action", "History", "Input", "Output".
+//   label included. Labels are exactly "Action", "History", "Drops", "Output".
 // - History is the last 3 rows of AIACardTimeline.events(card), oldest first, with the card
 //   timeline's own row words. More than 3 rows adds "Showing the last 3. The rest are in History."
 //   No timeline helper on the page: no History, no made-up rows.
@@ -258,7 +258,7 @@ function tapsOf(card) {
 const ALLOW_SHA = "8fa25af04b45fae638cef43476e4fcd39f2e648ee1ec8a8a401dce3bcf0cb59e";
 const ALLOW_BYTES = 712;
 const PART_ORDER = ["action", "history", "input", "output"];
-const PART_LABEL = { action: "Action", history: "History", input: "Input", output: "Output" };
+const PART_LABEL = { action: "Action", history: "History", input: "Drops", output: "Output" };
 const MORE = "Showing the last 3. The rest are in History.";
 function allowBlock(text) {
   const a = text.indexOf("function allowedLiveCall(c) {");
@@ -454,11 +454,12 @@ async function realServer() {
 
 async function suite(src, liveSyncText, timelineSrc) {
   // ---------- 1. words, source shape ----------
-  const consts = { PART_ACTION: "Action", PART_HISTORY: "History", PART_INPUT: "Input", PART_OUTPUT: "Output", HISTORY_MORE: MORE };
+  const consts = { PART_ACTION: "Action", PART_HISTORY: "History", PART_INPUT: "Drops", PART_OUTPUT: "Output", HISTORY_MORE: MORE };
   Object.keys(consts).forEach((k) => {
     const m = src.match(new RegExp("^\\s*var " + k + " = \"([^\"]*)\";$", "m"));
     ok(m && m[1] === consts[k], "[words] " + k + " is exactly " + JSON.stringify(consts[k]) + (m ? "" : " (missing)"));
   });
+  ok(!/"Input"/.test(src), "[words] the word \"Input\" is not on screen any more: the label is \"Drops\"");
   const lits = src.match(/"(?:[^"\\\n]|\\.)*"/g) || [];
   const bad = lits.filter((l) => /terminal|control[ -]?cent(er|re)|\bHOLD\b|secure|bank-grade|unhackable/i.test(l) || l === '"No input."' || l === '"No output."' || l === '"Nothing yet."' || /Waiting for a result|Nothing sent yet/.test(l));
   ok(!bad.length, "[words] no terminal / control center / HOLD / secure, and no \"No input.\" / \"No output.\" / \"Nothing yet.\" / invented waiting line in queue-login.js strings (" + bad.slice(0, 3).join(", ") + ")");
@@ -579,7 +580,7 @@ async function suite(src, liveSyncText, timelineSrc) {
   ok(JSON.stringify((historyRows(three) || []).map((r) => r.quote)) === JSON.stringify(["one", "two", "three-new"]) && moreLines(three) === 1, "[live] a new thread row repaints History (last 3, now with the more-than-3 line)");
   ok(jobOf(three) !== threeJob, "[live] the changed job view was rebuilt");
   ok(partText(p.article("run_full@north"), "output") === "Flyers moved to 6pm" && jobOf(p.article("run_full@north")) !== fullJob, "[live] a changed draft repaints Output");
-  ok(partText(p.article("run_bare@north"), "input") === "Bare now has notes" && labelsOf(p.article("run_bare@north")).join(",") === "Action,Input", "[live] a card that gains notes gains Input and its label");
+  ok(partText(p.article("run_bare@north"), "input") === "Bare now has notes" && labelsOf(p.article("run_bare@north")).join(",") === "Action,Drops", "[live] a card that gains notes gains Input and its label");
   const bareKids = p.article("run_bare@north").children;
   ok(bareKids.indexOf(jobOf(p.article("run_bare@north"))) === bareKids.length - 2 && bareKids[bareKids.length - 1].getAttribute("data-queue-desk") !== null, "[live] the new job view sits just above Show this desk");
   ok(p.article("run_five@north") === keepCard && jobOf(keepCard) === keepJob, "[live] an unchanged card keeps the same job view node");
@@ -680,7 +681,8 @@ const MUTANTS = [
   ["\"Waiting for a result\" as Output", "mutant", [[Q, '    return firstText(j, [j.draft, ai, j.followNote, lastTalk(j, "rec")]);', '    return firstText(j, [j.draft, ai, j.followNote, lastTalk(j, "rec")]) || "Waiting for a result";']]],
   ["Input and Output swapped in order", "mutant", [[Q, '    if (p.input) jobLine(wrap.appendChild(jobPart("input", PART_INPUT)), "queue-part-text", p.input);\n    if (p.output) jobLine(wrap.appendChild(jobPart("output", PART_OUTPUT)), "queue-part-text", p.output);', '    if (p.output) jobLine(wrap.appendChild(jobPart("output", PART_OUTPUT)), "queue-part-text", p.output);\n    if (p.input) jobLine(wrap.appendChild(jobPart("input", PART_INPUT)), "queue-part-text", p.input);']]],
   ["History moved after Output", "mutant", [[Q, "      wrap.appendChild(hist);\n    }", "      wrap.lateHist = hist;\n    }"], [Q, "    return wrap;\n  }\n  function cardFor(", "    if (wrap.lateHist) wrap.appendChild(wrap.lateHist);\n    return wrap;\n  }\n  function cardFor("]]],
-  ["label words changed (Input)", "mutant", [[Q, 'var PART_INPUT = "Input";', 'var PART_INPUT = "Inputs";']]],
+  ["label reverted to Input", "mutant", [[Q, 'var PART_INPUT = "Drops";', 'var PART_INPUT = "Input";']]],
+  ["label words changed (Drops)", "mutant", [[Q, 'var PART_INPUT = "Drops";', 'var PART_INPUT = "Drop";']]],
   ["label words changed (History)", "mutant", [[Q, 'var PART_HISTORY = "History";', 'var PART_HISTORY = "Control center history";']]],
   ["Input from the title", "mutant", [[Q, "if (t && t !== title) return jobClip(t);", "if (t) return jobClip(t);"], [Q, '    return firstText(j, [j.notes, why, lastTalk(j, "ask")]);', '    return firstText(j, [j.notes, why, lastTalk(j, "ask"), j.title]);']]],
   ["\"Captured.\" shown as Input", "mutant", [[Q, 'if (why === "Captured." || why === "Captured") why = "";', ""]]],

@@ -253,7 +253,7 @@ function tapsOf(card) {
 const ALLOW_SHA = "8fa25af04b45fae638cef43476e4fcd39f2e648ee1ec8a8a401dce3bcf0cb59e";
 const ALLOW_BYTES = 712;
 const PART_ORDER = ["action", "history", "input", "output"];
-const PART_LABEL = { action: "Action", history: "History", input: "Input", output: "Output" };
+const PART_LABEL = { action: "Action", history: "History", input: "Drops", output: "Output" };
 const MORE = "Showing the last 3. The rest are in History.";
 function allowBlock(text) {
   const a = text.indexOf("function allowedLiveCall(c) {");

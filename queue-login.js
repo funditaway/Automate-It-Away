@@ -275,7 +275,7 @@
   // fields the card already stores, as plain text. A part with nothing to show is left out, label too.
   var PART_ACTION = "Action";
   var PART_HISTORY = "History";
-  var PART_INPUT = "Input";
+  var PART_INPUT = "Drops";
   var PART_OUTPUT = "Output";
   var HISTORY_MORE = "Showing the last 3. The rest are in History.";
   var RUNNING_STOP = ". Stop closes this card. It can't take back anything already sent.";
