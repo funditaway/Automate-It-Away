@@ -261,12 +261,20 @@
 
   // After a save, a forget or a fresh list: the open queue follows what the account holds now
   // (a new name, " 2", other desks), or goes back to All desks when it is gone.
+  function sameQueueName(a, b) {
+    return String(a || "").toLowerCase() === String(b || "").toLowerCase();
+  }
+
+  function sameDeskSet(a, b) {
+    return (a || []).slice().sort().join("\n") === (b || []).slice().sort().join("\n");
+  }
+
   function syncOpenQueue() {
     if (!openQueue || queuesState !== "ok") return;
     var now = queueById(openQueue.id);
     if (!now) { selectDesk(""); return; }
-    var sameDesks = now.slugs.join(",") === openQueue.slugs.join(",");
-    if (sameDesks && now.name === openQueue.name) return;
+    var sameDesks = sameDeskSet(now.slugs, openQueue.slugs);
+    if (sameDesks && sameQueueName(now.name, openQueue.name)) return;
     openQueue = now;
     mode = "q:" + now.id;
     if (!sameDesks) writeQueueUrl(now);
@@ -809,7 +817,7 @@
     if (!name) { showNameError("name"); return; }
     if (!slugs.length) { showNameError("desks"); return; }
     var same = null;
-    savedQueues().forEach(function (q) { if (!same && q.name.toLowerCase() === name.toLowerCase()) same = q; });
+    savedQueues().forEach(function (q) { if (!same && sameQueueName(q.name, name)) same = q; });
     if (!same && savedQueues().length >= QUEUE_CAP) { showNameError("full"); return; }
     var body = { action: "save", name: name, desks: slugs };
     if (same) body.id = same.id;

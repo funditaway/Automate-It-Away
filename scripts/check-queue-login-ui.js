@@ -1318,6 +1318,13 @@ async function nqGroups(srcs) {
     const last = bodyOf(s.qcalls("POST").slice(-1)[0] || {}) || {};
     if (last.id !== "q3") add("N2", "same name must send that queue's id, sent " + JSON.stringify(last));
     if (rows.length !== 12 || !rows.some(function (r) { return r.name === "set 3" && r.desks.join(",") === "east"; })) add("N2", "same name at the cap must update that queue, not refuse or add");
+    // Same-name detection ignores case: "SET 3" is still Set 3, even at the cap.
+    const cased = await nqPage(srcs, { server: nqSeed(12) });
+    await nqSave(cased, "SET 3", ["north", "south"]);
+    const cLast = bodyOf(cased.qcalls("POST").slice(-1)[0] || {}) || {};
+    if (cLast.id !== "q3") add("N2", "same name must ignore case and send that queue's id, sent " + JSON.stringify(cLast));
+    if (cased.rows().length !== 12) add("N2", "a same name with different case was added as a 13th queue");
+    if (cased.errText() === AQ_FULL) add("N2", "a same name with different case was refused as full");
   });
 
   // N3 blank name, zero desks, Cancel, and clipping are refused or tidied before anything is sent.
@@ -1665,6 +1672,17 @@ async function nqGroups(srcs) {
     // The account cuts names at 40 (api/queues.js L9, L93-96); an over-long row is still cut on screen.
     const long = await nqPage(srcs, { server: [{ id: "ql", name: "L".repeat(60), desks: ["north"] }] });
     if (!long.chips()[0] || long.chips()[0].textContent !== "L".repeat(40)) add("A5", "an over-long account name was not cut to 40");
+    // Names collapse inner whitespace to one space (phone move, account rows, and a typed save).
+    const ws = await nqPage(srcs, { local: { aia_queues: JSON.stringify([{ id: "pw", name: "Front    counter", slugs: ["north"] }]) } });
+    const wb = bodyOf(ws.qcalls("POST")[0] || {}) || {};
+    if (wb.name !== "Front counter") add("A5", "spaces in a phone name were not collapsed: " + JSON.stringify(wb.name));
+    const w2 = await nqPage(srcs, { server: [{ id: "qw", name: "Back    room", desks: ["north"] }] });
+    if (!w2.chips()[0] || w2.chips()[0].textContent !== "Back room") add("A5", "spaces in an account name were not collapsed: " + JSON.stringify(w2.chips()[0] && w2.chips()[0].textContent));
+    const w3 = await nqPage(srcs, { queuesPost: function () { return http(200, { ok: true, queue: { id: "q6", name: "Late    shift", desks: ["north"] }, name: "Late    shift" }); } });
+    await nqSave(w3, "Late    shift");
+    const sent = bodyOf(w3.qcalls("POST")[0] || {}) || {};
+    if (sent.name !== "Late shift") add("A5", "typed spaces were not collapsed before save: " + JSON.stringify(sent.name));
+    if (!w3.chips()[0] || w3.chips()[0].textContent !== "Late shift") add("A5", "a saved name with spaces was not collapsed");
   });
 
   // A6 no stale open queue: after a re-save the open queue follows the account's name (" 2") and desks.
@@ -1699,6 +1717,26 @@ async function nqGroups(srcs) {
     await s.click(s.byText("BUTTON", "Forget this queue"));
     await s.tick();
     if (s.banner() !== "Every desk in this Queue." || s.chips().length) add("A6", "a queue already gone from the account stayed open");
+    // A case-only name change is not a stale open queue: the banner stays, cards are not reread.
+    const cas = await nqPage(srcs, { server: aqOne("Front counter"), listed: nqListedOk, queuesPost: function (b) { return b && b.id === "qa" ? http(200, { ok: true, queue: { id: "qa", name: "FRONT COUNTER", desks: ["north", "south"] }, name: "FRONT COUNTER" }) : null; } });
+    await cas.click(cas.chips()[0]);
+    await cas.tick();
+    const casReads = nqListed(cas.calls).length;
+    const casPushed = cas.pushed.length;
+    await nqSave(cas, "FRONT COUNTER");
+    if (cas.banner() !== "Front counter in this queue.") add("A6", "a case-only name change restale'd the banner: " + JSON.stringify(cas.banner()));
+    if (nqListed(cas.calls).length !== casReads) add("A6", "a case-only name change reread the cards");
+    if (cas.pushed.length !== casPushed) add("A6", "a case-only name change rewrote the URL");
+    // Desks compared as a set: a different order is not a stale open queue.
+    const ord = await nqPage(srcs, { server: aqOne("Front counter", ["north", "south"]), listed: nqListedOk, queuesPost: function (b) { return b && b.id === "qa" ? http(200, { ok: true, queue: { id: "qa", name: "Front counter", desks: ["south", "north"] }, name: "Front counter" }) : null; } });
+    await ord.click(ord.chips()[0]);
+    await ord.tick();
+    const ordReads = nqListed(ord.calls).length;
+    const ordPushed = ord.pushed.slice();
+    await nqSave(ord, "Front counter");
+    if (ord.banner() !== "Front counter in this queue.") add("A6", "a desk-order change restale'd the banner: " + JSON.stringify(ord.banner()));
+    if (nqListed(ord.calls).length !== ordReads) add("A6", "a desk-order change reread the cards");
+    if (ord.pushed.length !== ordPushed.length) add("A6", "a desk-order change rewrote the URL");
   });
   return G;
 }
@@ -1758,7 +1796,7 @@ const NQ_MUTANTS = [
   ["AM18 control characters kept on screen", "queue-login.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .slice(0, 40)", "      .replace(/ +/g, \" \")\n      .trim()\n      .slice(0, 40)"],
   ["AM19 phone control characters sent as-is", "desk-switch.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")", "      .replace(/ +/g, \" \")"],
   ["AM20 stale open queue after a re-save", "queue-login.js", "    upsertQueue(q);\n    namedNote = \"\";\n    closeNameSheet();\n    syncOpenQueue();\n", "    upsertQueue(q);\n    namedNote = \"\";\n    closeNameSheet();\n"],
-  ["AM21 open queue keeps old desks", "queue-login.js", "    var sameDesks = now.slugs.join(\",\") === openQueue.slugs.join(\",\");", "    var sameDesks = true;"],
+  ["AM21 open queue keeps old desks", "queue-login.js", "    var sameDesks = sameDeskSet(now.slugs, openQueue.slugs);", "    var sameDesks = true;"],
   ["AM22 typed name shown instead of the account's", "queue-login.js", "    var q = out.ok ? cleanAccountQueue(out.data.queue, out.data.name) : null;", "    var q = out.ok ? cleanAccountQueue(Object.assign({}, out.data.queue, { name: name })) : null;"],
   ["AM23 move runs after a failed list read", "queue-login.js", "    if (!out.ok || !Array.isArray(out.data.queues)) {\n      acctQueues = null;", "    if (!out.ok || !Array.isArray(out.data && out.data.queues)) {\n      queuesState = \"ok\"; acctQueues = []; movePhoneQueues();\n      acctQueues = null;"],
   ["AM24 refused forget shows nothing", "queue-login.js", "      namedNote = NAME_ERRORS.save;\n", ""],
@@ -1767,7 +1805,11 @@ const NQ_MUTANTS = [
   ["AM27 retry does nothing", "queue-login.js", "      if (near(\"[data-queue-named-retry]\")) { loadQueues(); return; }", "      if (near(\"[data-queue-named-retry]\")) { return; }"],
   ["AM28 move sends an id", "queue-login.js", "{ action: \"save\", name: row.name, desks: row.slugs.slice() }", "{ action: \"save\", id: row.id, name: row.name, desks: row.slugs.slice() }"],
   ["AM29 404 forget keeps a gone queue open", "queue-login.js", "    var gone = out.ok || (out.status === 404 && out.data && out.data.error === \"id\");", "    var gone = out.ok;"],
-  ["AM30 move stops at the first row that does not fit", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;\n", "      if (!out.ok || !queuesOn()) break;\n"]
+  ["AM30 move stops at the first row that does not fit", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;\n", "      if (!out.ok || !queuesOn()) break;\n"],
+  ["AM31 desks compared in written order, not as a set", "queue-login.js", "    var sameDesks = sameDeskSet(now.slugs, openQueue.slugs);", "    var sameDesks = now.slugs.join(\",\") === openQueue.slugs.join(\",\");"],
+  ["AM32 stale-open name compare is case-sensitive", "queue-login.js", "    if (sameDesks && sameQueueName(now.name, openQueue.name)) return;", "    if (sameDesks && now.name === openQueue.name) return;"],
+  ["AM33 same-name detect is case-sensitive", "queue-login.js", "    savedQueues().forEach(function (q) { if (!same && sameQueueName(q.name, name)) same = q; });", "    savedQueues().forEach(function (q) { if (!same && q.name === name) same = q; });"],
+  ["AM34 name whitespace not collapsed", "queue-login.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .slice(0, 40)", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .trim()\n      .slice(0, 40)"]
 ];
 
 // Drop proofs: remove one code group; the named assert group must fail.
@@ -1789,7 +1831,11 @@ const NQ_DROPS = [
   ["drop the load error state", "queue-login.js", "    if (queuesState === \"error\") {\n", "    if (false) {\n", "A3"],
   ["drop the save failure line", "queue-login.js", "    save: \"Couldn't save. Try again.\"", "    save: \"\"", "A4"],
   ["drop the control-character tidy", "queue-login.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .slice(0, 40)", "      .trim()\n      .slice(0, 40)", "A5"],
-  ["drop the open-queue sync", "queue-login.js", "    if (!openQueue || queuesState !== \"ok\") return;\n", "    return;\n", "A6"]
+  ["drop the open-queue sync", "queue-login.js", "    if (!openQueue || queuesState !== \"ok\") return;\n", "    return;\n", "A6"],
+  ["drop the whitespace collapse on names", "queue-login.js", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .slice(0, 40)", "      .replace(/[\\u0000-\\u001f\\u007f]/g, \" \")\n      .trim()\n      .slice(0, 40)", "A5"],
+  ["drop same-name case folding", "queue-login.js", "    savedQueues().forEach(function (q) { if (!same && sameQueueName(q.name, name)) same = q; });", "    savedQueues().forEach(function (q) { if (!same && q.name === name) same = q; });", "N2"],
+  ["drop stale-open case folding", "queue-login.js", "    if (sameDesks && sameQueueName(now.name, openQueue.name)) return;", "    if (sameDesks && now.name === openQueue.name) return;", "A6"],
+  ["drop desks-as-a-set compare", "queue-login.js", "    var sameDesks = sameDeskSet(now.slugs, openQueue.slugs);", "    var sameDesks = now.slugs.join(\",\") === openQueue.slugs.join(\",\");", "A6"]
 ];
 
 async function namedQueues() {
