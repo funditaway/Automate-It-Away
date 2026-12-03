@@ -214,7 +214,16 @@
     var card = document.getElementById("sheet-card");
     return sheet && card ? { sheet: sheet, card: card } : null;
   }
+  // A Running card: one Stop, only when the desk list says this seat owns that desk. Unknown role: none.
+  // Never Yes or Kill on a Running card. The server still decides (owner only).
+  function ownsDesk(slug) {
+    var row = slug ? deskBySlug(slug) : null;
+    return !!(row && row.own === true);
+  }
   function controlsFor(j) {
+    if (signedIn() && !!safeCardId(j && j.id) && !!cardDesk(j) && queueState(j) === STATE_RUNNING) {
+      return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };
+    }
     var on = signedIn() && !!safeCardId(j && j.id) && !!cardDesk(j) && queueState(j) === STATE_NEEDS;
     var sheet = !!stopSheet();
     return {
@@ -222,6 +231,10 @@
       stop: on && sheet && needHas(j, "stop"),
       kill: on && sheet && needHas(j, "kill")
     };
+  }
+  // Taps on a Running card sit under Action in the job view, not in the card's own taps row.
+  function rowSig(j) {
+    return queueState(j) === STATE_RUNNING ? ",," : controlsSig(j);
   }
   function controlsSig(j) {
     var c = controlsFor(j);
@@ -257,6 +270,248 @@
     p.setAttribute("data-queue-state", label);
     p.textContent = label;
     return p;
+  }
+  // ID strip at the top of every Queue card: a letter, the kind word, who it is from, and the desk.
+  // Only the words below, as plain text. An unknown, odd or long kind shows Card.
+  var ID_KINDS = {
+    task: "Task", chore: "Errand", list: "List", idea: "Idea", project: "Project", build: "Build",
+    request: "Request", note: "Note", call: "Call", message: "Message", pickup: "Pickup", ride: "Ride",
+    reminder: "Reminder", book: "Booking", form: "Form", photo: "Photo", files: "Files", quote: "Quote",
+    follow: "Follow-up", "walk-in": "Walk-in", repair: "Repair", delivery: "Delivery", "return": "Return",
+    invoice: "Invoice", estimate: "Estimate", "package": "Package", keys: "Keys", school: "School",
+    grocery: "Groceries", custom: "Custom", widget: "Site", email: "Email", text: "Text"
+  };
+  var ID_CARD = "Card";
+  var ID_TINTS = {
+    call: "person", "walk-in": "person", ride: "person", pickup: "person", delivery: "person", repair: "person",
+    form: "paper", photo: "paper", files: "paper", invoice: "paper", estimate: "paper", "package": "paper",
+    task: "everyday", chore: "everyday", list: "everyday", grocery: "everyday", school: "everyday", reminder: "everyday"
+  };
+  function idKind(j) {
+    var raw = typeof (j && j.kind) === "string" ? j.kind.trim().toLowerCase() : "";
+    if (!raw && j && j.from === "widget") raw = "widget";
+    if (!/^[a-z0-9-]{1,24}$/.test(raw)) return "card";
+    return Object.prototype.hasOwnProperty.call(ID_KINDS, raw) ? raw : "card";
+  }
+  function idWord(key) {
+    return Object.prototype.hasOwnProperty.call(ID_KINDS, key) ? ID_KINDS[key] : ID_CARD;
+  }
+  function idTint(key) {
+    return Object.prototype.hasOwnProperty.call(ID_TINTS, key) ? ID_TINTS[key] : "plain";
+  }
+  // A person's name, only for the desk owner. A channel tag (drop, member, widget, ...) is never a name.
+  function idName(j, own) {
+    if (!own) return "";
+    var name = jobClip(j && j.contactName);
+    if (name) return name;
+    var from = jobText(j && j.from);
+    if (!from || /^[a-z0-9][a-z0-9-]{0,40}$/.test(from)) return "";
+    return jobClip(from);
+  }
+  function idFrom(j, own, key) {
+    var name = idName(j, own);
+    if (name) return "From " + name;
+    var from = jobText(j && j.from);
+    if (own && (from === "you" || from === "drop" || from === "desk" || from === "onboard")) return "From you";
+    if (from === "member") return "From a member";
+    if (from === "widget" || key === "widget") return "From the site";
+    if (from === "email" || key === "email") return "From email";
+    if (from === "desk-chat") return "From chat";
+    if (from === "then") return "After a Yes";
+    return "";
+  }
+  function idLetter(text) {
+    var m = String(text || "").match(/[A-Za-z0-9\u00C0-\u024F]/);
+    return m ? m[0].toUpperCase() : "";
+  }
+  // Helpers and unknown roles: the letter comes from the kind word only (never a name or typed text).
+  function idParts(j) {
+    var own = ownsDesk(cardDesk(j));
+    var key = idKind(j);
+    var word = idWord(key);
+    var name = idName(j, own);
+    var letter = (own ? idLetter(name) || idLetter(j && j.title) : "") || idLetter(word);
+    return { key: key, tint: idTint(key), letter: letter, word: word, from: idFrom(j, own, key), desk: deskLabelText(j) };
+  }
+  function idSig(j) {
+    var p = idParts(j);
+    return JSON.stringify([p.key, p.tint, p.letter, p.word, p.from, p.desk]);
+  }
+  function buildIdFace(j) {
+    var p = idParts(j);
+    var box = document.createElement("div");
+    box.className = "queue-idface";
+    box.setAttribute("data-queue-idface", idSig(j));
+    box.setAttribute("data-queue-kind", p.key);
+    box.setAttribute("data-queue-tint", p.tint);
+    var mark = document.createElement("span");
+    mark.className = "queue-id-mark";
+    mark.setAttribute("aria-hidden", "true");
+    mark.textContent = p.letter;
+    box.appendChild(mark);
+    var info = document.createElement("div");
+    info.className = "queue-id-info";
+    var kind = document.createElement("p");
+    kind.className = "queue-id-kind";
+    kind.textContent = p.word;
+    info.appendChild(kind);
+    if (p.from) {
+      var from = document.createElement("p");
+      from.className = "queue-id-from";
+      from.textContent = p.from;
+      info.appendChild(from);
+    }
+    var desk = document.createElement("p");
+    desk.className = "queue-id-desk";
+    desk.textContent = p.desk;
+    info.appendChild(desk);
+    box.appendChild(info);
+    return box;
+  }
+  // Job view on a Running card: Action, History, Input, Output, in that order. Each part reads only
+  // fields the card already stores, as plain text. A part with nothing to show is left out, label too.
+  var PART_ACTION = "Action";
+  var PART_HISTORY = "History";
+  var PART_INPUT = "Drops";
+  var PART_OUTPUT = "Output";
+  var HISTORY_MORE = "Showing the last 3. The rest are in History.";
+  var RUNNING_STOP = ". Stop closes this card. It can't take back anything already sent.";
+  // The same clean-up and 60-character clip as a quote on the card timeline (card-timeline.js).
+  function jobText(v) {
+    return typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+  }
+  function jobClip(v) {
+    var t = jobText(v);
+    return t.length > 60 ? t.slice(0, 57).replace(/\s+\S*$/, "") + "..." : t;
+  }
+  function lastTalk(j, kind) {
+    var rows = j && Array.isArray(j.thread) ? j.thread : [];
+    for (var i = rows.length - 1; i >= 0; i--) {
+      var r = rows[i];
+      if (r && r.kind === kind && jobText(r.text)) return r.text;
+    }
+    return "";
+  }
+  function firstText(j, list) {
+    var title = jobText(j && j.title);
+    for (var i = 0; i < list.length; i++) {
+      var t = jobText(list[i]);
+      if (t && t !== title) return jobClip(t);
+    }
+    return "";
+  }
+  // Input: what was dropped or asked. notes, then why (not "Captured."), then the last ask on the card.
+  function jobInput(j) {
+    if (!j) return "";
+    var why = jobText(j.why);
+    try { if (why && typeof window.visitorLine === "function") why = jobText(window.visitorLine(why)); } catch (e) {}
+    if (why === "Captured." || why === "Captured") why = "";
+    return firstText(j, [j.notes, why, lastTalk(j, "ask")]);
+  }
+  // Output: the draft or result already stored. draft, then the Desk AI draft, then the done note, then the last stored draft reply.
+  function jobOutput(j) {
+    if (!j) return "";
+    var ai = j.agentDraft && typeof j.agentDraft === "object" ? j.agentDraft.text : "";
+    return firstText(j, [j.draft, ai, j.followNote, lastTalk(j, "rec")]);
+  }
+  // The card timeline's own time format.
+  function jobTime(d) {
+    try {
+      return d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    } catch (e) {
+      return d.toISOString().slice(0, 16).replace("T", " ");
+    }
+  }
+  // History: the last 3 rows of AIACardTimeline.events(card), oldest first. No timeline helper, no History.
+  function jobHistory(j) {
+    var rows = [];
+    try {
+      if (window.AIACardTimeline && typeof AIACardTimeline.events === "function") rows = AIACardTimeline.events(j) || [];
+    } catch (e) { rows = []; }
+    if (!Array.isArray(rows)) rows = [];
+    var keep = [];
+    rows.forEach(function (ev) {
+      if (!ev || Object.prototype.toString.call(ev.at) !== "[object Date]" || isNaN(ev.at.getTime()) || typeof ev.label !== "string" || !ev.label) return;
+      keep.push({ time: jobTime(ev.at), label: ev.label, quote: typeof ev.quote === "string" ? ev.quote : "" });
+    });
+    return { rows: keep.slice(-3), more: keep.length > 3 };
+  }
+  function jobParts(j) {
+    var out = { action: "", history: null, input: "", output: "" };
+    if (queueState(j) !== STATE_RUNNING) return out;
+    // Only the desk owner sees the job view. A helper seat, an unlisted desk or an unknown role sees the card as before.
+    if (!ownsDesk(cardDesk(j))) return out;
+    var taps = controlsSig(j);
+    if (taps !== ",,") out.action = taps;
+    var h = jobHistory(j);
+    if (h.rows.length) out.history = h;
+    out.input = jobInput(j);
+    out.output = jobOutput(j);
+    return out;
+  }
+  function jobSig(j) {
+    var p = jobParts(j);
+    if (!p.action && !p.history && !p.input && !p.output) return "";
+    return JSON.stringify([p.action, p.history, p.input, p.output]);
+  }
+  function jobPart(name, label) {
+    var box = document.createElement("div");
+    box.className = "queue-part";
+    box.setAttribute("data-queue-part", name);
+    var head = document.createElement("p");
+    head.className = "queue-part-label";
+    head.textContent = label;
+    box.appendChild(head);
+    return box;
+  }
+  function jobLine(box, cls, text) {
+    var p = document.createElement("p");
+    p.className = cls;
+    p.textContent = text;
+    box.appendChild(p);
+    return p;
+  }
+  function buildJob(j) {
+    var sig = jobSig(j);
+    if (!sig) return null;
+    var p = jobParts(j);
+    var wrap = document.createElement("div");
+    wrap.className = "queue-job";
+    wrap.setAttribute("data-queue-job", sig);
+    if (p.action) {
+      var act = jobPart("action", PART_ACTION);
+      var taps = buildControls(j);
+      if (taps) act.appendChild(taps);
+      wrap.appendChild(act);
+    }
+    if (p.history) {
+      var hist = jobPart("history", PART_HISTORY);
+      var list = document.createElement("ol");
+      list.className = "queue-history";
+      p.history.rows.forEach(function (row) {
+        var li = document.createElement("li");
+        var when = document.createElement("span");
+        when.className = "meta";
+        when.textContent = row.time + " · ";
+        var what = document.createElement("span");
+        what.textContent = row.label;
+        li.appendChild(when);
+        li.appendChild(what);
+        if (row.quote) {
+          var q = document.createElement("div");
+          q.className = "meta";
+          q.textContent = row.quote;
+          li.appendChild(q);
+        }
+        list.appendChild(li);
+      });
+      hist.appendChild(list);
+      if (p.history.more) jobLine(hist, "meta", HISTORY_MORE).setAttribute("data-queue-history-more", "1");
+      wrap.appendChild(hist);
+    }
+    if (p.input) jobLine(wrap.appendChild(jobPart("input", PART_INPUT)), "queue-part-text", p.input);
+    if (p.output) jobLine(wrap.appendChild(jobPart("output", PART_OUTPUT)), "queue-part-text", p.output);
+    return wrap;
   }
   function cardFor(id, desk) {
     for (var i = 0; i < cards.length; i++) {
@@ -346,7 +601,7 @@
     h.textContent = "Stop?";
     var p = document.createElement("p");
     p.className = "meta";
-    p.textContent = (j.title || "") + ". Nothing goes out.";
+    p.textContent = (j.title || "") + (queueState(j) === STATE_RUNNING ? RUNNING_STOP : ". Nothing goes out.");
     var row = document.createElement("div");
     row.className = "row";
     var yes = document.createElement("button");
@@ -395,9 +650,26 @@
       "#queue-all-cards h3{margin:4px 0;font-size:1.05rem}" +
       "#queue-all-cards .meta{font-size:13px;color:var(--muted,#5c6b73);margin:0 0 8px}" +
       "#queue-all-cards .queue-desk-label{display:block;font-size:12px;font-weight:700;color:var(--muted,#5c6b73);margin:0 0 4px}" +
+      "#queue-all-cards .queue-idface{display:flex;gap:10px;align-items:center;margin:-14px -14px 10px;padding:10px 14px;border-bottom:1px solid var(--line,#d5e0e0);border-radius:14px 14px 0 0;background:var(--card,#fff);background:color-mix(in srgb,#0d6b6b 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=person]{background:var(--card,#fff);background:color-mix(in srgb,#1a5f8a 14%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=paper]{background:var(--card,#fff);background:color-mix(in srgb,#6b4f1a 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=everyday]{background:var(--card,#fff);background:color-mix(in srgb,#2e6b2e 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-id-mark{flex:0 0 36px;width:36px;height:36px;border-radius:50%;background:#0d6b6b;color:#fff;font:800 16px/36px system-ui,sans-serif;text-align:center}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=person] .queue-id-mark{background:#1a5f8a}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=paper] .queue-id-mark{background:#6b4f1a}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=everyday] .queue-id-mark{background:#2e6b2e}" +
+      "#queue-all-cards .queue-id-info{min-width:0}" +
+      "#queue-all-cards .queue-id-kind{font-size:14px;font-weight:800;color:var(--heading,#0a4f4f);margin:0}" +
+      "#queue-all-cards .queue-id-from,#queue-all-cards .queue-id-desk{font-size:13px;color:var(--ink,#1a2332);margin:0;overflow-wrap:anywhere}" +
+      "#queue-all-cards .queue-idface ~ .queue-desk-label{display:none}" +
       "#queue-all-cards .queue-state{font-weight:800;color:var(--heading,#0a4f4f);margin:0 0 4px}" +
       "#queue-all-cards .queue-controls{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}" +
       "#queue-all-cards .queue-controls button{min-height:44px;padding:8px 16px;border-radius:999px;font-weight:800;cursor:pointer}" +
+      "#queue-all-cards .queue-part{margin:0 0 8px}" +
+      "#queue-all-cards .queue-part-label{font-size:12px;font-weight:800;color:var(--heading,#0a4f4f);margin:0 0 2px}" +
+      "#queue-all-cards .queue-part-text{font-size:14px;margin:0;overflow-wrap:anywhere}" +
+      "#queue-all-cards .queue-history{list-style:none;margin:0;padding:0 0 0 10px;border-left:2px solid var(--line,#d5e0e0);font-size:13px}" +
+      "#queue-all-cards .queue-history li{margin:0 0 4px;overflow-wrap:anywhere}" +
       "#queue-empty-next{background:var(--card,#fff);border:1px solid var(--line,#d5e0e0);border-radius:14px;padding:16px;margin:10px 0}" +
       "#queue-empty-next .meta{font-size:15px;margin:0 0 12px}" +
       "#queue-empty-next a.go{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 18px;border-radius:999px;font-weight:800;text-decoration:none}" +
@@ -740,6 +1012,7 @@
     card.className = "item";
     var key = cardKey(j);
     if (key) card.setAttribute("data-queue-card", key);
+    card.appendChild(buildIdFace(j));
       if (mode === "all") {
         var lab = document.createElement("p");
         lab.className = "queue-desk-label";
@@ -771,19 +1044,23 @@
     if (state) card.appendChild(state);
     card.appendChild(title);
     card.appendChild(next);
-    var taps = buildControls(j);
+    var taps = queueState(j) === STATE_RUNNING ? null : buildControls(j);
     if (taps) card.appendChild(taps);
+    var job = buildJob(j);
+    if (job) card.appendChild(job);
     if (go.getAttribute("data-queue-desk")) card.appendChild(go);
     return card;
   }
 
   function cardMatches(el, j) {
     if (!el) return false;
-    var lab = null, status = null, title = null, next = null, state = null, taps = null;
+    var lab = null, status = null, title = null, next = null, state = null, taps = null, job = null, idf = null;
     var kids = el.children || [];
     for (var i = 0; i < kids.length; i++) {
       var n = kids[i];
-      if (!state && n.getAttribute && n.getAttribute("data-queue-state") !== null) state = n;
+      if (!idf && n.getAttribute && n.getAttribute("data-queue-idface") !== null) idf = n;
+      else if (!job && n.getAttribute && n.getAttribute("data-queue-job") !== null) job = n;
+      else if (!state && n.getAttribute && n.getAttribute("data-queue-state") !== null) state = n;
       else if (!taps && n.getAttribute && n.getAttribute("data-queue-controls") !== null) taps = n;
       else if (!lab && n.className === "queue-desk-label") lab = n;
       else if (!status && n.getAttribute && n.getAttribute("data-queue-status") === "1") status = n;
@@ -798,23 +1075,30 @@
     var wantNext = j.needLine || j.next || "Pick this desk in the Queue to decide.";
     if ((next ? next.textContent : "") !== wantNext) return false;
     if ((state ? state.textContent : "") !== queueState(j)) return false;
-    var wantTaps = controlsSig(j);
+    var wantTaps = rowSig(j);
     if ((taps ? taps.getAttribute("data-queue-controls") : ",,") !== wantTaps) return false;
+    if ((job ? job.getAttribute("data-queue-job") : "") !== jobSig(j)) return false;
+    if ((idf ? idf.getAttribute("data-queue-idface") : "") !== idSig(j)) return false;
     return true;
   }
 
   function updateCard(el, j) {
     var kids = el.children || [];
-    var oldState = null, oldTaps = null, statusEl = null, nextEl = null, titleEl = null;
+    var oldState = null, oldTaps = null, statusEl = null, nextEl = null, titleEl = null, oldJob = null, oldId = null;
     for (var s = 0; s < kids.length; s++) {
       var k = kids[s];
       if (!k || !k.getAttribute) continue;
-      if (k.getAttribute("data-queue-state") !== null) oldState = k;
+      if (k.getAttribute("data-queue-idface") !== null) oldId = k;
+      else if (k.getAttribute("data-queue-job") !== null) oldJob = k;
+      else if (k.getAttribute("data-queue-state") !== null) oldState = k;
       else if (k.getAttribute("data-queue-controls") !== null) oldTaps = k;
       else if (k.getAttribute("data-queue-status") === "1") statusEl = k;
       else if (k.getAttribute("data-queue-next") === "1") nextEl = k;
       else if (!titleEl && k.tagName === "H3") titleEl = k;
     }
+    var wantId = idSig(j);
+    if (oldId && oldId.getAttribute("data-queue-idface") !== wantId) { el.removeChild(oldId); oldId = null; }
+    if (!oldId) el.insertBefore(buildIdFace(j), el.firstChild || null);
     var wantState = queueState(j);
     if (oldState && (!wantState || oldState.textContent !== wantState)) { el.removeChild(oldState); oldState = null; }
     if (!oldState && wantState && titleEl) { oldState = buildState(j); el.insertBefore(oldState, titleEl); }
@@ -827,10 +1111,21 @@
       statusEl.textContent = wantStatus;
       el.insertBefore(statusEl, oldState || titleEl);
     }
-    if (oldTaps && oldTaps.getAttribute("data-queue-controls") !== controlsSig(j)) { el.removeChild(oldTaps); oldTaps = null; }
-    if (!oldTaps && nextEl) {
+    if (oldTaps && oldTaps.getAttribute("data-queue-controls") !== rowSig(j)) { el.removeChild(oldTaps); oldTaps = null; }
+    if (!oldTaps && nextEl && rowSig(j) !== ",,") {
       var taps = buildControls(j);
       if (taps) el.insertBefore(taps, nextEl.nextSibling);
+    }
+    var wantJob = jobSig(j);
+    if (oldJob && oldJob.getAttribute("data-queue-job") !== wantJob) { el.removeChild(oldJob); oldJob = null; }
+    if (!oldJob && wantJob) {
+      var job = buildJob(j);
+      var goEl = null;
+      kids = el.children || [];
+      for (var g = 0; g < kids.length; g++) {
+        if (kids[g] && kids[g].getAttribute && kids[g].getAttribute("data-queue-desk") !== null && kids[g].tagName === "BUTTON") goEl = kids[g];
+      }
+      if (job) el.insertBefore(job, goEl);
     }
     kids = el.children || [];
     for (var i = 0; i < kids.length; i++) {
@@ -1193,8 +1488,40 @@
       offDesk: j.offDesk === true,
       needs: Array.isArray(j.needs) ? j.needs.map(function (a) { return { id: a && a.id }; }) : [],
       amount: j.amount,
-      ask: j.ask
+      ask: j.ask,
+      createdAt: keepAt(j.createdAt),
+      from: keepStr(j.from),
+      notes: keepStr(j.notes),
+      why: keepStr(j.why),
+      followNote: keepStr(j.followNote),
+      thread: keepTalk(j.thread, true),
+      replies: keepTalk(j.replies, false),
+      agentDraft: j.agentDraft && typeof j.agentDraft === "object" ? { at: keepAt(j.agentDraft.at), name: keepStr(j.agentDraft.name), crew: keepStr(j.agentDraft.crew), text: keepStr(j.agentDraft.text) } : null,
+      deskAi: j.deskAi && typeof j.deskAi === "object" ? { name: keepStr(j.deskAi.name) } : null,
+      grokAt: keepAt(j.grokAt),
+      kind: keepStr(j.kind),
+      contactName: keepStr(j.contactName),
+      flow: Array.isArray(j.flow) ? j.flow.map(function (f) { return { step: f && keepStr(f.step), at: f && keepAt(f.at) }; }) : [],
+      killReason: keepStr(j.killReason),
+      doneAt: keepAt(j.doneAt),
+      doneHow: keepStr(j.doneHow),
+      priorityAt: keepAt(j.priorityAt)
     };
+  }
+  // Only plain stored values reach the job view: strings, and times as a string or a number.
+  function keepStr(v) {
+    return typeof v === "string" ? v : "";
+  }
+  function keepAt(v) {
+    return typeof v === "string" || (typeof v === "number" && isFinite(v)) ? v : "";
+  }
+  function keepTalk(rows, withKind) {
+    if (!Array.isArray(rows)) return [];
+    return rows.map(function (r) {
+      var o = { at: r && keepAt(r.at), from: r && keepStr(r.from), text: r && keepStr(r.text) };
+      if (withKind) o.kind = r && keepStr(r.kind);
+      return o;
+    });
   }
 
   // Real all-desks read: ok response, and every card has a slug. Empty list counts.
