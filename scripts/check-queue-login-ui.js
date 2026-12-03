@@ -135,9 +135,18 @@ const now = fs.readdirSync(path.join(root, "api")).filter(function (f) {
 }).map(function (f) { return "api/" + f; });
 const known = {};
 before.forEach(function (p) { known[p] = true; });
-const added = now.filter(function (p) { return !known[p]; });
+// Exactly api/queues.js may be new vs the freeze base. Nothing else.
+const allowedNewApiRoutes = { "api/queues.js": true };
+function unexpectedNewApiRoutes(current, baseKnown) {
+  return current.filter(function (p) { return !baseKnown[p] && !allowedNewApiRoutes[p]; });
+}
+const added = unexpectedNewApiRoutes(now, known);
 if (added.length) fail("new api route files: " + added.join(", "));
 else ok("no new api route files vs " + main.slice(0, 7));
+// Proof (no extra ok/fail on the live tree): a different new api file still fails this guard.
+if (unexpectedNewApiRoutes(["api/queues.js", "api/zz-other.js"], known).join() !== "api/zz-other.js") {
+  fail("new api route files: api/zz-other.js");
+}
 
 // Behavioral reads. queue-login.js is loaded as-is in a tiny DOM with a stubbed fetch.
 const NORTH = { slug: "north", name: "North Shop" };

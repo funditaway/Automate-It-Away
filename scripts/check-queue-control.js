@@ -510,7 +510,7 @@ async function suite(src, liveSyncText, loginText) {
     "a_need@qc-a": ["", ""],
     "a_exc@qc-a": ["", ""],
     "a_exc_draft@qc-a": ["Drafted", ""],
-    "a_out@qc-a": ["Running", ""],
+    "a_out@qc-a": ["Running", "stop"],
     "a_carried@qc-a": ["", ""],
     "a_odd@qc-a": ["", ""],
     "b_wait@qc-b": ["Needs you", "yes"]
@@ -599,7 +599,7 @@ async function suite(src, liveSyncText, loginText) {
     ok(st1 === "out" || st1 === "shipped", "[yes] the real a_wait card took the desk's Yes (now " + st1 + ")");
     ok(moved.filter((k) => k !== "a_wait@qc-a" && srv.jobOf(k.split("@")[0])).length === 0, "[yes] no other card changed (" + moved.join(",") + ")");
     const after = p.article("a_wait@qc-a");
-    ok(st1 === "shipped" ? !after : !!(after && stateOf(after).length === 1 && stateOf(after)[0].textContent === "Running" && tapsOf(after).all.length === 0), "[yes] the Queue reread: the card is Running with no taps, or gone once sent");
+    ok(st1 === "shipped" ? !after : !!(after && stateOf(after).length === 1 && stateOf(after)[0].textContent === "Running" && tapsOf(after).yes.length === 0 && tapsOf(after).kill.length === 0 && tapsOf(after).stop.length === 1), "[yes] the Queue reread: the card is Running with only the owner's Stop (no Yes, no Kill), or gone once sent");
   }
   const y2 = await tapYes("b_wait@qc-b");
   if (y2) {
@@ -706,7 +706,7 @@ async function suite(src, liveSyncText, loginText) {
   srv.jobOf("a_info").status = "out"; srv.jobOf("a_info").awaiting = "writeback";
   p.fireIdle(); await settle();
   const info2 = p.article("a_info@qc-a");
-  ok(info2 && stateOf(info2).length === 1 && stateOf(info2)[0].textContent === "Running" && tapsOf(info2).all.length === 0, "[live] a card that goes Running loses its taps");
+  ok(info2 && stateOf(info2).length === 1 && stateOf(info2)[0].textContent === "Running" && tapsOf(info2).yes.length === 0 && tapsOf(info2).kill.length === 0 && tapsOf(info2).stop.length === 1, "[live] a card that goes Running loses Yes and Kill; only the owner's Stop stays");
   ok(info2 && countText(info2, "Needs you") === 0 && statusNodes(info2).length === 1 && statusNodes(info2)[0].textContent === "Open", "[live] a card that leaves Needs you gets its status line back (" + (info2 ? statusNodes(info2).map((n) => n.textContent).join("|") : "") + ")");
 
   // ---------- 9. nothing for a stranger, 401/403, empty or failed reads ----------
@@ -794,6 +794,9 @@ const MUTANTS = [
   ["allowlist edit: /api/queues prefix", "scripts/check-queue-live-sync.js", '  if (u === "/api/queues") return method === "GET";', '  if (u.indexOf("/api/queues") === 0) return method === "GET";'],
   ["allowlist edit: POST allowed", "scripts/check-queue-live-sync.js", '  if (u.indexOf("/api/jobs?workspace=") >= 0) return method === "GET";', '  if (u.indexOf("/api/jobs?workspace=") >= 0) return method === "GET";\n  if (method === "POST") return true;'],
   ["allowlist edit: whitespace only", "scripts/check-queue-live-sync.js", 'function liveCallFaults(calls) {', 'function liveCallFaults(calls)  {'],
+  ["Yes on a Running card", "queue-login.js", 'return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };', 'return { yes: true, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };'],
+  ["Kill on a Running card", "queue-login.js", 'return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };', 'return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: !!stopSheet() };'],
+  ["Running Stop dropped", "queue-login.js", 'return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };', 'return { yes: false, stop: false, kill: false };'],
   ["npm hook removed", "scripts/check-queue-login.js", 'spawnSync(process.execPath, [path.join(root, "scripts/check-queue-control.js")]', 'spawnSync(process.execPath, [path.join(root, "scripts/check-queue-ux.js")]']
 ];
 
