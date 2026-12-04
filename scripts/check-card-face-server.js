@@ -12,7 +12,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const Module = require("module");
-const { spawnSync } = require("child_process");
+const { spawnSync, spawn } = require("child_process");
 
 const BEHAVIOR = process.argv.indexOf("--behavior") >= 0;
 const PROD_CHILD = process.argv.indexOf("--prod-child") >= 0;
@@ -756,16 +756,104 @@ async function fullBehavior() {
 }
 
 
-function applyMutant(m) {
-  const full = path.join(root, m.file);
-  const src = fs.readFileSync(full, "utf8");
+// Mutants run in parallel worker processes. Each worker gets its own sandbox:
+// api/ and scripts/ are hard-linked from this tree (so nothing here is written),
+// and the files mutants touch are private copies (unlink + write, never through
+// the hard link). Every mutant still runs the whole behavior in both modes, once
+// with --report (which groups failed) and once with --drop=<its groups>.
+const MUT_FILES = ["api/jobs.js", "api/_job-mask.js", "api/hook.js"];
+function poolSize() {
+  let n = 1;
+  try { n = os.availableParallelism ? os.availableParallelism() : os.cpus().length; } catch (e) { n = 1; }
+  return Math.max(1, Math.min(6, n));
+}
+function linkTree(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  fs.readdirSync(src).forEach(function (name) {
+    const s = path.join(src, name), d = path.join(dst, name);
+    const st = fs.lstatSync(s);
+    if (st.isDirectory()) linkTree(s, d);
+    else if (st.isFile()) { try { fs.linkSync(s, d); } catch (e) { fs.copyFileSync(s, d); } }
+  });
+}
+function makeSandbox(dir, orig) {
+  linkTree(path.join(root, "api"), path.join(dir, "api"));
+  linkTree(path.join(root, "scripts"), path.join(dir, "scripts"));
+  MUT_FILES.forEach(function (f) {
+    const p = path.join(dir, f);
+    try { fs.unlinkSync(p); } catch (e) {}
+    fs.writeFileSync(p, orig[f]);
+  });
+}
+function setMutant(dir, orig, m) {
+  MUT_FILES.forEach(function (f) { fs.writeFileSync(path.join(dir, f), orig[f]); });
+  if (!m) return "";
+  const src = orig[m.file].toString("utf8");
   if (src.indexOf(m.from) < 0) return "anchor missing: " + m.name;
   if (src.indexOf(m.from) !== src.lastIndexOf(m.from)) return "anchor not unique: " + m.name;
-  fs.writeFileSync(full, src.split(m.from).join(m.to));
+  fs.writeFileSync(path.join(dir, m.file), src.split(m.from).join(m.to));
   return "";
 }
-function runChild(args) {
-  return spawnSync(process.execPath, [__filename].concat(args), { cwd: root, encoding: "utf8", timeout: 600000, maxBuffer: 64 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: process.env.HOME || os.tmpdir(), TMPDIR: os.tmpdir() } });
+function runIn(dir, args) {
+  return new Promise(function (resolve) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aia-face-mut-"));
+    const child = spawn(process.execPath, [path.join(dir, "scripts", path.basename(__filename))].concat(args), {
+      cwd: dir, env: { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp }
+    });
+    let out = "", err = "";
+    child.stdout.on("data", function (d) { out += d; });
+    child.stderr.on("data", function (d) { err += d; });
+    const timer = setTimeout(function () { try { child.kill("SIGKILL"); } catch (e) {} }, 600000);
+    child.on("error", function (e) { clearTimeout(timer); fs.rmSync(tmp, { recursive: true, force: true }); resolve({ status: 1, stdout: out, stderr: err + String(e) }); });
+    child.on("close", function (code, signal) {
+      clearTimeout(timer);
+      fs.rmSync(tmp, { recursive: true, force: true });
+      resolve({ status: code === null ? (signal ? 1 : 0) : code, stdout: out, stderr: err });
+    });
+  });
+}
+function groupsOf(text) {
+  return Array.from(new Set(text.split("\n").filter((l) => l.indexOf("GROUPFAIL ") === 0).map((l) => l.slice(10).trim()))).sort().join(",");
+}
+async function runMutants() {
+  const orig = {};
+  MUT_FILES.forEach(function (f) { orig[f] = fs.readFileSync(path.join(root, f)); });
+  const files = Array.from(new Set(MUTS.map((m) => m.file)));
+  files.forEach(function (f) { if (MUT_FILES.indexOf(f) < 0) orig[f] = fs.readFileSync(path.join(root, f)); });
+  const missing = files.filter(function (f) { return MUT_FILES.indexOf(f) < 0; });
+  if (missing.length) { fail("mutant file not sandboxed: " + missing.join(", ")); return; }
+  // Sandboxes sit next to the tree so hard links work (tmpBase may be on another device).
+  const base = fs.mkdtempSync(path.join(tmpBase, "mut-"));
+  const K = Math.min(poolSize(), MUTS.length * 2);
+  const boxes = [];
+  for (let i = 0; i < K; i++) { const d = path.join(base, "sb" + i); makeSandbox(d, orig); boxes.push(d); }
+  const results = MUTS.map(function () { return {}; });
+  const jobs = [];
+  MUTS.forEach(function (m, i) { jobs.push([i, "r"]); jobs.push([i, "d"]); });
+  let next = 0;
+  async function worker(d) {
+    while (next < jobs.length) {
+      const job = jobs[next++];
+      const i = job[0], m = MUTS[i];
+      const why = setMutant(d, orig, m);
+      if (why) { results[i].why = why; continue; }
+      if (job[1] === "r") results[i].r = await runIn(d, ["--behavior", "--report"]);
+      else results[i].d = await runIn(d, ["--behavior", "--drop=" + m.groups.join(",")]);
+    }
+  }
+  try { await Promise.all(boxes.map(worker)); } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  let caught = 0, exact = 0, drops = 0;
+  MUTS.forEach(function (m, i) {
+    const x = results[i];
+    if (x.why) { fail(x.why); return; }
+    const want = m.groups.slice().sort().join(",");
+    const got = groupsOf(((x.r && x.r.stdout) || "") + "\n" + ((x.r && x.r.stderr) || ""));
+    if (x.r && x.r.status) { caught += 1; pass("mutant caught: " + m.name + " [" + got + "]"); } else fail("mutant survived: " + m.name);
+    if (x.r && x.r.status && got === want) exact += 1; else if (x.r && x.r.status) fail("mutant " + m.name + " caught by [" + got + "], declared [" + want + "]");
+    if (x.d && !x.d.status) { drops += 1; pass("drop " + want + " lets " + m.name + " survive"); } else fail("drop " + want + " still catches " + m.name);
+  });
+  pass("mutants: " + caught + "/" + MUTS.length + " caught, " + exact + " by exactly their groups, " + drops + " drop proofs");
+  console.log("check-card-face-server: mutants " + caught + "/" + MUTS.length + " caught, " + drops + " drop proofs");
 }
 
 async function main() {
@@ -774,29 +862,7 @@ async function main() {
     if (BEHAVIOR || DROP) { await fullBehavior(); return; }
     await fullBehavior();
     if (failed) { console.error("check-card-face-server: behavior failed; not running mutants"); return; }
-    const files = Array.from(new Set(MUTS.map((m) => m.file)));
-    const snaps = {};
-    files.forEach((f) => { snaps[f] = fs.readFileSync(path.join(root, f), "utf8"); });
-    const restore = () => files.forEach((f) => fs.writeFileSync(path.join(root, f), snaps[f]));
-    let caught = 0, exact = 0, drops = 0;
-    try {
-      MUTS.forEach(function (m) {
-        restore();
-        const why = applyMutant(m);
-        if (why) { fail(why); return; }
-        const r = runChild(["--behavior", "--report"]);
-        const d = runChild(["--behavior", "--drop=" + m.groups.join(",")]);
-        restore();
-        const text = (r.stdout || "") + "\n" + (r.stderr || "");
-        const got = Array.from(new Set(text.split("\n").filter((l) => l.indexOf("GROUPFAIL ") === 0).map((l) => l.slice(10).trim()))).sort().join(",");
-        const want = m.groups.slice().sort().join(",");
-        if (r.status) { caught += 1; pass("mutant caught: " + m.name + " [" + got + "]"); } else fail("mutant survived: " + m.name);
-        if (r.status && got === want) exact += 1; else if (r.status) fail("mutant " + m.name + " caught by [" + got + "], declared [" + want + "]");
-        if (!d.status) { drops += 1; pass("drop " + want + " lets " + m.name + " survive"); } else fail("drop " + want + " still catches " + m.name);
-      });
-    } finally { restore(); }
-    pass("mutants: " + caught + "/" + MUTS.length + " caught, " + exact + " by exactly their groups, " + drops + " drop proofs");
-    console.log("check-card-face-server: mutants " + caught + "/" + MUTS.length + " caught, " + drops + " drop proofs");
+    await runMutants();
   } finally {
     try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch (e) {}
     if (failed) { console.error("check-card-face-server: " + failed + " failed"); process.exitCode = 1; }
