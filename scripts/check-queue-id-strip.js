@@ -254,8 +254,11 @@ function tapsOf(card) {
 }
 
 // ---------- shared helpers ----------
-const ALLOW_SHA = "8fa25af04b45fae638cef43476e4fcd39f2e648ee1ec8a8a401dce3bcf0cb59e";
-const ALLOW_BYTES = 712;
+// allowedLiveCall + liveCallFaults in scripts/check-queue-live-sync.js (764 bytes): main's 712-byte
+// block (sha 8fa25af0…b59e) plus exactly one line allowing GET /api/queues (account queues, #615),
+// the same pin check-queue-control.js carries.
+const ALLOW_SHA = "6ef21ba42d6beab8b690ae0d07e6c0802cb95102e069202ec6a28d165e314c31";
+const ALLOW_BYTES = 764;
 const PART_ORDER = ["action", "history", "input", "output"];
 const PART_LABEL = { action: "Action", history: "History", input: "Drops", output: "Output" };
 const MORE = "Showing the last 3. The rest are in History.";

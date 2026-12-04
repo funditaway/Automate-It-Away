@@ -470,7 +470,7 @@ const MUTANTS = [
   ["empty while loading", [["    if (!open.length && loading) { loadingState(box); return; }\n", ""]]],
   ["Try again not wired", [["if (again) { retryLoad(); return; }", "if (again) { return; }"]]],
   ["Try again button missing", [["    wrap.appendChild(again);\n", ""]]],
-  ["Try again says Refresh", [['again.textContent = "Try again";', 'again.textContent = "Refresh";']]],
+  ["Try again says Refresh", [['say(again, "Try again");', 'say(again, "Refresh");']]],
   ["error words back to empty", [['var LOAD_FAILED = "Couldn\'t load your Queue. Try again.";', 'var LOAD_FAILED = "Nothing waiting in this Queue. Drop a card to start.";']]],
   ["failed desk list reads as no desks", [["        if (!desks.length && (me.allFailed || mineFailed)) me.failed = true;\n", ""]]],
   ["Try again skips the desk list", [["    if (mineFailed && !desks.length) {\n", "    if (false) {\n"]]],
