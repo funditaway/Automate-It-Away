@@ -16,6 +16,16 @@ let bad = 0;
 let okN = 0;
 function fail(msg) { bad += 1; console.error("FAIL " + msg); }
 function ok(msg) { okN += 1; console.log("ok " + msg); }
+// D01: a page that throws outside an awaited promise (a floating async call, a timer, a listener) used to
+// kill the whole process with no FAIL line. Record it as a FAIL line instead.
+const nqUncaught = [];
+function nqNoteUncaught(kind, e) {
+  const msg = kind + " " + String((e && e.stack) || e).split("\n").slice(0, 3).join(" | ").slice(0, 400);
+  nqUncaught.push(msg);
+  fail(msg);
+}
+process.on("uncaughtException", function (e) { nqNoteUncaught("uncaught exception:", e); });
+process.on("unhandledRejection", function (e) { nqNoteUncaught("unhandled rejection:", e); });
 function read(rel) { return fs.readFileSync(path.join(root, rel), "utf8"); }
 
 const BAD = [
@@ -170,11 +180,20 @@ function replyJson(desks, queueDesks) {
   return JSON.stringify(body);
 }
 
+// Moving a node that already has a parent takes it out of that parent (as in a browser).
+function nqAdopt(parent, c) {
+  if (c.parentNode && c.parentNode.children) {
+    const i = c.parentNode.children.indexOf(c);
+    if (i >= 0) c.parentNode.children.splice(i, 1);
+  }
+  c.parentNode = parent;
+}
+// Element children only (text nodes from textContent do not count: the text is still plain text).
+function nqElemKids(el) { return (el.children || []).filter(function (c) { return !c.__isText && c.tagName !== "#comment"; }).length; }
 function makeEl(tag) {
   const el = {
     tagName: String(tag || "div").toUpperCase(),
     className: "",
-    hidden: false,
     value: "",
     type: "",
     text: "",
@@ -183,6 +202,11 @@ function makeEl(tag) {
     parentNode: null,
     style: {}
   };
+  let hiddenFlag = false;
+  Object.defineProperty(el, "hidden", {
+    get: function () { return hiddenFlag; },
+    set: function (v) { hiddenFlag = !!v; if (hiddenFlag) el.attrs.hidden = ""; else delete el.attrs.hidden; }
+  });
   Object.defineProperty(el, "id", {
     get: function () { return el.attrs.id || ""; },
     set: function (v) { el.attrs.id = String(v); }
@@ -202,12 +226,33 @@ function makeEl(tag) {
     el.attrs[k] = String(v);
     if (k === "id") el.id = String(v);
     if (k === "class") el.className = String(v);
+    if (k === "hidden") el.hidden = true;
     if (typeof el.__onAttr === "function") el.__onAttr(k, el.attrs[k]);
   };
-  el.getAttribute = function (k) { return Object.prototype.hasOwnProperty.call(el.attrs, k) ? el.attrs[k] : null; };
-  el.appendChild = function (c) { c.parentNode = el; el.children.push(c); return c; };
+  el.getAttribute = function (k) {
+    if (Object.prototype.hasOwnProperty.call(el.attrs, k)) return el.attrs[k];
+    if (k === "hidden" && el.hidden) return "";
+    return null;
+  };
+  el.setAttributeNS = function (ns, k, v) { el.setAttribute(String(k).replace(/^.*:/, ""), v); };
+  el.removeAttribute = function (k) { delete el.attrs[k]; if (k === "hidden") el.hidden = false; };
+  el.hasAttribute = function (k) { return el.getAttribute(k) !== null; };
+  Object.defineProperty(el, "outerHTML", {
+    get: function () { return "<" + String(el.tagName).toLowerCase() + ">" + el.textContent + "</" + String(el.tagName).toLowerCase() + ">"; },
+    set: function (v) {
+      const p = el.parentNode; if (!p) return;
+      const t = nqAugment(makeEl("span")); t.__html = String(v);
+      const i = p.children.indexOf(el); p.children.splice(i, 1, t); t.parentNode = p; el.parentNode = null;
+      if (typeof el.__onText === "function") el.__onText(nqHtmlText(String(v)));
+    }
+  });
+  el.appendChild = function (c) {
+    if (c && c.__isFragment) { const kids = c.children.splice(0); kids.forEach(function (k) { el.appendChild(k); }); return c; }
+    nqAdopt(el, c); el.children.push(c); return c;
+  };
   el.insertBefore = function (c, ref) {
-    c.parentNode = el;
+    if (c && c.__isFragment) { const kids = c.children.splice(0); const at = ref ? kids.indexOf(ref) : -1; if (at >= 0) throw new Error("fragment contains ref"); kids.forEach(function (k) { el.insertBefore(k, ref); }); return c; }
+    nqAdopt(el, c);
     const i = ref ? el.children.indexOf(ref) : -1;
     if (i < 0) el.children.push(c);
     else el.children.splice(i, 0, c);
@@ -215,8 +260,9 @@ function makeEl(tag) {
   };
   el.replaceChildren = function () {
     const nodes = Array.prototype.slice.call(arguments);
+    el.children.forEach(function (c) { c.parentNode = null; });
     el.children.splice(0, el.children.length);
-    nodes.forEach(function (n) { el.appendChild(n); });
+    nodes.forEach(function (n) { if (n && typeof n === "object" && n.tagName) el.appendChild(n); else { const t = makeEl("#text"); t.__isText = true; t.textContent = n; el.appendChild(t); } });
   };
   Object.defineProperty(el, "nextSibling", {
     get: function () {
@@ -231,9 +277,13 @@ function makeEl(tag) {
       return el.text;
     },
     set: function (v) {
-      el.text = v == null ? "" : String(v);
+      // Real DOM: setting textContent replaces all children with one text node (none when empty).
+      el.children.forEach(function (c) { c.parentNode = null; });
       el.children.splice(0, el.children.length);
-      if (typeof el.__onText === "function") el.__onText(el.text);
+      el.text = "";
+      const s = v == null ? "" : String(v);
+      if (s !== "") { const t = makeEl("#text"); t.__isText = true; t.text = s; nqAdopt(el, t); el.children.push(t); }
+      if (typeof el.__onText === "function") el.__onText(s);
     }
   });
   el.addEventListener = function () {};
@@ -801,7 +851,7 @@ const MUTANTS = [
     "\"/api/jobs?desks=all\"",
     "\"/api/jobs?scope=account\""],
   ["per-card desk label removed", "queue-login.js",
-    "      if (mode === \"all\") {\n        var lab = document.createElement(\"p\");\n        lab.className = \"queue-desk-label\";\n        lab.textContent = deskLabelText(j);\n        card.appendChild(lab);\n      }\n",
+    "      if (mode === \"all\") {\n        var lab = document.createElement(\"p\");\n        lab.className = \"queue-desk-label\";\n        sayWords(lab, deskLabelSay(j));\n        card.appendChild(lab);\n      }\n",
     ""],
   ["one-desk view not using ?workspace=", "queue-login.js",
     "      next = await jobsForDesk(desk);\n",
@@ -869,7 +919,9 @@ function applyMutant(orig, row) {
   return row[4] === "all" ? orig.split(row[2]).join(row[3]) : orig.replace(row[2], row[3]);
 }
 
-function finish() {
+async function finish() {
+  // Let floating promises settle so a late throw is recorded before the summary.
+  for (let i = 0; i < 5; i++) await new Promise(function (r) { setImmediate(r); });
   if (bad) {
     console.error("check-queue-login-ui: " + okN + " ok, " + bad + " failed");
     process.exit(1);
@@ -1164,6 +1216,373 @@ function nqLowerStrings(src) {
     if (/^[a-z]/.test(t) && /[A-Za-z]\s+[A-Za-z]/.test(t)) found[t] = true;
   });
   return Object.keys(found).sort();
+}
+
+// ---- Round 8: one approved word path. Sink scan (every DOM text write outside say()), SAY_WORDS table
+// check (every key/value approved, key == value), and say() key/slot check (literal keys must be table
+// keys; other key/slot expressions must be a listed source). The one named exception is the <style>
+// element text `css.textContent =` (CSS rules only, no content: words); it must appear exactly once.
+// Minimal JS tokenizer for the sink scan: comments, strings, templates, regex literals, punctuation, words.
+function nqTokenize(src) {
+  const toks = [];
+  let i = 0;
+  const n = src.length;
+  function prevSig() { for (let k = toks.length - 1; k >= 0; k--) if (toks[k].t !== "nl") return toks[k]; return null; }
+  function regexAllowed() {
+    const p = prevSig();
+    if (!p) return true;
+    if (p.t === "word") return /^(return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/.test(p.v);
+    if (p.t === "punct") return !/^[)\]}]$/.test(p.v) && p.v !== "++" && p.v !== "--";
+    return false;
+  }
+  while (i < n) {
+    const c = src[i];
+    if (c === "\n") { toks.push({ t: "nl", v: "\n", i: i }); i++; continue; }
+    if (/\s/.test(c)) { i++; continue; }
+    if (src.startsWith("//", i)) { while (i < n && src[i] !== "\n") i++; continue; }
+    if (src.startsWith("/*", i)) { const j = src.indexOf("*/", i + 2); i = j < 0 ? n : j + 2; continue; }
+    if (c === '"' || c === "'") {
+      let j = i + 1, raw = "";
+      while (j < n && src[j] !== c) { if (src[j] === "\\") { raw += src.slice(j, j + 2); j += 2; continue; } raw += src[j]; j++; }
+      toks.push({ t: "str", v: raw, q: c, i: i }); i = j + 1; continue;
+    }
+    if (c === "`") {
+      // template: parts of text and ${} expressions (expressions tokenized inline, marked depth)
+      let j = i + 1, raw = "";
+      const start = i;
+      const parts = [];
+      while (j < n && src[j] !== "`") {
+        if (src[j] === "\\") { raw += src.slice(j, j + 2); j += 2; continue; }
+        if (src.startsWith("${", j)) {
+          parts.push({ text: raw }); raw = "";
+          let depth = 1, k = j + 2;
+          while (k < n && depth) { if (src[k] === "{") depth++; else if (src[k] === "}") depth--; if (depth) k++; }
+          parts.push({ expr: src.slice(j + 2, k) });
+          j = k + 1; continue;
+        }
+        raw += src[j]; j++;
+      }
+      parts.push({ text: raw });
+      toks.push({ t: "tpl", parts: parts, i: start }); i = j + 1; continue;
+    }
+    if (c === "/" && regexAllowed()) {
+      let j = i + 1, cls = false;
+      while (j < n) {
+        if (src[j] === "\\") { j += 2; continue; }
+        if (src[j] === "[") cls = true;
+        else if (src[j] === "]") cls = false;
+        else if (src[j] === "/" && !cls) break;
+        else if (src[j] === "\n") break;
+        j++;
+      }
+      j++; while (j < n && /[a-z]/.test(src[j])) j++;
+      toks.push({ t: "regex", v: src.slice(i, j), i: i }); i = j; continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i + 1; while (j < n && /[\w$]/.test(src[j])) j++;
+      toks.push({ t: "word", v: src.slice(i, j), i: i }); i = j; continue;
+    }
+    if (/[0-9]/.test(c)) {
+      let j = i + 1; while (j < n && /[\w.]/.test(src[j])) j++;
+      toks.push({ t: "num", v: src.slice(i, j), i: i }); i = j; continue;
+    }
+    const three = src.slice(i, i + 3), two = src.slice(i, i + 2);
+    if (["===", "!==", "**=", "...", ">>>", "&&=", "||=", "??="].includes(three)) { toks.push({ t: "punct", v: three, i: i }); i += 3; continue; }
+    if (["==", "!=", "<=", ">=", "&&", "||", "??", "=>", "++", "--", "+=", "-=", "*=", "/=", "**", "?.", "<<", ">>"].includes(two)) { toks.push({ t: "punct", v: two, i: i }); i += 2; continue; }
+    toks.push({ t: "punct", v: c, i: i }); i++;
+  }
+  return toks;
+}
+function nqTok(src) { return nqTokenize(src).filter(function (t) { return t.t !== "nl"; }); }
+function lineOf(src, i) { let n = 1; for (let k = 0; k < i; k++) if (src[k] === "\n") n++; return n; }
+function helperRange(src) {
+  const a = src.indexOf("// SAY-HELPER-BEGIN"), b = src.indexOf("// SAY-HELPER-END");
+  return a >= 0 && b > a ? [a, b] : null;
+}
+function nqUnesc(raw) {
+  return raw.replace(/\\u([0-9a-fA-F]{4})/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/\\x([0-9a-fA-F]{2})/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\t/g, "\t")
+    .replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+}
+function argsOf(T, open) {
+  const args = []; let depth = 0, cur = [];
+  for (let k = open; k < T.length; k++) {
+    const t = T[k];
+    if (t.t === "punct" && "([{".includes(t.v)) { depth++; if (depth === 1) continue; }
+    if (t.t === "punct" && ")]}".includes(t.v)) { depth--; if (depth === 0) { if (cur.length) args.push(cur); return { args: args, end: k }; continue; } }
+    if (t.t === "punct" && t.v === "," && depth === 1) { args.push(cur); cur = []; continue; }
+    cur.push(t);
+  }
+  return { args: args, end: T.length };
+}
+const isStr = function (t) { return t && (t.t === "str" || t.t === "tpl"); };
+const litVal = function (t) { return t.t === "str" ? nqUnesc(t.v) : t.parts.map(function (p) { return p.text != null ? nqUnesc(p.text) : "${}"; }).join(""); };
+function txt(ts) {
+  return ts.map(function (t) { return t.t === "str" ? JSON.stringify(litVal(t)) : t.t === "tpl" ? "`" + litVal(t) + "`" : t.v; }).join(" ");
+}
+
+// ---------------- sink scan ----------------
+const ASSIGN = ["=", "+=", "-=", "*=", "/=", "||=", "&&=", "??="];
+const TEXT_PROPS = ["textContent", "innerText", "innerHTML", "outerHTML", "nodeValue", "data"];
+const INSERT_METHODS = ["append", "prepend", "before", "after", "replaceWith", "replaceChildren"];
+const ARIA_STATE = {
+  "aria-hidden": ["true", "false"], "aria-pressed": ["true", "false", "mixed"], "aria-live": ["polite", "assertive", "off"],
+  "aria-expanded": ["true", "false"], "aria-selected": ["true", "false"], "aria-checked": ["true", "false", "mixed"],
+  "aria-disabled": ["true", "false"], "aria-busy": ["true", "false"], "aria-modal": ["true", "false"],
+  "aria-current": ["true", "false", "page", "step", "location", "date", "time"]
+};
+const SHOWN_ATTR = /^(title|placeholder|alt|aria-.+|label)$/i;
+
+function nqSinkFaults(file, src) {
+  const f = [];
+  const T = nqTok(src);
+  const hr = file === "queue-login.js" ? helperRange(src) : null;
+  if (file === "queue-login.js" && !hr) f.push(file + ": sink scan: SAY-HELPER markers missing");
+  const inHelper = function (t) { return hr && t.i >= hr[0] && t.i < hr[1]; };
+  let cssSites = 0;
+  const P = function (k, v) { return T[k] && T[k].t === "punct" && T[k].v === v; };
+  const W = function (k, v) { return T[k] && T[k].t === "word" && T[k].v === v; };
+  for (let k = 0; k < T.length; k++) {
+    const t = T[k];
+    let at = null;
+    const AT = function () { if (at === null) at = file + ":" + lineOf(src, t.i); return at; };
+    let prop = null, after = -1;
+    if (P(k, ".") && T[k + 1] && T[k + 1].t === "word") { prop = T[k + 1].v; after = k + 2; }
+    else if (P(k, "[") && T[k + 1] && T[k + 1].t === "str" && P(k + 2, "]")) { prop = litVal(T[k + 1]); after = k + 3; }
+    if (prop !== null && T[after] && T[after].t === "punct" && ASSIGN.includes(T[after].v) && !inHelper(t)) {
+      const recv = T[k - 1];
+      if (TEXT_PROPS.includes(prop) || (prop === "value" && !(recv && recv.t === "word" && /Event$/.test(recv.v)))) {
+        if (file === "queue-login.js" && prop === "textContent" && recv && recv.t === "word" && recv.v === "css") cssSites++;
+        else f.push(AT() + ": sink scan: ." + prop + " " + T[after].v + " outside say()");
+      }
+      if (prop === "title" && recv && recv.t === "word" && recv.v === "document") f.push(AT() + ": sink scan: document.title " + T[after].v);
+    }
+    if (W(k, "defineProperty") && P(k + 1, "(")) {
+      const a = argsOf(T, k + 1).args;
+      if (a[1] && a[1].length === 1 && isStr(a[1][0]) && TEXT_PROPS.concat(["value", "title"]).includes(litVal(a[1][0]))) f.push(AT() + ": sink scan: defineProperty on " + litVal(a[1][0]));
+    }
+    if (t.t === "word" && P(k + 1, "(") && !inHelper(t)) {
+      const nm = t.v;
+      const dot = P(k - 1, ".") || P(k - 1, "]");
+      const isDecl = T[k - 1] && T[k - 1].t === "word" && T[k - 1].v === "function";
+      if (/^insertAdjacent/.test(nm) && dot) f.push(AT() + ": sink scan: " + nm + "() outside say()");
+      if (nm === "createTextNode" && dot) f.push(AT() + ": sink scan: createTextNode() outside say()");
+      if (["setAttribute", "setAttributeNS"].includes(nm) && dot) {
+        const a = argsOf(T, k + 1).args;
+        const ai = nm === "setAttributeNS" ? 1 : 0;
+        const an = a[ai] && a[ai].length === 1 && a[ai][0].t === "str" ? litVal(a[ai][0]) : null;
+        if (an !== null && SHOWN_ATTR.test(an)) {
+          const stateOk = ARIA_STATE[an.toLowerCase()];
+          const vals = a[ai + 1] || [];
+          const allState = stateOk && vals.some(isStr) && vals.every(function (x) { return x.t === "str" ? stateOk.includes(litVal(x)) : (x.t !== "tpl" && !(x.t === "word" && ["String", "concat", "join"].includes(x.v))); });
+          if (!allState) f.push(AT() + ": sink scan: " + nm + "(\"" + an + "\") outside say()");
+        }
+      }
+      if (["alert", "confirm", "prompt"].includes(nm) && !dot && !isDecl) f.push(AT() + ": sink scan: " + nm + "()");
+      if (INSERT_METHODS.includes(nm) && dot) {
+        const a = argsOf(T, k + 1).args;
+        if (a.some(function (x) { return x.some(isStr); })) f.push(AT() + ": sink scan: " + nm + "() with a string outside say()");
+      }
+    }
+    if (W(k, "Text") && T[k - 1] && T[k - 1].t === "word" && T[k - 1].v === "new" && !inHelper(t)) f.push(AT() + ": sink scan: new Text()");
+  }
+  if (file === "queue-login.js" && hr && cssSites !== 1) f.push(file + ": sink scan: expected exactly 1 named CSS exception (css.textContent =), saw " + cssSites);
+  return f;
+}
+
+// ---------------- SAY_WORDS table ----------------
+function nqTableCheck(src, approved) {
+  const f = [];
+  const T = nqTok(src);
+  let start = -1;
+  for (let k = 0; k < T.length; k++) {
+    if (T[k].t === "word" && T[k].v === "SAY_WORDS" && T[k + 1] && T[k + 1].v === "=" && T[k + 2] && T[k + 2].v === "{") { start = k + 2; break; }
+  }
+  const keys = new Set();
+  if (start < 0) { f.push("queue-login.js: table check: SAY_WORDS not found"); return { f: f, keys: keys }; }
+  const hr = helperRange(src);
+  if (!hr || T[start].i < hr[0] || T[start].i > hr[1]) f.push("queue-login.js: table check: SAY_WORDS is outside the SAY-HELPER markers");
+  let k = start + 1, n = 0;
+  while (k < T.length && !(T[k].t === "punct" && T[k].v === "}")) {
+    const key = T[k], val = T[k + 2];
+    if (!key || key.t !== "str" || !(T[k + 1] && T[k + 1].v === ":") || !val || val.t !== "str") {
+      f.push("queue-login.js:" + lineOf(src, (key || T[start]).i) + ": table check: SAY_WORDS entry is not \"literal\": \"literal\""); break;
+    }
+    const kv = litVal(key), vv = litVal(val);
+    n++;
+    keys.add(kv);
+    if (!approved(kv)) f.push("queue-login.js:" + lineOf(src, key.i) + ": table check: key not approved " + JSON.stringify(kv));
+    if (!approved(vv)) f.push("queue-login.js:" + lineOf(src, key.i) + ": table check: value not approved " + JSON.stringify(vv));
+    if (kv !== vv) f.push("queue-login.js:" + lineOf(src, key.i) + ": table check: key differs from its value " + JSON.stringify(kv) + " / " + JSON.stringify(vv));
+    k += 3;
+    if (T[k] && T[k].v === ",") k++;
+    else if (!(T[k] && T[k].v === "}")) { f.push("queue-login.js:" + lineOf(src, T[k].i) + ": table check: bad SAY_WORDS entry separator"); break; }
+  }
+  // no later writes to SAY_WORDS
+  for (let j = 0; j < T.length; j++) {
+    if (T[j].t === "word" && T[j].v === "SAY_WORDS" && j !== start - 2) {
+      const nx = T[j + 1];
+      if (nx && ((nx.t === "punct" && ASSIGN.includes(nx.v)) || ((nx.v === "." || nx.v === "[") ))) {
+        // SAY_WORDS.x = / SAY_WORDS[x] = / Object.assign(SAY_WORDS
+        let m = j + 1, depth = 0;
+        while (T[m] && !(depth === 0 && T[m].t === "punct" && [";", ",", ")", "}"].includes(T[m].v))) { if ("([{".includes(T[m].v)) depth++; if (")]}".includes(T[m].v)) depth--; m++; }
+        const seg = T.slice(j + 1, m);
+        if (seg.some(function (x) { return x.t === "punct" && ASSIGN.includes(x.v); })) f.push("queue-login.js:" + lineOf(src, T[j].i) + ": table check: SAY_WORDS changed after its definition");
+      }
+      if (T[j - 1] && T[j - 1].t === "word" && T[j - 1].v === "delete") f.push("queue-login.js:" + lineOf(src, T[j].i) + ": table check: SAY_WORDS entry deleted");
+    }
+  }
+  return { f: f, keys: keys, entries: n };
+}
+
+// ---------------- say() key and slot check ----------------
+// Calls whose argument carries a table key (or words object), by argument index.
+const KEY_CALLS = { say: [1], sayKey: [0], sayWords: [1], namedButton: [2], emptyState: [1, 3], errorState: [1], setLiveStatus: [0], controlButton: [4], jobPart: [1] };
+// Key-returning helpers: their return values / sayKey keys must be keys too.
+const KEY_FUNCS = ["idFromSay", "deskLabelSay", "bannerSay", "statusLineSay", "cardTitleSay", "cardNextSay"];
+const KEY_CONSTS = ["ALL_BANNER", "NAME_OPEN", "NAME_HEAD", "NAME_HINT", "NAME_HELP", "NAME_SAVE", "NAME_CANCEL", "NAME_FORGET", "QUEUES_LOAD_FAILED", "LOAD_FAILED", "SOME_FAILED", "LIVE_OK", "LIVE_NOW", "LIVE_FAIL", "NOTHING_CHANGED", "NO_REACH", "STATE_NEEDS", "STATE_DRAFTED", "STATE_RUNNING", "STATE_DONE", "ID_CARD", "PART_ACTION", "PART_HISTORY", "PART_INPUT", "PART_OUTPUT", "HISTORY_MORE"];
+// Non-literal key sources: values that are approved words or come from the table.
+const KEY_SOURCES = [
+  "NAME_ERRORS [ code ] || NAME_ERRORS . save", "NAME_ERRORS [ code ]", "NAME_ERRORS . save",
+  "queueState ( j )", "statusLine ( j )", "plainStatus ( j && j . status )", "plainStatus ( s )",
+  "p . word", "label", "key", "namedNote", "text", "words", "w . k", "p . deskSay . k", "p . fromSay . k", "words . k"
+];
+// Whole key expressions that contain a ternary (checked as one piece).
+const KEY_WHOLE = [
+  "openQueue ? sayKey ( \"Nothing waiting in {}. Drop a card to start.\" , [ openQueue . name ] ) : named ? sayKey ( \"Nothing waiting on {}. Drop a card to start.\" , [ named . name ] ) : \"Nothing waiting in this Queue. Drop a card to start.\""
+];
+// Slot sources: data the page was handed (never built words).
+const SLOT_SOURCES = [
+  "d . name", "d . slug", "j . title || \"\"", "j . title", "p . letter", "row . label", "row . quote", "row . time", "slug", "text",
+  "String ( raw )", "j . needLine", "j . next", "known . name", "mode", "name", "named . name", "openQueue . name", "q . name", "row . name",
+  "p . deskSay . s", "p . fromSay . s", "w . s", "words . s"
+];
+
+// split token list at top-level punct
+function splitTop(ts, ops) {
+  const parts = []; let depth = 0, cur = [];
+  for (let k = 0; k < ts.length; k++) {
+    const t = ts[k];
+    if (t.t === "punct" && "([{".includes(t.v)) depth++;
+    if (t.t === "punct" && ")]}".includes(t.v)) depth--;
+    if (depth === 0 && t.t === "punct" && ops.includes(t.v)) { parts.push({ sep: t.v, items: cur }); cur = []; continue; }
+    cur.push(t);
+  }
+  parts.push({ sep: null, items: cur });
+  return parts;
+}
+function checkKeyExpr(ts, keys, where, f) {
+  if (!ts.length) return;
+  if (KEY_WHOLE.includes(txt(ts))) return;
+  // ternary
+  const q = splitTop(ts, ["?"]);
+  if (q.length > 1) {
+    const rest = q.slice(1).reduce(function (a, p) { return a.concat(p.items); }, []);
+    const c = splitTop(rest, [":"]);
+    if (c.length < 2) { f.push(where + ": key check: bad ternary in key " + txt(ts)); return; }
+    for (let i = 0; i < c.length; i++) checkKeyExpr(c[i].items, keys, where, f);
+    return;
+  }
+  const o = splitTop(ts, ["||"]);
+  if (o.length > 1) { o.forEach(function (p) { checkKeyExpr(p.items, keys, where, f); }); return; }
+  if (ts.length >= 2 && ts[0].t === "punct" && ts[0].v === "(" && ts[ts.length - 1].v === ")") { checkKeyExpr(ts.slice(1, -1), keys, where, f); return; }
+  if (ts.length === 1 && ts[0].t === "str") {
+    const v = litVal(ts[0]);
+    if (!keys.has(v)) f.push(where + ": key check: key not in SAY_WORDS " + JSON.stringify(v));
+    return;
+  }
+  // sayKey(...) : its key is checked as a call of its own
+  if (ts[0].t === "word" && ts[0].v === "sayKey" && ts[1] && ts[1].v === "(") return;
+  if (KEY_FUNCS.concat(["queueState", "statusLine"]).includes(ts[0].t === "word" ? ts[0].v : "") && ts[1] && ts[1].v === "(") return;
+  const s = txt(ts);
+  if (KEY_CONSTS.includes(s) || KEY_SOURCES.includes(s)) return;
+  f.push(where + ": key check: key expression not allowed " + s);
+}
+function checkSlotExpr(ts, keys, where, f) {
+  if (!ts.length || (ts.length === 1 && ts[0].t === "word" && ts[0].v === "null")) return;
+  if (!(ts[0].t === "punct" && ts[0].v === "[" && ts[ts.length - 1].v === "]")) { 
+    const s = txt(ts);
+    if (SLOT_SOURCES.includes(s)) return;
+    f.push(where + ": slot check: slot expression not allowed " + s); return;
+  }
+  const inner = ts.slice(1, -1);
+  splitTop(inner, [","]).forEach(function (p) {
+    const it = p.items;
+    if (!it.length) return;
+    // sayKey(...) slot: checked as its own call
+    if (it[0].t === "word" && it[0].v === "sayKey" && it[1] && it[1].v === "(") return;
+    if (it.some(isStr)) {
+      // literal slot allowed only if it is a table key ("")
+      const lits = it.filter(isStr);
+      const joined = txt(it);
+      if (SLOT_SOURCES.includes(joined)) return;
+      if (lits.every(function (x) { return keys.has(litVal(x)); }) && !/[+`]/.test(joined)) return;
+      f.push(where + ": slot check: literal in a slot " + joined); return;
+    }
+    const s = txt(it);
+    if (SLOT_SOURCES.includes(s)) return;
+    f.push(where + ": slot check: slot expression not allowed " + s);
+  });
+}
+function funcBody(T, name) {
+  for (let k = 0; k < T.length; k++) {
+    if (T[k].t === "word" && T[k].v === "function" && T[k + 1] && T[k + 1].v === name) {
+      let m = k + 2; while (T[m] && T[m].v !== "{") m++;
+      let depth = 0, e = m;
+      for (; e < T.length; e++) { if (T[e].v === "{") depth++; if (T[e].v === "}") { depth--; if (!depth) break; } }
+      return T.slice(m + 1, e);
+    }
+  }
+  return null;
+}
+function nqKeyFaults(file, src, keys) {
+  const f = [];
+  const T = nqTok(src);
+  const hr = helperRange(src);
+  for (let k = 0; k < T.length; k++) {
+    const t = T[k];
+    if (t.t !== "word" || !KEY_CALLS.hasOwnProperty(t.v)) continue;
+    if (!(T[k + 1] && T[k + 1].v === "(")) continue;
+    if (T[k - 1] && T[k - 1].t === "word" && T[k - 1].v === "function") continue;
+    if (T[k - 1] && T[k - 1].v === ".") continue;
+    if (hr && t.i >= hr[0] && t.i < hr[1]) continue;
+    const a = argsOf(T, k + 1).args;
+    const where = file + ":" + lineOf(src, t.i) + " " + t.v + "()";
+    KEY_CALLS[t.v].forEach(function (idx) { if (a[idx]) checkKeyExpr(a[idx], keys, where, f); });
+    if (t.v === "say" || t.v === "sayKey") { const si = t.v === "say" ? 2 : 1; if (a[si]) checkSlotExpr(a[si], keys, where, f); }
+    // how argument of say(): attribute name must be a shown attribute or 1 (value)
+    if (t.v === "say" && a[3]) {
+      const h = a[3];
+      const ok = (h.length === 1 && ((h[0].t === "str" && /^(aria-label|placeholder|title)$/.test(litVal(h[0]))) || (h[0].t === "num" && h[0].v === "1"))) || txt(h) === "how";
+      if (!ok) f.push(where + ": key check: say() how argument not allowed " + txt(h));
+    }
+  }
+  if (file === "queue-login.js") {
+    KEY_FUNCS.forEach(function (fn) {
+      const body = funcBody(T, fn);
+      if (!body) { f.push(file + ": key check: key helper " + fn + " missing"); return; }
+      for (let k = 0; k < body.length; k++) {
+        if (body[k].t === "word" && body[k].v === "return") {
+          let m = k + 1, depth = 0; const ex = [];
+          while (body[m] && !(depth === 0 && body[m].t === "punct" && body[m].v === ";")) { if ("([{".includes(body[m].v)) depth++; if (")]}".includes(body[m].v)) depth--; ex.push(body[m]); m++; }
+          checkKeyExpr(ex, keys, file + ":" + lineOf(src, body[k].i) + " " + fn + " return", f);
+        }
+      }
+    });
+  }
+  return f;
+}
+
+function nqSayScan(srcs, approved) {
+  const f = [];
+  const ql = srcs["queue-login.js"], ds = srcs["desk-switch.js"];
+  f.push.apply(f, nqSinkFaults("queue-login.js", ql));
+  f.push.apply(f, nqSinkFaults("desk-switch.js", ds));
+  const tb = nqTableCheck(ql, approved);
+  f.push.apply(f, tb.f);
+  f.push.apply(f, nqKeyFaults("queue-login.js", ql, tb.keys));
+  return f;
 }
 
 // Allow-list source scan. Every "...", '...' and `...` literal with a letter in queue-login.js and
@@ -1482,7 +1901,9 @@ const NQ_SOURCE_TOKENS_615 = [
   "[data-queue-named-retry]"
 ];
 function nqUnlistedLiterals(src) {
-  const ok = new Set(NQ_VISIBLE.concat(NQ_MAIN_SHOWN, NQ_SOURCE_SHOWN, NQ_SOURCE_TOKENS, NQ_SOURCE_TOKENS_615));
+  // Round 8: NQ_RENDER_JOINS are the approved joins; NQ_SAY_STRUCT are the two structural keys of the
+  // say() table (the empty text and the bare data slot "{}").
+  const ok = new Set(NQ_VISIBLE.concat(NQ_MAIN_SHOWN, NQ_SOURCE_SHOWN, NQ_SOURCE_TOKENS, NQ_SOURCE_TOKENS_615, NQ_RENDER_JOINS, ["", "{}"]));
   const out = [];
   nqLiterals(src).forEach(function (l) { if (/[A-Za-z]/.test(l.text) && !ok.has(l.text) && out.indexOf(l.text) < 0) out.push(l.text); });
   return out;
@@ -1496,7 +1917,13 @@ function nqSourceFaults(srcs) {
     const low = nqLowerStrings(x[1]).filter(function (t) { return NQ_SOURCE_LOWER.indexOf(t) < 0; });
     if (low.length) f.push(x[0] + " has lower-case, template or CSS-content words " + JSON.stringify(low));
   });
+  f.push.apply(f, nqSayScan(srcs, nqSayApproved));
   return f;
+}
+// Approved strings for the SAY_WORDS table: the approved on-screen lists plus the render joins, the
+// empty text, and the bare data slot "{}".
+function nqSayApproved(s) {
+  return s === "" || s === "{}" || NQ_VISIBLE.concat(NQ_MAIN_SHOWN, NQ_SOURCE_SHOWN, NQ_RENDER_JOINS).indexOf(s) >= 0;
 }
 
 function nqAugment(el) {
@@ -1506,10 +1933,95 @@ function nqAugment(el) {
   el.addEventListener = function (ev, fn) { (el.listeners[ev] = el.listeners[ev] || []).push(fn); };
   el.removeChild = function (c) {
     const i = el.children.indexOf(c);
-    if (i >= 0) el.children.splice(i, 1);
+    if (i < 0) throw new Error("NotFoundError: node is not a child");
+    el.children.splice(i, 1);
     c.parentNode = null;
     return c;
   };
+  function kids(list) {
+    return Array.prototype.map.call(list, function (n) {
+      if (n && typeof n === "object" && n.tagName) return n;
+      const t = nqAugment(makeEl("#text"));
+      t.__isText = true; t.__onText = el.__onText; t.__onAttr = el.__onAttr;
+      t.text = String(n);
+      return t;
+    });
+  }
+  function sib(el, dir) {
+    const p = el.parentNode;
+    if (!p) return null;
+    const i = p.children.indexOf(el);
+    return i < 0 ? null : p.children[i + dir] || null;
+  }
+  function insertAt(parent, nodes, index) {
+    nodes.forEach(function (n, k) { nqAdopt(parent, n); parent.children.splice(index + k, 0, n); });
+  }
+  Object.defineProperty(el, "firstChild", { get: function () { return el.children[0] || null; } });
+  Object.defineProperty(el, "lastChild", { get: function () { return el.children[el.children.length - 1] || null; } });
+  Object.defineProperty(el, "childNodes", { get: function () { return el.children.slice(); } });
+  Object.defineProperty(el, "parentElement", { get: function () { return el.parentNode && el.parentNode.tagName && el.parentNode.tagName !== "#document" ? el.parentNode : null; } });
+  Object.defineProperty(el, "previousSibling", { get: function () { return sib(el, -1); } });
+  Object.defineProperty(el, "nextElementSibling", { get: function () { let n = sib(el, 1); while (n && n.__isText) n = sib(n, 1); return n; } });
+  Object.defineProperty(el, "previousElementSibling", { get: function () { let n = sib(el, -1); while (n && n.__isText) n = sib(n, -1); return n; } });
+  Object.defineProperty(el, "nodeType", { get: function () { return el.__isText ? 3 : el.__isFragment ? 11 : el.tagName === "#comment" ? 8 : 1; } });
+  Object.defineProperty(el, "nodeName", { get: function () { return el.__isText ? "#text" : el.__isFragment ? "#document-fragment" : el.tagName; } });
+  Object.defineProperty(el, "nodeValue", {
+    get: function () { return el.__isText || el.tagName === "#comment" ? el.text : null; },
+    set: function (v) { if (el.__isText || el.tagName === "#comment") { el.text = v == null ? "" : String(v); if (typeof el.__onText === "function" && el.__isText) el.__onText(el.text); } }
+  });
+  Object.defineProperty(el, "data", {
+    get: function () { return el.__isText || el.tagName === "#comment" ? el.text : undefined; },
+    set: function (v) { el.nodeValue = v; }
+  });
+  el.hasChildNodes = function () { return el.children.length > 0; };
+  el.contains = function (n) { for (let x = n; x; x = x.parentNode) if (x === el) return true; return false; };
+  el.cloneNode = function (deep) {
+    const c = nqAugment(makeEl(el.tagName));
+    c.className = el.className; c.hidden = el.hidden; c.value = el.value; c.type = el.type; c.text = el.text;
+    c.attrs = Object.assign({}, el.attrs);
+    c.__isText = el.__isText; c.__isFragment = el.__isFragment; c.__onText = el.__onText; c.__onAttr = el.__onAttr;
+    if (deep) el.children.forEach(function (k) { const kk = k.cloneNode(true); kk.parentNode = c; c.children.push(kk); });
+    return c;
+  };
+  el.after = function () {
+    const p = el.parentNode; if (!p) return;
+    const i = p.children.indexOf(el);
+    insertAt(p, kids(arguments), i + 1);
+  };
+  el.before = function () {
+    const p = el.parentNode; if (!p) return;
+    const i = p.children.indexOf(el);
+    insertAt(p, kids(arguments), i);
+  };
+  el.replaceWith = function () {
+    const p = el.parentNode; if (!p) return;
+    const i = p.children.indexOf(el);
+    p.children.splice(i, 1); el.parentNode = null;
+    insertAt(p, kids(arguments), i);
+  };
+  el.remove = function () { if (el.parentNode) el.parentNode.removeChild(el); };
+  el.insertAdjacentElement = function (pos, node) {
+    const where = String(pos).toLowerCase();
+    if (where === "beforebegin") { el.before(node); return node; }
+    if (where === "afterend") { el.after(node); return node; }
+    if (where === "afterbegin") { insertAt(el, [node], 0); return node; }
+    if (where === "beforeend") { el.appendChild(node); return node; }
+    throw new Error("SyntaxError: bad position");
+  };
+  el.appendData = function (t) { if (el.__isText) el.nodeValue = el.text + String(t); };
+  const ds = {};
+  el.dataset = new Proxy(ds, {
+    get: function (t, k) { if (typeof k !== "string") return undefined; const a = "data-" + k.replace(/[A-Z]/g, function (c) { return "-" + c.toLowerCase(); }); const v = el.getAttribute(a); return v === null ? undefined : v; },
+    set: function (t, k, v) { const a = "data-" + k.replace(/[A-Z]/g, function (c) { return "-" + c.toLowerCase(); }); el.setAttribute(a, v); return true; },
+    has: function (t, k) { const a = "data-" + k.replace(/[A-Z]/g, function (c) { return "-" + c.toLowerCase(); }); return el.getAttribute(a) !== null; },
+    deleteProperty: function (t, k) { const a = "data-" + k.replace(/[A-Z]/g, function (c) { return "-" + c.toLowerCase(); }); delete el.attrs[a]; return true; }
+  });
+  ["add", "remove", "toggle"].forEach(function (m) {
+    if (typeof el.classList[m] === "function" && m !== "toggle") return;
+    if (m === "add") el.classList.add = function () { const parts = String(el.className || "").split(/\s+/).filter(Boolean); Array.prototype.forEach.call(arguments, function (c) { if (parts.indexOf(c) < 0) parts.push(c); }); el.className = parts.join(" "); };
+    if (m === "remove") el.classList.remove = function () { const drop = Array.prototype.slice.call(arguments); el.className = String(el.className || "").split(/\s+/).filter(Boolean).filter(function (p) { return drop.indexOf(p) < 0; }).join(" "); };
+  });
+  el.classList.replace = function (a, b) { const parts = String(el.className || "").split(/\s+/).filter(Boolean); const i = parts.indexOf(a); if (i < 0) return false; parts[i] = b; el.className = parts.join(" "); return true; };
   el.focus = function () {};
   el.closest = function (sel) {
     const m = String(sel).match(/^\[([a-z-]+)\]$/);
@@ -1550,6 +2062,7 @@ function nqAugment(el) {
       if (n && typeof n === "object" && n.tagName) return n;
       const t = nqAugment(makeEl("#text"));
       t.__onText = el.__onText; t.__onAttr = el.__onAttr;
+      t.__isText = true;
       t.textContent = n;
       return t;
     });
@@ -1885,7 +2398,23 @@ async function nqPage(srcs, spec) {
   const data = new Set();
   const stepNotes = new Set();
   const attached = new Set();
+  const visWrites = [];
   function note(t) { const v = nqNorm(t); if (v) { rendered.add(v); stepNotes.add(v); } }
+  // A write counts as visible unless the element (or an ancestor) is hidden at the moment of the write.
+  function noteAt(el, t) {
+    const v = nqNorm(t);
+    if (!v) return;
+    rendered.add(v); stepNotes.add(v);
+    if (!hiddenSels) hiddenSels = nqCssHiddenSelectors();
+    if (!nqIsHidden(el, hiddenSels)) visWrites.push({ el: el, v: v });
+  }
+  // A written word counts for the visible screen if its element was not hidden when written and, if the
+  // element is still in the document at the step, is not hidden then either (D05: a row hidden right after
+  // its text was written). A word that was shown and then removed (e.g. "Loading your Queue…") still counts.
+  function nqAttached(el) {
+    for (let n = el; n; n = n.parentNode) if (n === document || n === document.documentElement) return true;
+    return false;
+  }
   function hook(el) {
     nqAugment(el);
     if (!el.__nqListen) {
@@ -1893,8 +2422,8 @@ async function nqPage(srcs, spec) {
       const addL = el.addEventListener;
       el.addEventListener = function (ev, fn) { attached.add("element " + ev); return addL.call(el, ev, fn); };
     }
-    el.__onText = function (t) { if (!nqUnshown(el)) note(t); else nqCssContent(t).forEach(note); };
-    el.__onAttr = function (k, v) { if (NQ_SHOWN_ATTRS.indexOf(k) >= 0) note(v); };
+    el.__onText = function (t) { if (!nqUnshown(el)) noteAt(el, t); else nqCssContent(t).forEach(note); };
+    el.__onAttr = function (k, v) { if (NQ_SHOWN_ATTRS.indexOf(k) >= 0) noteAt(el, v); };
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
       // A value the page itself puts in a field shows on screen; a value the flow types is handed data.
       let val = el.value == null ? "" : String(el.value);
@@ -1902,46 +2431,132 @@ async function nqPage(srcs, spec) {
         get: function () { return val; },
         set: function (v) {
           val = v == null ? "" : String(v);
-          if (/[\s(](queue-login|desk-switch)\.js:/.test(String(new Error().stack))) { el.__pageSet = true; if (!/^hidden$/i.test(el.type || el.getAttribute("type") || "")) note(val); }
+          if (/[\s(](queue-login|desk-switch)\.js:/.test(String(new Error().stack))) { el.__pageSet = true; if (!/^hidden$/i.test(el.type || el.getAttribute("type") || "")) noteAt(el, val); }
           else { el.__pageSet = false; nqAddData(data, val); }
         }
       });
     }
     return el;
   }
-  function lookAll(put, values) {
+  // D05-D10: an element the user cannot see: the hidden attribute/property, aria-hidden="true", an inline
+  // display:none / visibility:hidden, or a stylesheet rule "selector{display:none}" that matches it; or any
+  // ancestor of such an element.
+  function nqCssHiddenSelectors() {
+    const out = [];
+    walk(document.documentElement, function (st) {
+      if (st.tagName !== "STYLE") return;
+      const re = /([^{}]+)\{([^{}]*)\}/g;
+      let m;
+      while ((m = re.exec(String(st.textContent || "")))) {
+        if (!/(^|;)\s*(display\s*:\s*none|visibility\s*:\s*(hidden|collapse))/i.test(m[2])) continue;
+        m[1].split(",").forEach(function (sel) { sel = sel.trim(); if (sel && !/:(hover|focus|active)|::/.test(sel)) out.push(sel); });
+      }
+    });
+    return out;
+  }
+  function nqSelMatch(el, sel) {
+    // compound selectors only: tag, #id, .class, [attr], [attr=value]; descendant/child combinators.
+    const parts = sel.replace(/\s*>\s*/g, ">").split(/\s+/).filter(Boolean);
+    function compound(node, comp) {
+      if (!node || !node.tagName || node.__isText) return false;
+      const bits = comp.match(/^[a-zA-Z][\w-]*|[#.][\w-]+|\[[^\]]+\]/g) || [];
+      if (!bits.length || bits.join("") !== comp) return false;
+      return bits.every(function (b) {
+        if (b[0] === "#") return node.id === b.slice(1);
+        if (b[0] === ".") return String(node.className || "").split(/\s+/).indexOf(b.slice(1)) >= 0;
+        if (b[0] === "[") {
+          const m = b.match(/^\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]$/);
+          if (!m) return false;
+          const v = node.getAttribute(m[1]);
+          return v !== null && (m[2] === undefined || v === m[2]);
+        }
+        return String(node.tagName).toLowerCase() === b.toLowerCase();
+      });
+    }
+    let node = el;
+    let i = parts.length - 1;
+    let last = parts[i];
+    let childOnly = false;
+    if (last[0] === ">") { childOnly = true; last = last.slice(1); }
+    if (!compound(node, last)) return false;
+    for (i = i - 1; i >= 0; i--) {
+      let comp = parts[i];
+      let direct = false;
+      if (comp[comp.length - 1] === ">") { direct = true; comp = comp.slice(0, -1); }
+      if (comp[0] === ">") { childOnly = true; comp = comp.slice(1); }
+      if (childOnly || direct) { node = node.parentNode; if (!compound(node, comp)) return false; }
+      else { let p = node.parentNode, hit = false; while (p) { if (compound(p, comp)) { hit = true; break; } p = p.parentNode; } if (!hit) return false; node = p; }
+      childOnly = false;
+    }
+    return true;
+  }
+  function nqHiddenSelf(el, sels) {
+    if (el.hidden) return true;
+    const h = el.getAttribute("hidden");
+    if (h !== null) return true;
+    // aria-hidden is left out on purpose: the ID-strip letter (span.queue-id-mark aria-hidden="true") is painted
+    // on screen, and counting it hidden loses the pinned "C" in 192 of 299 baseline states.
+    const st = String(el.getAttribute("style") || "");
+    if (/(^|;)\s*display\s*:\s*none/i.test(st) || /(^|;)\s*visibility\s*:\s*(hidden|collapse)/i.test(st)) return true;
+    if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return true;
+    for (const sel of sels) if (nqSelMatch(el, sel)) return true;
+    return false;
+  }
+  function nqIsHidden(el, sels) {
+    for (let n = el; n && n.tagName; n = n.parentNode) if (nqHiddenSelf(n, sels)) return true;
+    return false;
+  }
+  function lookAll(put, values, hideSels, vputTop) {
     const cssAttrs = {};
-    (function look(el) {
+    (function look(el, hid) {
       if (!el || !el.tagName || el.tagName === "SCRIPT") return;
+      if (hideSels && !hid && nqHiddenSelf(el, hideSels)) hid = true;
+      const vput = hid || !vputTop ? function () {} : vputTop;
       if (el.tagName === "STYLE") { nqCssContent(el.textContent).forEach(put); nqCssAttrs(el.textContent).forEach(function (a) { cssAttrs[a] = true; }); return; }
-      if (!el.children.length) put(el.text);
-      if (el.__html) put(nqHtmlText(el.__html));
-      NQ_SHOWN_ATTRS.forEach(function (k) { const v = el.getAttribute(k); if (v !== null) put(v); });
-      if (el.tagName === "INPUT" && /^(button|submit|reset)$/i.test(el.type || el.getAttribute("type") || "")) put(el.value);
-      else if (values && el.__pageSet && !/^hidden$/i.test(el.type || el.getAttribute("type") || "")) put(el.value);
-      el.children.forEach(look);
-    })(document.documentElement);
+      if (!el.children.length) { put(el.text); vput(el.text); }
+      if (el.__html) { put(nqHtmlText(el.__html)); vput(nqHtmlText(el.__html)); }
+      NQ_SHOWN_ATTRS.forEach(function (k) { const v = el.getAttribute(k); if (v !== null) { put(v); vput(v); } });
+      if (el.tagName === "INPUT" && /^(button|submit|reset)$/i.test(el.type || el.getAttribute("type") || "")) { put(el.value); vput(el.value); }
+      else if (values && el.__pageSet && !/^hidden$/i.test(el.type || el.getAttribute("type") || "")) { put(el.value); vput(el.value); }
+      el.children.forEach(function (c) { look(c, hid); });
+    })(document.documentElement, false);
     // content:attr(x) shows the value of attribute x on whatever the rule hits; count it on every element.
     const names = Object.keys(cssAttrs);
     if (names.length) walk(document.documentElement, function (el) { names.forEach(function (a) { const v = el.getAttribute && el.getAttribute(a); if (v !== null && v !== undefined) put(v); }); });
   }
   // A look at the page feeds the global pin only; a step's own list is the screen then plus what was written.
   function snap() { lookAll(function (t) { const v = nqNorm(t); if (v) rendered.add(v); }, false); }
+  let hiddenSels = null;
   // The whole screen now, plus every word written and every pop-up since the last step (state sweep).
   let dialogsSeen = 0;
+  const visOut = new Set();
+  let visFrom = 0;
   function step() {
     const out = new Set();
-    lookAll(function (t) { const v = nqNorm(t); if (v) out.add(v); }, true);
+    if (!hiddenSels) hiddenSels = nqCssHiddenSelectors();
+    visOut.clear();
+    lookAll(function (t) { const v = nqNorm(t); if (v) out.add(v); }, true, hiddenSels, function (t) { const v = nqNorm(t); if (v) visOut.add(v); });
     if (docTitle) out.add(nqNorm(docTitle));
     stepNotes.forEach(function (v) { out.add(v); });
     dialogs.slice(dialogsSeen).forEach(function (d) { out.add("pop-up: " + nqNorm(d)); });
     dialogsSeen = dialogs.length;
     stepNotes.clear();
-    return Array.from(out).sort();
+    const all = Array.from(out).sort();
+    // Visible screen: what is on screen now and not hidden, plus words written while visible since the step before.
+    const vis = new Set(visOut);
+    visWrites.slice(visFrom).forEach(function (w) { if (!nqAttached(w.el) || !nqIsHidden(w.el, hiddenSels)) vis.add(w.v); });
+    visFrom = visWrites.length;
+    dialogs.forEach(function (d) { vis.add("pop-up: " + nqNorm(d)); });
+    if (docTitle) vis.add(nqNorm(docTitle));
+    stepVisible = Array.from(vis).sort();
+    return all;
   }
+  let stepVisible = [];
   walk(document.documentElement, hook);
   document.createElement = function (tag) { return hook(makeEl(tag)); };
-  document.createTextNode = function (t) { const n = hook(makeEl("#text")); n.textContent = t; return n; };
+  document.createTextNode = function (t) { const n = hook(makeEl("#text")); n.__isText = true; n.textContent = t; return n; };
+  document.createDocumentFragment = function () { const f = hook(makeEl("#fragment")); f.__isFragment = true; return f; };
+  document.createComment = function (t) { const n = hook(makeEl("#comment")); n.text = String(t == null ? "" : t); return n; };
   let docTitle = "";
   Object.defineProperty(document, "title", {
     get: function () { return docTitle; },
@@ -2007,6 +2622,9 @@ async function nqPage(srcs, spec) {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  // new Text(data) / new Comment(data), as in a browser.
+  sandbox.Text = function Text(t) { return document.createTextNode(t == null ? "" : t); };
+  sandbox.Comment = function Comment(t) { return document.createComment(t == null ? "" : t); };
   // spec.clock: timers and AbortController on a fake clock (nothing waits for real time); advance() runs them.
   const clock = { now: 0, seq: 0, timers: [] };
   if (spec.clock) {
@@ -2068,7 +2686,7 @@ async function nqPage(srcs, spec) {
     document: document, local: local, session: session, calls: calls, pushed: pushed, spies: spies, tick: tick, click: click,
     all: all, attr: attr, byText: byText, server: server, qcalls: qcalls, phoneWrites: phoneWrites,
     storeWrites: storeWrites, seedPhoneNames: nqPhoneSeedNames(spec), rendered: rendered, data: data, snap: snap, dialogs: dialogs,
-    location: location, winListeners: winListeners, D: D, step: step, advance: advance, attached: attached, sandbox: sandbox,
+    location: location, winListeners: winListeners, D: D, step: step, stepVisible: function () { return stepVisible; }, advance: advance, attached: attached, sandbox: sandbox,
     rows: function () { return server.rows; },
     banner: function () { return document.getElementById("banner").textContent; },
     titles: function () { return all(function (el) { return el.tagName === "H3"; }).map(function (el) { return el.textContent; }); },
@@ -2216,10 +2834,12 @@ function nqExpandScreen(code) {
 
 async function nqSweep(srcs, add) {
   const states = {};
+  const visStates = {};
   const seen = [];
   function rec(p, name) {
     if (Object.prototype.hasOwnProperty.call(states, name)) { add("S1", "state recorded twice " + name); return; }
     states[name] = p.step();
+    visStates[name] = p.stepVisible();
   }
   async function fire(p, kv) {
     const sp = kv.indexOf(" "), kind = kv.slice(0, sp), ev = kv.slice(sp + 1);
@@ -2335,19 +2955,21 @@ async function nqSweep(srcs, add) {
   rt.forEach(function (k) { if (NQ_LISTENERS.indexOf(k) < 0) add("S1", "listener added at run time is not pinned: " + k); });
   nqListenerSourceFaults(srcs).forEach(function (m) { add("S1", m); });
 
-  nqSweepLast = states;
+  nqSweepLast = states; nqSweepVis = visStates;
   if (!NQ_STATES) { add("S1", "no pinned state lists"); return states; }
   Object.keys(states).forEach(function (name) {
     if (!Object.prototype.hasOwnProperty.call(NQ_STATES, name)) { add("S1", "state not pinned " + name); return; }
     const want = nqExpandScreen(NQ_STATE_SCREENS[NQ_STATES[name]]);
     const wantSet = new Set(want), got = new Set(states[name]);
     states[name].forEach(function (t) { if (!wantSet.has(t)) add("S1", "state " + name + " shows unpinned text " + JSON.stringify(t)); });
-    want.forEach(function (t) { if (!got.has(t)) add("S1", "state " + name + " lost pinned text " + JSON.stringify(t)); });
+    // Hidden text cannot satisfy a pin: a pinned line must be visible (D05-D10).
+    const vis = new Set(visStates[name] || []);
+    want.forEach(function (t) { if (!vis.has(t)) add("S1", "state " + name + " lost pinned text " + JSON.stringify(t) + (got.has(t) ? " (hidden)" : "")); });
   });
   Object.keys(NQ_STATES).forEach(function (name) { if (!Object.prototype.hasOwnProperty.call(states, name)) add("S1", "pinned state not reached " + name); });
   return states;
 }
-let nqSweepLast = null;
+let nqSweepLast = null, nqSweepVis = null;
 // NQ_STATE_PIN_BEGIN
 // Pinned per-state screens: 299 states, 100 distinct screens, 49 strings.
 // A screen lists pool indexes (base 36, a-b is a run).
@@ -2965,11 +3587,11 @@ async function nqGroups(srcs, opt) {
     await nqSave(p, evil);
     const chip = p.chips()[0];
     if (!chip) { add("N4", "hostile name not saved"); return; }
-    if (chip.children.length || chip.textContent !== evil) add("N4", "chip is not plain text (" + chip.children.length + " children, " + JSON.stringify(chip.textContent) + ")");
+    if (nqElemKids(chip) || chip.textContent !== evil) add("N4", "chip is not plain text (" + chip.children.length + " children, " + JSON.stringify(chip.textContent) + ")");
     await p.click(chip);
     await p.tick();
     const banner = p.document.getElementById("banner");
-    if (banner.children.length || banner.textContent !== evil + " in this queue.") add("N4", "banner is not plain text");
+    if (nqElemKids(banner) || banner.textContent !== evil + " in this queue.") add("N4", "banner is not plain text");
     const empty = p.cardTexts();
     if (empty.indexOf("Nothing waiting in " + evil + ". Drop a card to start.") < 0) add("N4", "queue empty line wrong (" + empty.join(" / ") + ")");
     const imgs = p.all(function (el) { return el.tagName === "IMG"; });
@@ -3505,7 +4127,7 @@ const NQ_MUTANTS = [
   ["NM3 missing desk not marked failed", "queue-login.js", "          if (!known) { me.failed = true; continue; }", "          if (!known) { continue; }"],
   ["NM4 pin rides along to /api/queues", "queue-login.js", "        headers: { \"Accept\": \"application/json\", \"Content-Type\": \"application/json\", \"X-Session\": tok },", "        headers: { \"Accept\": \"application/json\", \"Content-Type\": \"application/json\", \"X-Session\": tok, \"X-Pin\": localStorage.getItem(\"aia_pin\") || \"\" },"],
   ["NM5 working desk changed on open", "queue-login.js", "    if (!fromPop) writeQueueUrl(q);\n", "    if (!fromPop) writeQueueUrl(q);\n    rememberDesk(q.slugs[0]);\n"],
-  ["NM6 chip name through innerHTML", "queue-login.js", "    b.setAttribute(attr, value);\n    b.textContent = text;\n", "    b.setAttribute(attr, value);\n    b.innerHTML = text;\n"],
+  ["NM6 chip name through innerHTML", "queue-login.js", "    if (words && typeof words === \"object\") say(b, words.k, words.s);\n    else say(b, words);\n", "    if (words && typeof words === \"object\") b.innerHTML = sayText(words.k, words.s);\n    else b.innerHTML = sayText(words);\n"],
   ["NM7 terminal on screen", "queue-login.js", "var NAME_OPEN = \"Name these desks\";", "var NAME_OPEN = \"Name this terminal\";"],
   ["NM8 control center on screen", "queue-login.js", "var NAME_HELP = \"A queue is a set of desks on your AIA account.\";", "var NAME_HELP = \"A queue is a control center on your AIA account.\";"],
   ["NM9 HOLD on screen", "queue-login.js", "var NAME_FORGET = \"Forget this queue\";", "var NAME_FORGET = \"HOLD this queue\";"],
@@ -3515,9 +4137,9 @@ const NQ_MUTANTS = [
   ["NM13 forget keeps the chip", "queue-login.js", "    if (out.ok && Array.isArray(out.data.queues)) acctQueues = cleanAccountQueues(out.data.queues);\n    else acctQueues = (acctQueues || []).filter(function (q) { return q.id !== id; });\n", ""],
   ["NM14 forget leaves the queue open", "queue-login.js", "    if (openQueue && openQueue.id === id) { selectDesk(\"\"); return; }\n    syncOpenQueue();\n", ""],
   ["NM15 queue shows every desk's cards", "queue-login.js", "      return cards.filter(function (j) { return set.indexOf(", "      return cards; cards.filter(function (j) { return set.indexOf("],
-  ["NM16 queue cards lose desk names", "queue-login.js", "      qlab.textContent = deskLabelText(j);\n      card.appendChild(qlab);\n", ""],
+  ["NM16 queue cards lose desk names", "queue-login.js", "      sayWords(qlab, deskLabelSay(j));\n      card.appendChild(qlab);\n", ""],
   ["NM17 queue banner dropped", "queue-login.js", "    if (openQueue) return openQueue.name + \" in this queue.\";\n", ""],
-  ["NM18 queue empty line says this Queue", "queue-login.js", "openQueue ? (\"Nothing waiting in \" + openQueue.name + \". Drop a card to start.\") : ", "openQueue ? \"Nothing waiting in this Queue. Drop a card to start.\" : "],
+  ["NM18 queue empty line says this Queue", "queue-login.js", "openQueue ? sayKey(\"Nothing waiting in {}. Drop a card to start.\", [openQueue.name]) : ", "openQueue ? \"Nothing waiting in this Queue. Drop a card to start.\" : "],
   ["NM19 list answer with an outside desk trusted", "queue-login.js", "        if (slugs.indexOf(slugify(list[i].slug)) < 0) return null;\n", ""],
   ["NM20 desk-code phone sees queues", "queue-login.js", "  function queuesOn() {\n    return !!sessionToken();\n", "  function queuesOn() {\n    return !!sessionToken() || !!localStorage.getItem(\"aia_pin\");\n"],
   ["NM21 open skips the list read", "queue-login.js", "      var listedRows = await readListedDesks(wanted);", "      var listedRows = null;"],
@@ -3613,11 +4235,11 @@ const NQ_MUTANTS = [
   ["G10 10 queues: capitalised sentence with =", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"Room = two more queues.\"; row.appendChild(g10); }"]]],
   ["G11 429 save: capitalised sentence with ;", "queue-login.js", [["      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";", "      if (out.status === 429) { var sl = document.createElement(\"p\"); sl.textContent = \"Slow down; try in a minute.\"; var shw = document.getElementById(\"queue-named-sheet\"); if (shw) shw.appendChild(sl); return; }\n      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";"]]],
   ["G12 offline event: banner sentence with ;", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"offline\", function () { var bo = document.getElementById(\"banner\"); if (bo) bo.textContent = \"Offline; nothing saves.\"; });"]]],
-  ["G13 aria-description with ;", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]]],
-  ["G14 setAttribute title one lowercase word", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"title\", \"open\");"]]],
-  ["G15 setAttribute placeholder lowercase", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]]],
-  ["G16 name field prefilled with ; sentence", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", NAME_HINT);\n    input.value = \"Front desk; for example\";"]]],
-  ["G17 CSS content attr() from data attribute", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]]],
+  ["G13 aria-description with ;", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]]],
+  ["G14 setAttribute title one lowercase word", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"title\", \"open\");"]]],
+  ["G15 setAttribute placeholder lowercase", "queue-login.js", [["    say(input, NAME_HINT, null, \"placeholder\");", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]]],
+  ["G16 name field prefilled with ; sentence", "queue-login.js", [["    say(input, NAME_HINT, null, \"placeholder\");", "    say(input, NAME_HINT, null, \"placeholder\");\n    input.value = \"Front desk; for example\";"]]],
+  ["G17 CSS content attr() from data attribute", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]]],
   ["G25 10 queues: capitalised sentence with braces, no colon", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]]],
   // Round 7 (Probe 522b7057 H-series): words built at run time, approved lines recombined, listed tokens
   // shown, in states only the sweep reaches (5 queues, forget 503, a timeout, storage, hashchange).
@@ -3635,7 +4257,42 @@ const NQ_MUTANTS = [
   ["H22 hashchange event: regex banner", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(String.fromCharCode(104,97,115,104,99,104,97,110,103,101), function () { var hb = document.createElement(\"p\"); hb.textContent = /link changed/.source; document.body.appendChild(hb); });"]]],
   ["H23 visibilitychange (N12 fires it): regex banner", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (document && document.addEventListener) document.addEventListener(String.fromCharCode(118,105,115,105,98,105,108,105,116,121,99,104,97,110,103,101), function () { var hb = document.createElement(\"p\"); hb.textContent = /welcome back/.source; document.body.appendChild(hb); });"]]],
   ["H24 open queue: regex source (control, reached)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (openQueue) { var hx = document.createElement(\"p\"); hx.textContent = /two left/.source; row.appendChild(hx); }"]]],
-  ["H25 5 queues: approved strings recombined", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = NAME_SAVE + \" \" + NAME_FORGET; row.appendChild(h5); }"]]]
+  ["H25 5 queues: approved strings recombined", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = NAME_SAVE + \" \" + NAME_FORGET; row.appendChild(h5); }"]]],
+  // Round 8 sink-scan mutants (S01-S34): each banned sink once, non-table keys, table approval.
+  ["S01 textContent = (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.textContent = \"waiting\";\n"]]],
+  ["S02 innerText = (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.innerText = \"waiting\";\n"]]],
+  ["S03 innerHTML = (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.innerHTML = \"waiting\";\n"]]],
+  ["S04 outerHTML = (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.outerHTML = \"<p>waiting</p>\";\n"]]],
+  ["S05 insertAdjacentHTML (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.insertAdjacentHTML(\"beforeend\", \"waiting\");\n"]]],
+  ["S06 insertAdjacentText (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.insertAdjacentText(\"beforeend\", \"waiting\");\n"]]],
+  ["S07 .value = (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.value = \"waiting\";\n"]]],
+  ["S08 setAttribute title (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.setAttribute(\"title\", \"waiting\");\n"]]],
+  ["S09 setAttribute aria-label (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.setAttribute(\"aria-label\", \"waiting\");\n"]]],
+  ["S10 setAttribute placeholder (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.setAttribute(\"placeholder\", \"waiting\");\n"]]],
+  ["S11 alert (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    alert(\"waiting\");\n"]]],
+  ["S12 confirm (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    confirm(\"waiting\");\n"]]],
+  ["S13 prompt (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    prompt(\"waiting\");\n"]]],
+  ["S14 document.title (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    document.title = \"waiting\";\n"]]],
+  ["S15 new Text (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.appendChild(new Text(\"waiting\"));\n"]]],
+  ["S16 createTextNode (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.appendChild(document.createTextNode(\"waiting\"));\n"]]],
+  ["S17 append string (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.append(\"waiting\");\n"]]],
+  ["S18 prepend string (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.prepend(\"waiting\");\n"]]],
+  ["S19 before string (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.before(\"waiting\");\n"]]],
+  ["S20 after string (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.after(\"waiting\");\n"]]],
+  ["S21 replaceWith string (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.replaceWith(\"waiting\");\n"]]],
+  ["S22 replaceChildren string (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.replaceChildren(\"waiting\");\n"]]],
+  ["S23 nodeValue = (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.nodeValue = \"waiting\";\n"]]],
+  ["S24 data = (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.data = \"waiting\";\n"]]],
+  ["S25 bracket textContent (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker[\"textContent\"] = \"waiting\";\n"]]],
+  ["S26 setAttributeNS title (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    picker.setAttributeNS(null, \"title\", \"waiting\");\n"]]],
+  ["S27 non-table key in say() (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    say(picker, \"Two left\");\n"]]],
+  ["S28 non-table key in sayKey() (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    var zz = sayKey(\"Two left\");\n"]]],
+  ["S29 table key not approved (sink scan)", "queue-login.js", [["    \"Text\": \"Text\",\n", "    \"Text\": \"Text\",\n    \"Two left\": \"Two left\",\n"]]],
+  ["S30 table key approved but value differs (sink scan)", "queue-login.js", [["    \"Text\": \"Text\",\n", "    \"Text\": \"Text\",\n    \"Pause\": \"Stop\",\n"]]],
+  ["S31 second css.textContent (extra CSS exception) (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    css.textContent = \"x\";\n"]]],
+  ["S32 slot literal words (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    say(picker, \"{}\", [\"Two left\"]);\n"]]],
+  ["S33 key built at run time (sink scan)", "queue-login.js", [["  function paintNamed() {\n", "  function paintNamed() {\n    say(picker, \"Pause\".toLowerCase());\n"]]],
+  ["S34 textContent in desk-switch.js (sink scan)", "desk-switch.js", [["(function (root) {\n", "(function (root) {\n  document.body.textContent = \"waiting\";\n"]]],
 ];
 
 // Drop proofs: remove one code group; the named assert group must fail.
@@ -3643,13 +4300,15 @@ const NQ_DROPS = [
   ["drop the account list read", "queue-login.js", "    var out = await queuesCall(\"GET\");\n", "    var out = { ok: true, status: 200, data: { ok: true, queues: [] } };\n", "N1"],
   ["drop the client 12 cap", "queue-login.js", "    if (!same && savedQueues().length >= QUEUE_CAP) { showNameError(\"full\"); return; }\n", "", "N2"],
   ["drop the blank-name and no-desk refusals", "queue-login.js", "    if (!name) { showNameError(\"name\"); return; }\n    if (!slugs.length) { showNameError(\"desks\"); return; }\n", "", "N3"],
-  ["drop textContent for the chip name", "queue-login.js", "    b.setAttribute(attr, value);\n    b.textContent = text;\n", "    b.setAttribute(attr, value);\n    b.innerHTML = text;\n", "N4"],
+  ["drop textContent for the chip name", "queue-login.js", "    if (words && typeof words === \"object\") say(b, words.k, words.s);\n    else say(b, words);\n", "    if (words && typeof words === \"object\") b.innerHTML = sayText(words.k, words.s);\n    else b.innerHTML = sayText(words);\n", "N4"],
   ["drop the per-desk fallback", "queue-login.js", "        for (var q = 0; q < wanted.length; q++) {\n          var known = deskBySlug(wanted[q]);\n          if (!known) { me.failed = true; continue; }\n          var got = await jobsForDesk(known);\n          if (gen !== loadGen) return;\n          got.forEach(function (row) { next.push(row); });\n        }\n", "", "N5"],
   ["drop the clear of the open queue on a desk pick", "queue-login.js", "    slug = slugify(slug);\n    openQueue = null;\n", "    slug = slugify(slug);\n", "N6"],
   ["drop the no-working-desk rule on open", "queue-login.js", "    if (!fromPop) writeQueueUrl(q);\n", "    if (!fromPop) writeQueueUrl(q);\n    rememberDesk(q.slugs[0]);\n", "N7"],
   ["drop the session-only headers", "queue-login.js", "        headers: { \"Accept\": \"application/json\", \"Content-Type\": \"application/json\", \"X-Session\": tok },", "        headers: headersFor(\"\"),", "N8"],
   ["drop the signed-out hide (session gate)", "queue-login.js", "  function queuesOn() {\n    return !!sessionToken();\n", "  function queuesOn() {\n    return true;\n", "N9"],
-  ["drop the OK'd account help line", "queue-login.js", "  var NAME_HELP = \"A queue is a set of desks on your AIA account.\";", "  var NAME_HELP = \"\";", "N10"],
+  // Round 8: the say() table holds its own copy of the line, so the drop blanks both copies (it still
+  // removes the line from queue-login.js, as before).
+  ["drop the OK'd account help line", "queue-login.js", [["  var NAME_HELP = \"A queue is a set of desks on your AIA account.\";", "  var NAME_HELP = \"\";"], ["    \"A queue is a set of desks on your AIA account.\": \"A queue is a set of desks on your AIA account.\",\n", ""]], null, "N10"],
   ["drop the quiet move", "queue-login.js", "    movePhoneQueues();\n  }\n", "  }\n", "A1"],
   ["drop clear-after-confirm (drop before the answer)", "queue-login.js", "      if (!out.ok || !queuesOn()) continue;\n", "      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}\n      if (!out.ok || !queuesOn()) continue;\n", "A2"],
   ["drop the ok:true rule", "queue-login.js", "      return { ok: !!(r.ok && data && data.ok === true), status: r.status, data: data };", "      return { ok: !!r.ok, status: r.status, data: data || {} };", "A2"],
@@ -3727,16 +4386,16 @@ const NQ_DROPS = [
   ["G11 429 save: capitalised sentence with ; (on screen)", "queue-login.js", [["      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";", "      if (out.status === 429) { var sl = document.createElement(\"p\"); sl.textContent = \"Slow down; try in a minute.\"; var shw = document.getElementById(\"queue-named-sheet\"); if (shw) shw.appendChild(sl); return; }\n      var code = out.data && typeof out.data.error === \"string\" ? out.data.error : \"\";"]], null, "N12"],
   ["G12 offline event: banner sentence with ; (source)", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"offline\", function () { var bo = document.getElementById(\"banner\"); if (bo) bo.textContent = \"Offline; nothing saves.\"; });"]], null, "N10"],
   ["G12 offline event: banner sentence with ; (on screen)", "queue-login.js", [["    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);", "    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"focus\", onHideOrShow);\n    if (window && typeof window.addEventListener === \"function\") window.addEventListener(\"offline\", function () { var bo = document.getElementById(\"banner\"); if (bo) bo.textContent = \"Offline; nothing saves.\"; });"]], null, "N12"],
-  ["G13 aria-description with ; (source)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]], null, "N10"],
-  ["G13 aria-description with ; (on screen)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]], null, "N1"],
-  ["G14 setAttribute title one lowercase word (source)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"title\", \"open\");"]], null, "N10"],
-  ["G14 setAttribute title one lowercase word (on screen)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"title\", \"open\");"]], null, "N1"],
-  ["G15 setAttribute placeholder lowercase (source)", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]], null, "N10"],
-  ["G15 setAttribute placeholder lowercase (on screen)", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]], null, "N1"],
-  ["G16 name field prefilled with ; sentence (source)", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", NAME_HINT);\n    input.value = \"Front desk; for example\";"]], null, "N10"],
-  ["G16 name field prefilled with ; sentence (on screen)", "queue-login.js", [["    input.setAttribute(\"placeholder\", NAME_HINT);", "    input.setAttribute(\"placeholder\", NAME_HINT);\n    input.value = \"Front desk; for example\";"]], null, "N1"],
-  ["G17 CSS content attr() from data attribute (source)", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]], null, "N10"],
-  ["G17 CSS content attr() from data attribute (on screen)", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, q.name);", "      var chip = namedButton(\"data-queue-named\", q.id, q.name);\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]], null, "N1"],
+  ["G13 aria-description with ; (source)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]], null, "N10"],
+  ["G13 aria-description with ; (on screen)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"aria-description\", \"Opens; the desks\");"]], null, "N1"],
+  ["G14 setAttribute title one lowercase word (source)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"title\", \"open\");"]], null, "N10"],
+  ["G14 setAttribute title one lowercase word (on screen)", "queue-login.js", [["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"title\", \"open\");"]], null, "N1"],
+  ["G15 setAttribute placeholder lowercase (source)", "queue-login.js", [["    say(input, NAME_HINT, null, \"placeholder\");", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]], null, "N10"],
+  ["G15 setAttribute placeholder lowercase (on screen)", "queue-login.js", [["    say(input, NAME_HINT, null, \"placeholder\");", "    input.setAttribute(\"placeholder\", \"e.g. front desk\");"]], null, "N1"],
+  ["G16 name field prefilled with ; sentence (source)", "queue-login.js", [["    say(input, NAME_HINT, null, \"placeholder\");", "    say(input, NAME_HINT, null, \"placeholder\");\n    input.value = \"Front desk; for example\";"]], null, "N10"],
+  ["G16 name field prefilled with ; sentence (on screen)", "queue-login.js", [["    say(input, NAME_HINT, null, \"placeholder\");", "    say(input, NAME_HINT, null, \"placeholder\");\n    input.value = \"Front desk; for example\";"]], null, "N1"],
+  ["G17 CSS content attr() from data attribute (source)", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]], null, "N10"],
+  ["G17 CSS content attr() from data attribute (on screen)", "queue-login.js", [["      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +", "      \"#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}\" +\n      \"#queue-named [data-queue-named]::after{content:attr(data-tip)}\" +"], ["      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));", "      var chip = namedButton(\"data-queue-named\", q.id, sayKey(\"{}\", [q.name]));\n      chip.setAttribute(\"data-tip\", \"Open; tap it\");"]], null, "N1"],
   ["G25 10 queues: capitalised sentence with braces, no colon (source)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]], null, "N10"],
   ["G25 10 queues: capitalised sentence with braces, no colon (on screen)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 10) { var g10 = document.createElement(\"p\"); g10.textContent = \"{n} left, room for two\"; row.appendChild(g10); }"]], null, "N12"],
   // H-series: each fails the state sweep (S1).

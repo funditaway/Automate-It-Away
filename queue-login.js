@@ -20,6 +20,148 @@
    GET /api/jobs?workspace=<slug>; a refused or missing desk shows the "some cards may be missing" line.
    Opening a queue never changes the working desk (aia_ws) and never posts anything. */
 (function () {
+  // SAY-HELPER-BEGIN
+  // The one path for every word the Queue puts on screen. SAY_WORDS maps a key to an approved string or an
+  // approved template; "{}" in a template is one slot filled with handed data (a name, a title, a time) or
+  // with another table string (sayKey). say(el, key, slots) sets text; say(el, key, slots, attr) sets a shown
+  // attribute (aria-label, placeholder, title, ...); say(el, key, slots, 1) sets a field value.
+  // A key that is not in the table shows nothing.
+  var SAY_WORDS = {
+    "": "",
+    "{}": "{}",
+    "{} \u00b7 ": "{} \u00b7 ",
+    "{} in this Queue.": "{} in this Queue.",
+    "{} in this queue.": "{} in this queue.",
+    "{}. Nothing goes out.": "{}. Nothing goes out.",
+    "{}. Stop closes this card. It can't take back anything already sent.": "{}. Stop closes this card. It can't take back anything already sent.",
+    "A queue is a set of desks on your AIA account.": "A queue is a set of desks on your AIA account.",
+    "Add a desk": "Add a desk",
+    "After a Yes": "After a Yes",
+    "All desks": "All desks",
+    "Cancel": "Cancel",
+    "Card": "Card",
+    "Could not reach AIA. Nothing changed.": "Could not reach AIA. Nothing changed.",
+    "Couldn't load every desk, so some cards may be missing. Try again.": "Couldn't load every desk, so some cards may be missing. Try again.",
+    "Couldn't load your Queue. Try again.": "Couldn't load your Queue. Try again.",
+    "Couldn't load. Try again.": "Couldn't load. Try again.",
+    "Couldn't refresh. Trying again soon.": "Couldn't refresh. Trying again soon.",
+    "Couldn't save. Try again.": "Couldn't save. Try again.",
+    "Create a desk": "Create a desk",
+    "Desk": "Desk",
+    "Desks in this Queue": "Desks in this Queue",
+    "Done": "Done",
+    "Drafted": "Drafted",
+    "Drop a card": "Drop a card",
+    "Every desk in this Queue.": "Every desk in this Queue.",
+    "For example, Front counter": "For example, Front counter",
+    "Forget this queue": "Forget this queue",
+    "From a member": "From a member",
+    "From chat": "From chat",
+    "From email": "From email",
+    "From the site": "From the site",
+    "From you": "From you",
+    "From {}": "From {}",
+    "Give this a name.": "Give this a name.",
+    "Keep the card": "Keep the card",
+    "Kill": "Kill",
+    "Loading your Queue\u2026": "Loading your Queue\u2026",
+    "Name these desks": "Name these desks",
+    "Name this queue": "Name this queue",
+    "Needs you": "Needs you",
+    "No desks in this Queue yet. Create a desk to start.": "No desks in this Queue yet. Create a desk to start.",
+    "Nothing changed.": "Nothing changed.",
+    "Nothing waiting in this Queue. Drop a card to start.": "Nothing waiting in this Queue. Drop a card to start.",
+    // Fixed pieces of the two joins above (approved NQ_VISIBLE source pieces).
+    "Nothing waiting in ": "Nothing waiting in ",
+    "Nothing waiting on ": "Nothing waiting on ",
+    "Nothing waiting in {}. Drop a card to start.": "Nothing waiting in {}. Drop a card to start.",
+    "Nothing waiting on {}. Drop a card to start.": "Nothing waiting on {}. Drop a card to start.",
+    "Open": "Open",
+    "Pause": "Pause",
+    "Pick at least one desk.": "Pick at least one desk.",
+    "Pick this desk in the Queue to decide.": "Pick this desk in the Queue to decide.",
+    "Running": "Running",
+    "Save": "Save",
+    "Sent": "Sent",
+    "Show this desk": "Show this desk",
+    "Sign in": "Sign in",
+    "Sign in to see your Queue. It keeps every desk and card in one place.": "Sign in to see your Queue. It keeps every desk and card in one place.",
+    "Showing the last 3. The rest are in History.": "Showing the last 3. The rest are in History.",
+    "Stop": "Stop",
+    "Stop?": "Stop?",
+    "Stopped": "Stopped",
+    "This account already has 12 queues.": "This account already has 12 queues.",
+    "This desk": "This desk",
+    "Try again": "Try again",
+    "Up to date": "Up to date",
+    "Updated just now": "Updated just now",
+    "Waiting on a person": "Waiting on a person",
+    "Waiting on the owner": "Waiting on the owner",
+    "Yes": "Yes",
+    "Action": "Action",
+    "Booking": "Booking",
+    "Build": "Build",
+    "Call": "Call",
+    "Custom": "Custom",
+    "Delivery": "Delivery",
+    "Drops": "Drops",
+    "Email": "Email",
+    "Errand": "Errand",
+    "Estimate": "Estimate",
+    "Files": "Files",
+    "Follow-up": "Follow-up",
+    "Form": "Form",
+    "Groceries": "Groceries",
+    "History": "History",
+    "Idea": "Idea",
+    "Invoice": "Invoice",
+    "Keys": "Keys",
+    "List": "List",
+    "Message": "Message",
+    "Note": "Note",
+    "Output": "Output",
+    "Package": "Package",
+    "Photo": "Photo",
+    "Pickup": "Pickup",
+    "Project": "Project",
+    "Quote": "Quote",
+    "Reminder": "Reminder",
+    "Repair": "Repair",
+    "Request": "Request",
+    "Return": "Return",
+    "Ride": "Ride",
+    "School": "School",
+    "Site": "Site",
+    "Task": "Task",
+    "Text": "Text",
+    "Walk-in": "Walk-in"
+  };
+  function sayLookup(key) {
+    if (typeof key !== "string" || !Object.prototype.hasOwnProperty.call(SAY_WORDS, key)) return null;
+    return SAY_WORDS[key];
+  }
+  function sayText(key, slots) {
+    var text = sayLookup(key);
+    if (text === null) return "";
+    if (!slots || !slots.length) return text;
+    var i = 0;
+    return text.replace(/\{\}/g, function () {
+      var v = slots[i++];
+      if (v && typeof v === "object" && typeof v.k === "string") v = sayText(v.k, v.s);
+      return v == null ? "" : String(v);
+    });
+  }
+  // A table string used as a slot of another template.
+  function sayKey(key, slots) { return { k: key, s: slots }; }
+  function say(el, key, slots, how) {
+    if (!el) return el;
+    var text = sayText(key, slots);
+    if (how === 1) el.value = text;
+    else if (how) el.setAttribute(how, text);
+    else if (el.textContent !== text) el.textContent = text;
+    return el;
+  }
+  // SAY-HELPER-END
   var ALL_BANNER = "Every desk in this Queue.";
   var LOGIN_REPLY_KEY = "aia_queue_login_reply";
   var desks = [];
@@ -409,7 +551,7 @@
     b.className = cls;
     b.setAttribute(attr, id);
     b.setAttribute("data-queue-on", desk);
-    b.textContent = label;
+    say(b, label);
     return b;
   }
   function buildControls(j) {
@@ -431,7 +573,7 @@
     var p = document.createElement("p");
     p.className = "meta queue-state";
     p.setAttribute("data-queue-state", label);
-    p.textContent = label;
+    say(p, label);
     return p;
   }
   // ID strip at the top of every Queue card: a letter, the kind word, who it is from, and the desk.
@@ -483,6 +625,28 @@
     if (from === "then") return "After a Yes";
     return "";
   }
+  // The same choice as idFrom, as a table key plus its data slot.
+  function idFromSay(j, own, key) {
+    var name = idName(j, own);
+    if (name) return sayKey("From {}", [name]);
+    var from = jobText(j && j.from);
+    if (own && (from === "you" || from === "drop" || from === "desk" || from === "onboard")) return sayKey("From you");
+    if (from === "member") return sayKey("From a member");
+    if (from === "widget" || key === "widget") return sayKey("From the site");
+    if (from === "email" || key === "email") return sayKey("From email");
+    if (from === "desk-chat") return sayKey("From chat");
+    if (from === "then") return sayKey("After a Yes");
+    return sayKey("");
+  }
+  // The same choice as deskLabelText, as a table key plus its data slot.
+  function deskLabelSay(j) {
+    var slug = slugify((j && (j.slug || j.desk)) || "");
+    var known = slug ? deskBySlug(slug) : null;
+    if (known && known.name) return sayKey("{}", [known.name]);
+    var raw = (j && (j.desk || j.slug)) || "";
+    if (raw) return sayKey("{}", [String(raw)]);
+    return sayKey("Desk");
+  }
   function idLetter(text) {
     var m = String(text || "").match(/[A-Za-z0-9\u00C0-\u024F]/);
     return m ? m[0].toUpperCase() : "";
@@ -494,7 +658,7 @@
     var word = idWord(key);
     var name = idName(j, own);
     var letter = (own ? idLetter(name) || idLetter(j && j.title) : "") || idLetter(word);
-    return { key: key, tint: idTint(key), letter: letter, word: word, from: idFrom(j, own, key), desk: deskLabelText(j) };
+    return { key: key, tint: idTint(key), letter: letter, word: word, from: idFrom(j, own, key), desk: deskLabelText(j), fromSay: idFromSay(j, own, key), deskSay: deskLabelSay(j) };
   }
   function idSig(j) {
     var p = idParts(j);
@@ -510,23 +674,23 @@
     var mark = document.createElement("span");
     mark.className = "queue-id-mark";
     mark.setAttribute("aria-hidden", "true");
-    mark.textContent = p.letter;
+    say(mark, "{}", [p.letter]);
     box.appendChild(mark);
     var info = document.createElement("div");
     info.className = "queue-id-info";
     var kind = document.createElement("p");
     kind.className = "queue-id-kind";
-    kind.textContent = p.word;
+    say(kind, p.word);
     info.appendChild(kind);
     if (p.from) {
       var from = document.createElement("p");
       from.className = "queue-id-from";
-      from.textContent = p.from;
+      say(from, p.fromSay.k, p.fromSay.s);
       info.appendChild(from);
     }
     var desk = document.createElement("p");
     desk.className = "queue-id-desk";
-    desk.textContent = p.desk;
+    say(desk, p.deskSay.k, p.deskSay.s);
     info.appendChild(desk);
     box.appendChild(info);
     return box;
@@ -623,14 +787,14 @@
     box.setAttribute("data-queue-part", name);
     var head = document.createElement("p");
     head.className = "queue-part-label";
-    head.textContent = label;
+    say(head, label);
     box.appendChild(head);
     return box;
   }
   function jobLine(box, cls, text) {
     var p = document.createElement("p");
     p.className = cls;
-    p.textContent = text;
+    say(p, "{}", [text]);
     box.appendChild(p);
     return p;
   }
@@ -655,15 +819,15 @@
         var li = document.createElement("li");
         var when = document.createElement("span");
         when.className = "meta";
-        when.textContent = row.time + " · ";
+        say(when, "{} \u00b7 ", [row.time]);
         var what = document.createElement("span");
-        what.textContent = row.label;
+        say(what, "{}", [row.label]);
         li.appendChild(when);
         li.appendChild(what);
         if (row.quote) {
           var q = document.createElement("div");
           q.className = "meta";
-          q.textContent = row.quote;
+          say(q, "{}", [row.quote]);
           li.appendChild(q);
         }
         list.appendChild(li);
@@ -727,7 +891,7 @@
       note.setAttribute("role", "status");
       card.appendChild(note);
     }
-    note.textContent = status ? NOTHING_CHANGED : NO_REACH;
+    say(note, status ? NOTHING_CHANGED : NO_REACH);
   }
   function tapOk(out) {
     return !!(out && out.status >= 200 && out.status < 300);
@@ -761,21 +925,21 @@
     var s = stopSheet();
     if (!s) return;
     var h = document.createElement("h3");
-    h.textContent = "Stop?";
+    say(h, "Stop?");
     var p = document.createElement("p");
     p.className = "meta";
-    p.textContent = (j.title || "") + (queueState(j) === STATE_RUNNING ? RUNNING_STOP : ". Nothing goes out.");
+    say(p, queueState(j) === STATE_RUNNING ? "{}. Stop closes this card. It can't take back anything already sent." : "{}. Nothing goes out.", [j.title || ""]);
     var row = document.createElement("div");
     row.className = "row";
     var yes = document.createElement("button");
     yes.type = "button";
     yes.className = "kill";
     yes.setAttribute("data-queue-stop-confirm", id);
-    yes.textContent = "Stop";
+    say(yes, "Stop");
     var keep = document.createElement("button");
     keep.type = "button";
     keep.className = "edit";
-    keep.textContent = "Keep the card";
+    say(keep, "Keep the card");
     yes.addEventListener("click", function () { queueStopConfirm(id, desk); });
     keep.addEventListener("click", function () { s.sheet.classList.remove("on"); });
     row.appendChild(yes);
@@ -874,11 +1038,21 @@
     return name + " in this Queue.";
   }
 
+  // The same choice as bannerText, as a table key plus its data slot.
+  function bannerSay() {
+    if (openQueue) return sayKey("{} in this queue.", [openQueue.name]);
+    if (mode === "all") return sayKey(ALL_BANNER);
+    var row = deskBySlug(mode);
+    if (row && row.name) return sayKey("{} in this Queue.", [row.name]);
+    if (mode) return sayKey("{} in this Queue.", [mode]);
+    return sayKey("{} in this Queue.", [sayKey("This desk")]);
+  }
+
   function paintBanner() {
     var banner = document.getElementById("banner");
     if (!banner) return;
-    var text = bannerText();
-    if (banner.textContent !== text) banner.textContent = text;
+    var w = bannerSay();
+    say(banner, w.k, w.s);
   }
 
   function quietPhoneView() {
@@ -928,7 +1102,7 @@
       }
     } catch (e) {}
     var wsEl = document.getElementById("ws");
-    if (wsEl) wsEl.value = slug;
+    if (wsEl) say(wsEl, "{}", [slug], 1);
   }
 
   function paintPicker() {
@@ -941,7 +1115,8 @@
       var btn = document.createElement("button");
       btn.type = "button";
       btn.setAttribute("data-queue-desk", d.slug);
-      btn.textContent = d.name || d.slug;
+      if (d.name) say(btn, "{}", [d.name]);
+      else say(btn, "{}", [d.slug]);
       if (mode === d.slug) btn.className = "on";
       box.appendChild(btn);
       // The desk-wide control is Pause, on the account page's own desk row. There is no desk-wide Kill.
@@ -950,18 +1125,20 @@
         pause.className = "queue-pause";
         pause.setAttribute("data-queue-pause", d.slug);
         pause.href = "/account#acct-desk-" + (String(d.slug).replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "x");
-        pause.textContent = "Pause";
+        say(pause, "Pause");
         box.appendChild(pause);
       }
     });
     paintNamed();
   }
 
-  function namedButton(attr, value, text) {
+  // words: a table key, or { k, s } from sayKey.
+  function namedButton(attr, value, words) {
     var b = document.createElement("button");
     b.type = "button";
     b.setAttribute(attr, value);
-    b.textContent = text;
+    if (words && typeof words === "object") say(b, words.k, words.s);
+    else say(b, words);
     return b;
   }
 
@@ -991,7 +1168,7 @@
     }
     if (queuesState !== "ok") return;
     savedQueues().forEach(function (q) {
-      var chip = namedButton("data-queue-named", q.id, q.name);
+      var chip = namedButton("data-queue-named", q.id, sayKey("{}", [q.name]));
       if (openQueue && openQueue.id === q.id) chip.className = "on";
       row.appendChild(chip);
     });
@@ -1001,7 +1178,7 @@
       var note = document.createElement("p");
       note.setAttribute("role", "alert");
       note.setAttribute("data-queue-named-note", "1");
-      note.textContent = namedNote;
+      say(note, namedNote);
       row.appendChild(note);
     }
   }
@@ -1023,21 +1200,21 @@
     var wrap = document.createElement("div");
     wrap.id = "queue-named-sheet";
     var head = document.createElement("h2");
-    head.textContent = NAME_HEAD;
+    say(head, NAME_HEAD);
     var input = document.createElement("input");
     input.type = "text";
     input.id = "queue-named-name";
     input.setAttribute("maxlength", "40");
     input.setAttribute("autocomplete", "off");
-    input.setAttribute("aria-label", NAME_HEAD);
-    input.setAttribute("placeholder", NAME_HINT);
+    say(input, NAME_HEAD, null, "aria-label");
+    say(input, NAME_HINT, null, "placeholder");
     var help = document.createElement("p");
     help.className = "meta";
-    help.textContent = NAME_HELP;
+    say(help, NAME_HELP);
     var list = document.createElement("div");
     list.className = "queue-named-desks";
     desks.forEach(function (d) {
-      var b = namedButton("data-queue-name-pick", d.slug, d.name || d.slug);
+      var b = namedButton("data-queue-name-pick", d.slug, d.name ? sayKey("{}", [d.name]) : sayKey("{}", [d.slug]));
       b.setAttribute("aria-pressed", picked[d.slug] ? "true" : "false");
       list.appendChild(b);
     });
@@ -1074,7 +1251,7 @@
       if (!err && el.getAttribute && el.getAttribute("data-queue-named-error") !== null) err = el;
     });
     if (err) {
-      err.textContent = NAME_ERRORS[code] || NAME_ERRORS.save;
+      say(err, NAME_ERRORS[code] || NAME_ERRORS.save);
       err.hidden = false;
     }
   }
@@ -1154,17 +1331,22 @@
   }
 
   // Empty or signed-out Queue: one line and exactly one next step.
+  // words: a table key, or { k, s } from sayKey.
+  function sayWords(el, words, how) {
+    if (words && typeof words === "object") return say(el, words.k, words.s, how);
+    return say(el, words, null, how);
+  }
   function emptyState(box, text, href, label) {
     var wrap = document.createElement("div");
     wrap.id = "queue-empty-next";
     var p = document.createElement("p");
     p.className = "meta";
-    p.textContent = text;
+    sayWords(p, text);
     var go = document.createElement("a");
     go.className = "go";
     go.id = "queue-next-step";
     go.href = href;
-    go.textContent = label;
+    sayWords(go, label);
     wrap.appendChild(p);
     wrap.appendChild(go);
     box.appendChild(wrap);
@@ -1176,11 +1358,11 @@
     wrap.setAttribute("data-queue-error", "1");
     wrap.setAttribute("role", "alert");
     var p = document.createElement("p");
-    p.textContent = text;
+    sayWords(p, text);
     var again = document.createElement("button");
     again.type = "button";
     again.setAttribute("data-queue-retry", "1");
-    again.textContent = "Try again";
+    say(again, "Try again");
     wrap.appendChild(p);
     wrap.appendChild(again);
     box.appendChild(wrap);
@@ -1190,7 +1372,7 @@
     var p = document.createElement("p");
     p.className = "meta";
     p.setAttribute("role", "status");
-    p.textContent = "Loading your Queue…";
+    say(p, "Loading your Queue…");
     box.appendChild(p);
   }
 
@@ -1215,6 +1397,14 @@
     var text = plainStatus(j && j.status);
     return text === queueState(j) ? "" : text;
   }
+  // The same choice as statusLine / the card title / the next line, as a table key plus its data slot.
+  function statusLineSay(j) { return sayKey(statusLine(j)); }
+  function cardTitleSay(j) { return j.title ? sayKey("{}", [j.title]) : sayKey("Card"); }
+  function cardNextSay(j) {
+    if (j.needLine) return sayKey("{}", [j.needLine]);
+    if (j.next) return sayKey("{}", [j.next]);
+    return sayKey("Pick this desk in the Queue to decide.");
+  }
 
   function buildCard(j) {
     var card = document.createElement("article");
@@ -1225,29 +1415,29 @@
       if (mode === "all") {
         var lab = document.createElement("p");
         lab.className = "queue-desk-label";
-        lab.textContent = deskLabelText(j);
+        sayWords(lab, deskLabelSay(j));
         card.appendChild(lab);
       }
     if (mode !== "all" && openQueue) {
       var qlab = document.createElement("p");
       qlab.className = "queue-desk-label";
-      qlab.textContent = deskLabelText(j);
+      sayWords(qlab, deskLabelSay(j));
       card.appendChild(qlab);
     }
     var meta = document.createElement("p");
     meta.className = "meta";
     meta.setAttribute("data-queue-status", "1");
-    meta.textContent = statusLine(j);
+    sayWords(meta, statusLineSay(j));
     var title = document.createElement("h3");
-    title.textContent = j.title || "Card";
+    sayWords(title, cardTitleSay(j));
     var next = document.createElement("p");
     next.className = "meta";
     next.setAttribute("data-queue-next", "1");
-    next.textContent = j.needLine || j.next || "Pick this desk in the Queue to decide.";
+    sayWords(next, cardNextSay(j));
     var go = document.createElement("button");
     go.type = "button";
     go.setAttribute("data-queue-desk", j.deskSlug || j.slug || j.desk || j.workspace || "");
-    go.textContent = "Show this desk";
+    say(go, "Show this desk");
     if (meta.textContent) card.appendChild(meta);
     var state = buildState(j);
     if (state) card.appendChild(state);
@@ -1317,7 +1507,7 @@
       statusEl = document.createElement("p");
       statusEl.className = "meta";
       statusEl.setAttribute("data-queue-status", "1");
-      statusEl.textContent = wantStatus;
+      sayWords(statusEl, statusLineSay(j));
       el.insertBefore(statusEl, oldState || titleEl);
     }
     if (oldTaps && oldTaps.getAttribute("data-queue-controls") !== rowSig(j)) { el.removeChild(oldTaps); oldTaps = null; }
@@ -1339,10 +1529,10 @@
     kids = el.children || [];
     for (var i = 0; i < kids.length; i++) {
       var n = kids[i];
-      if (n.className === "queue-desk-label") n.textContent = deskLabelText(j);
-      else if (n.getAttribute && n.getAttribute("data-queue-status") === "1") n.textContent = statusLine(j);
-      else if (n.tagName === "H3") n.textContent = j.title || "Card";
-      else if (n.getAttribute && n.getAttribute("data-queue-next") === "1") n.textContent = j.needLine || j.next || "Pick this desk in the Queue to decide.";
+      if (n.className === "queue-desk-label") sayWords(n, deskLabelSay(j));
+      else if (n.getAttribute && n.getAttribute("data-queue-status") === "1") sayWords(n, statusLineSay(j));
+      else if (n.tagName === "H3") sayWords(n, cardTitleSay(j));
+      else if (n.getAttribute && n.getAttribute("data-queue-next") === "1") sayWords(n, cardNextSay(j));
     }
   }
 
@@ -1422,16 +1612,23 @@
     return el;
   }
 
-  function setLiveStatus(text) {
+  // key: a table key (LIVE_OK, LIVE_NOW, LIVE_FAIL or "").
+  function setLiveStatus(key) {
     if (!signedIn()) {
       var gone = document.getElementById("queue-live-status");
-      if (gone) { gone.hidden = true; gone.textContent = ""; }
+      if (gone) { gone.hidden = true; say(gone, ""); }
       return;
     }
     var el = liveStatusEl();
     if (!el) return;
-    el.hidden = !text;
-    if (el.textContent !== text) el.textContent = text || "";
+    el.hidden = !key;
+    say(el, key || "");
+  }
+  // Keep the live status text if there is one, else "Up to date" (was: pass the element's own text back).
+  function keepLiveStatus() {
+    var cur = document.getElementById("queue-live-status");
+    if (cur && cur.textContent) { cur.hidden = false; return; }
+    setLiveStatus(LIVE_OK);
   }
 
   function stopLiveTimer() {
@@ -1575,7 +1772,7 @@
     if (!open.length) {
       var named = mode !== "all" && !openQueue ? deskBySlug(mode) : null;
       if (!desks.length) emptyState(box, "No desks in this Queue yet. Create a desk to start.", "/onboard", "Create a desk");
-      else emptyState(box, openQueue ? ("Nothing waiting in " + openQueue.name + ". Drop a card to start.") : named ? ("Nothing waiting on " + named.name + ". Drop a card to start.") : "Nothing waiting in this Queue. Drop a card to start.", "/drop", "Drop a card");
+      else emptyState(box, openQueue ? sayKey("Nothing waiting in {}. Drop a card to start.", [openQueue.name]) : named ? sayKey("Nothing waiting on {}. Drop a card to start.", [named.name]) : "Nothing waiting in this Queue. Drop a card to start.", "/drop", "Drop a card");
       armAfterGoodPaint();
       return;
     }
@@ -1594,7 +1791,7 @@
     }
     liveArmed = true;
     bindLiveWatch();
-    setLiveStatus(document.getElementById("queue-live-status") && document.getElementById("queue-live-status").textContent ? document.getElementById("queue-live-status").textContent : LIVE_OK);
+    keepLiveStatus();
     if (!liveInFlight) armLiveTimer(LIVE_IDLE_MS);
   }
 
@@ -1993,23 +2190,23 @@
     if (!picker) {
       picker = document.createElement("nav");
       picker.id = "queue-desk-picker";
-      picker.setAttribute("aria-label", "Desks in this Queue");
+      say(picker, "Desks in this Queue", null, "aria-label");
       var label = document.createElement("p");
       label.className = "queue-picker-label";
-      label.textContent = "Desks in this Queue";
+      say(label, "Desks in this Queue");
       var row = document.createElement("div");
       row.className = "queue-picker-row";
       var allBtn = document.createElement("button");
       allBtn.type = "button";
       allBtn.id = "queue-all-desks";
       allBtn.setAttribute("data-queue-desk", "");
-      allBtn.textContent = "All desks";
+      say(allBtn, "All desks");
       var buttons = document.createElement("div");
       buttons.id = "queue-desk-buttons";
       var add = document.createElement("a");
       add.id = "queue-add-desk";
       add.href = "/onboard";
-      add.textContent = "Add a desk";
+      say(add, "Add a desk");
       row.appendChild(allBtn);
       row.appendChild(buttons);
       row.appendChild(add);
