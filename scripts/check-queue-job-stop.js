@@ -447,7 +447,7 @@ async function suite(src, liveSyncText, timelineSrc) {
   const m = src.match(/^\s*var RUNNING_STOP = "([^"]*)";$/m);
   ok(m && m[1] === RUN_LINE, "[words] the Running Stop line is exactly \"{title}" + RUN_LINE + "\"");
   ok(/^\s*var PART_ACTION = "Action";$/m.test(src), "[words] the Action label is exactly \"Action\"");
-  ok(src.indexOf('h.textContent = "Stop?";') >= 0 && src.indexOf('keep.textContent = "Keep the card";') >= 0 && src.indexOf('var NOTHING_CHANGED = "Nothing changed.";') >= 0, "[words] Stop?, Keep the card and Nothing changed. are reused as they are");
+  ok(src.indexOf('say(h, "Stop?");') >= 0 && src.indexOf('say(keep, "Keep the card");') >= 0 && src.indexOf('var NOTHING_CHANGED = "Nothing changed.";') >= 0, "[words] Stop?, Keep the card and Nothing changed. are reused as they are");
   const blk = allowBlock(liveSyncText);
   const sha = crypto.createHash("sha256").update(blk).digest("hex");
   ok(blk.length === ALLOW_BYTES && sha === ALLOW_SHA, "[allowlist] allowedLiveCall + liveCallFaults are main's bytes (" + blk.length + " bytes, " + sha.slice(0, 12) + ")");
