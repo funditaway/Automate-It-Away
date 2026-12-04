@@ -728,6 +728,48 @@ async function behavior() {
   } else {
     check("prodOnly", blob.calls.filter((c) => c.indexOf("aia/faces") >= 0).length === 0, "off production no Blob call touches faces");
   }
+  // faceStore on /api/health and /api/status: "ok" when this production instance
+  // knows its own Blob store (same rule as _job-mask faceStoreLabel), else "missing".
+  // Existence only: no store id, host or token fragment in the body.
+  {
+    const HEALTH_KEYS = ["ok", "faceStore", "product", "engine", "store", "files", "pipes", "automation", "accounts", "domain", "rev", "revShort", "dns", "internet", "mail", "wallet", "aiaTld"];
+    const STATUS_KEYS = ["ok", "faceStore", "workspace", "label", "status", "answered", "answeredPipes", "note", "pipes", "connections", "inbound", "internet", "mail", "wallet", "aiaTld", "automation", "honesty"];
+    // In its own process: health's domain lookups never count as this check's outbound calls.
+    function getHealth(url) {
+      const src = "const h=require(" + JSON.stringify(path.join(root, "api/health")) + ");const r={statusCode:200,setHeader(){},status(c){this.statusCode=c;return this},json(b){this.body=b;return this},send(b){this.body=b;return this},end(){return this}};"
+        + "(async()=>{const u=" + JSON.stringify(url) + ";await h({method:'GET',headers:{},query:u.indexOf('status')>=0?{view:'status'}:{},url:u},r);process.stdout.write(JSON.stringify({statusCode:r.statusCode,body:r.body}));process.exit(0)})().catch(e=>{process.stdout.write(JSON.stringify({statusCode:0,error:String(e)}));process.exit(0)});";
+      const env = { PATH: process.env.PATH, HOME: process.env.HOME || os.tmpdir(), TMPDIR: os.tmpdir(), AIA_STORE_PATH: process.env.AIA_STORE_PATH, AIA_UPLOAD_DIR: process.env.AIA_UPLOAD_DIR, AIA_TLD_PROBE: "0" };
+      if (PROD_CHILD) {
+        env.VERCEL_ENV = "production";
+        env.AIA_CHECK_PARENT = String(process.pid);
+        ["BLOB_READ_WRITE_TOKEN", "BLOB_STORE_ID"].forEach(function (k) { if (process.env[k]) env[k] = process.env[k]; });
+      }
+      const c = spawnSync(process.execPath, ["-e", src], { cwd: root, env: env, encoding: "utf8", timeout: 60000 });
+      try { return JSON.parse(c.stdout); } catch (e) { return { statusCode: 0, body: null }; }
+    }
+    const hRes = getHealth("/api/health");
+    const sRes = getHealth("/api/status");
+    const want = PROD_CHILD ? "ok" : "missing";
+    const hb = hRes.body || {}, sb = sRes.body || {};
+    check("faceStore", hRes.statusCode === 200 && hb.faceStore === want, "/api/health faceStore is " + want + (PROD_CHILD ? " (production, store configured)" : " (off production)") + ", got " + JSON.stringify(hb.faceStore));
+    check("faceStore", sRes.statusCode === 200 && sb.faceStore === want, "/api/status faceStore is " + want + ", got " + JSON.stringify(sb.faceStore));
+    const hk = Object.keys(hb), sk = Object.keys(sb);
+    check("faceStore", JSON.stringify(hk) === JSON.stringify(HEALTH_KEYS), "/api/health keys are the old ones plus faceStore, in order: " + JSON.stringify(hk));
+    check("faceStore", JSON.stringify(sk) === JSON.stringify(STATUS_KEYS), "/api/status keys are the old ones plus faceStore, in order: " + JSON.stringify(sk));
+    const text = JSON.stringify(hb) + JSON.stringify(sb);
+    // faceStore itself must be exactly "ok" or "missing" (a leak appended there fails);
+    // the rest of each body must not carry the store id, its label, the token or a store host.
+    const secrets = [];
+    [hb.faceStore, sb.faceStore].forEach(function (v) { if (v !== "ok" && v !== "missing") secrets.push("faceStore value"); });
+    const strip = function (b) { const c = Object.assign({}, b || {}); delete c.faceStore; return JSON.stringify(c); };
+    const low = (strip(hb) + strip(sb)).toLowerCase();
+    const tok = String(process.env.BLOB_READ_WRITE_TOKEN || ""), sid = String(process.env.BLOB_STORE_ID || "");
+    const label = (sid || (/^vercel_blob_rw_/.test(tok) ? tok.split("_")[3] || "" : "")).toLowerCase().replace(/^store_/, "");
+    [tok, sid, label].forEach(function (v) { if (v && v.length >= 4 && low.indexOf(v.toLowerCase()) >= 0) secrets.push("store value"); });
+    if (/[a-z0-9-]+\.blob\.vercel-storage\.com/i.test(low)) secrets.push("store host");
+    check("faceStore", secrets.length === 0, "faceStore is exactly ok/missing and no store id, host or token shows in the health/status bodies" + (secrets.length ? " (" + secrets.join(", ") + ")" : ""));
+  }
+
   const foreign = outbound.filter((u) => !/blob\.vercel-storage\.com|vercel\.com\/api\/blob/.test(u));
   check("noFetch", foreign.length === 0, "no outbound fetch beyond the Blob stand-in, got " + JSON.stringify(foreign.slice(0, 3)));
 }
@@ -761,7 +803,7 @@ async function fullBehavior() {
 // and the files mutants touch are private copies (unlink + write, never through
 // the hard link). Every mutant still runs the whole behavior in both modes, once
 // with --report (which groups failed) and once with --drop=<its groups>.
-const MUT_FILES = ["api/jobs.js", "api/_job-mask.js", "api/hook.js"];
+const MUT_FILES = ["api/jobs.js", "api/_job-mask.js", "api/hook.js", "api/health.js"];
 function poolSize() {
   let n = 1;
   try { n = os.availableParallelism ? os.availableParallelism() : os.cpus().length; } catch (e) { n = 1; }
@@ -777,8 +819,15 @@ function linkTree(src, dst) {
   });
 }
 function makeSandbox(dir, orig) {
-  linkTree(path.join(root, "api"), path.join(dir, "api"));
-  linkTree(path.join(root, "scripts"), path.join(dir, "scripts"));
+  // The whole tree except .git and node_modules: api/ lazily requires root files
+  // (../aia-register-abi, ../packs/*.json) on some health/status paths.
+  fs.readdirSync(root).forEach(function (name) {
+    if (name === ".git" || name === "node_modules") return;
+    const s = path.join(root, name), d = path.join(dir, name);
+    const st = fs.lstatSync(s);
+    if (st.isDirectory()) linkTree(s, d);
+    else if (st.isFile()) { try { fs.linkSync(s, d); } catch (e) { fs.copyFileSync(s, d); } }
+  });
   MUT_FILES.forEach(function (f) {
     const p = path.join(dir, f);
     try { fs.unlinkSync(p); } catch (e) {}
@@ -869,7 +918,7 @@ async function main() {
   }
 }
 
-const J = "api/jobs.js", M = "api/_job-mask.js", K = "api/hook.js";
+const J = "api/jobs.js", M = "api/_job-mask.js", K = "api/hook.js", HE = "api/health.js";
 const HM = "    job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);\n";
 const MUTS = [
   { name: "helper reads an Only me face", groups: ["onlyMe",  "seatMatch",  "shareCopy"], file: J, from: '  if (seat !== "owner" && stamp.share !== "helpers") return none();', to: "" },
@@ -965,6 +1014,9 @@ const MUTS = [
   { name: "list rows by the deskSeat person", groups: ["hookInfo",  "seatMatch"], file: J, from: "viewer ? viewer.person : null, people));", to: "person, people));" },
   { name: "hook echo by the deskSeat person", groups: ["hookInfo"], file: K, from: "    const seat = jobMask.faceViewerOf(req, workspace) || { person: null, workspace: deskSeat(req, workspace).workspace };\n", to: "    const seat = deskSeat(req, workspace);\n" },
   { name: "maskFaces keeps faceInfo with no viewer", groups: ["hookInfo",  "seatMatch"], file: M, from: "  } else if (!person && hasOwn(node, \"faceInfo\")) {\n    delete own().faceInfo;\n  }\n", to: "  }\n" },
+  { name: "health faceStore leaks part of the store id", groups: ["faceStore"], file: HE, from: "  return /^[a-z0-9-]+$/.test(id) ? \"ok\" : \"missing\";\n", to: "  return /^[a-z0-9-]+$/.test(id) ? \"ok:\" + id.slice(0, 4) : \"missing\";\n" },
+  { name: "health faceStore always ok", groups: ["faceStore"], file: HE, from: "  return /^[a-z0-9-]+$/.test(id) ? \"ok\" : \"missing\";\n", to: "  return \"ok\";\n" },
+  { name: "health drops an existing key (dns)", groups: ["faceStore"], file: HE, from: "    dns: \"pointed\",\n", to: "" },
   { name: "off-production writes go to Blob", groups: ["capOwner"], file: J, from: "  if (lib.blobAllowed()) {\n    const sealed", to: "  if (true) {\n    const sealed" }
 ];
 module.exports.__muts = MUTS;
