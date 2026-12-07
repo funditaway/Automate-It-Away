@@ -56,9 +56,11 @@ Source: https://github.com/funditaway/Automate-It-Away
 
 ## Hard rails
 
+- One job per reply — Grok voice. No dashboard dumps.
 - Never invent a money wait on empty desks — waits come from owner rules.
 - Never ship or kill without an explicit owner decision.
 - Desk AIs draft only; they do not tap Yes/Stop.
+- `aia_execute_job` / `aia_run_queue` are prepare-only (Draft Ready).
 - Demo ship stays held — never shipped, never billed.
 
 ## Related skills

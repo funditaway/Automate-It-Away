@@ -1,10 +1,10 @@
 {
   "id": "grok-build-aia-pack",
   "name": "Grok Build AIA Pack",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "family": "Meta.aia",
   "aia_pack": "meta-grok-build",
-  "description": "Grok Build automation for executing Automate It Away desk jobs on a queue. Desk AIs draft and prepare. Humans Yes / Stop / Kill. Collect stays HOLD.",
+  "description": "Grok Build automation for AIA desk jobs — native Grok JSON drafts (draft/next/recs), one job per reply, Draft Ready only. Humans Yes / Stop / Kill. Collect stays HOLD.",
   "provider": {
     "id": "grok",
     "vendor": "xAI",
@@ -39,13 +39,13 @@
       "title": "Draft Next Step",
       "mode": "balanced",
       "model": "grok-4-fast-non-reasoning",
-      "temperature": 0.35,
-      "output_format": "markdown",
+      "temperature": 0.2,
+      "output_format": "json",
       "require_human_approval": true,
       "prompt_focus": [
-        "Write a plain DRAFT READY next step for the desk card.",
-        "No guaranteed timelines or unverified claims.",
-        "Nothing leaves until a human taps Yes."
+        "Return AIA desk JSON: draft, next, recs (max 3), optional fields/citations.",
+        "Short local English. DRAFT READY. Nothing sent.",
+        "No guaranteed timelines. Human taps Yes or Stop."
       ]
     },
     {
@@ -53,13 +53,13 @@
       "title": "Prepare Job Execution",
       "mode": "deep",
       "model": "grok-4-fast-non-reasoning",
-      "temperature": 0.25,
-      "output_format": "markdown",
+      "temperature": 0.2,
+      "output_format": "json",
       "require_human_approval": true,
       "prompt_focus": [
-        "Prepare a short execution plan for the queue job (qualify → draft → owner Yes).",
-        "Flag needs_review when confidence is below 0.85.",
-        "Never claim the job shipped, paid, or sent. Collect stays HOLD."
+        "Return AIA desk JSON preparing the next owner step (qualify → draft → Yes).",
+        "If facts are thin, keep confidence language in next/recs and do not invent fields.",
+        "Never claim shipped, paid, or sent. Collect stays HOLD."
       ]
     },
     {
@@ -67,11 +67,11 @@
       "title": "One Nudge",
       "mode": "balanced",
       "model": "grok-4-fast-non-reasoning",
-      "temperature": 0.3,
-      "output_format": "markdown",
+      "temperature": 0.2,
+      "output_format": "json",
       "require_human_approval": true,
       "prompt_focus": [
-        "Draft one short nudge. Then stop.",
+        "Return AIA desk JSON with one short nudge in draft. Then stop.",
         "Never loop. Never send."
       ]
     }

@@ -6,6 +6,8 @@ One engine. Many desks. Thin packs. You only tap exceptions.
 
 Capture → Qualify → Do the work → Get paid → Follow + audit.
 
+Grok voice: **one job per reply.** Desk AIs draft to Draft Ready. Humans Yes / Stop / Kill. Collect stays HOLD.
+
 ## What this plugin ships
 
 | Component | Path | Purpose |

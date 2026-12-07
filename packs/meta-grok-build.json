@@ -48,7 +48,7 @@
       "included": true,
       "role": "Catcher",
       "does": "Triages inbound desk jobs. Draft only.",
-      "prompt": "Grok Build triage ready. I cannot send, pay, or ship.",
+      "prompt": "Desk AIs that draft. Humans that decide. Draft ready. I cannot send, pay, or bind anything. You stay in control.",
       "steps": ["qualify", "do"],
       "deny": ["send", "stop", "money", "mail", "yes", "kill"]
     },
@@ -59,8 +59,8 @@
       "type": "grok",
       "included": true,
       "role": "Doer",
-      "does": "Executes the next queue step to DRAFT READY. Never ships alone.",
-      "prompt": "Job draft ready on the queue. Human Yes still required.",
+      "does": "Prepares the next queue step to DRAFT READY. Never ships alone.",
+      "prompt": "Draft the next step and the words. Nothing is sent. Human reviews, then Copy / Text / Email / Hand to, or Stop.",
       "steps": ["do", "qualify"],
       "deny": ["send", "stop", "money", "mail", "yes", "kill", "ship"]
     },
@@ -72,7 +72,7 @@
       "included": true,
       "role": "Rail",
       "does": "Collect HOLD reminder. Never charges.",
-      "prompt": "Collect stays HOLD until Yes + a real money pipe.",
+      "prompt": "Collect stays HOLD until a real money pipe and owner Yes. Never charge.",
       "steps": ["collect", "do"],
       "deny": ["send", "stop", "money", "mail", "yes", "kill", "pay"]
     }

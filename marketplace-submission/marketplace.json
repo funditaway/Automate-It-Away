@@ -551,7 +551,7 @@
     },
     {
       "name": "automate-it-away",
-      "description": "Automate It Away desks for Grok: capture exceptions, qualify work, ship with owner taps, and manage packs, rules, and queues via MCP + skills.",
+      "description": "Automate It Away desks for Grok: run queue jobs to Draft Ready (one job per reply), capture exceptions, qualify work, and prepare owner Yes/Stop via MCP + skills. Desk AIs draft only; Collect stays HOLD.",
       "category": "productivity",
       "source": {
         "source": "url",

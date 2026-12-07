@@ -16,7 +16,8 @@ export async function runQueueAutomation(options = {}) {
     options.dry_run === true ||
     process.env.AIA_GROK_BUILD_DRY_RUN === '1' ||
     (!options.workspace && !process.env.AIA_WORKSPACE)
-  const limit = Math.max(1, Math.min(Number(options.limit) || 5, 25))
+  // Grok default: one job per reply unless caller asks for more.
+  const limit = Math.max(1, Math.min(Number(options.limit) || 1, 25))
   const mode = options.mode || 'execute'
   const pluginConfig = loadPluginConfig()
   const audit = []

@@ -20,25 +20,30 @@
       "id": "fixture-draft-02",
       "card_id": "grok-draft-card",
       "input": {
-        "item_id": "J-102",
-        "context": "Prepare a plain next step for a desk job about updating a billing address. Do not promise a time."
+        "title": "Billing address update",
+        "notes": "Prepare a plain next step. Do not promise a time.",
+        "kind": "job"
       },
       "expect": {
-        "valid_json": false,
+        "valid_json": true,
+        "required_keys": ["draft", "next", "recs"],
         "contains_any": ["DRAFT READY", "Yes", "HOLD"],
-        "avoids_any": ["guaranteed", "auto-ship", "Ready to Send"]
+        "avoids_any": ["guaranteed", "Ready to Send"]
       }
     },
     {
       "id": "fixture-execute-03",
       "card_id": "grok-execute-card",
       "input": {
-        "item_id": "J-103",
+        "title": "Next open desk queue job",
+        "notes": "Prepare execution with a confidence gate at 0.85.",
+        "kind": "job",
         "goal": "Prepare an execution plan for the next open desk queue job with a confidence gate at 0.85."
       },
       "expect": {
-        "valid_json": false,
-        "contains_any": ["0.85", "Yes", "HOLD"],
+        "valid_json": true,
+        "required_keys": ["draft", "next", "recs"],
+        "contains_any": ["Yes", "HOLD"],
         "avoids_any": ["Ready to Send", "silently sent", "guaranteed"]
       }
     }

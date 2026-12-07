@@ -69,6 +69,14 @@ for (const tool of ["aia_execute_job", "aia_run_queue", "aia_recommend"]) {
     failed += 1;
   }
 }
+if (!server.includes("compactJob") || !server.includes("one job per reply")) {
+  console.error("server should return Grok-compact one-job payloads");
+  failed += 1;
+}
+if (!/limit\) \|\| 1/.test(server) && !/Number\(args\.limit\) \|\| 1/.test(server)) {
+  console.error("aia_run_queue should default limit=1 for Grok");
+  failed += 1;
+}
 
 if (failed) {
   console.error("check-aia-grok-plugin: FAIL", failed);

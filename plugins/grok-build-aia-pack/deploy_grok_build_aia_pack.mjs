@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Grok Build AIA Pack card runner.
- * Uses xAI Chat Completions via fetch. Dry-run without a key.
+ * Grok Build AIA Pack card runner — aligned with api/_grok.js desk contract.
+ * xAI Chat Completions via fetch. Dry-run without a key.
  * Desk AIs draft / prepare only. Never Yes / Stop / pay / ship / send.
  */
 import fs from 'node:fs'
@@ -44,10 +44,20 @@ function inputText(input) {
   if (typeof input === 'string') return input
   if (typeof input.input === 'string') return input.input
   if (typeof input.text === 'string') return input.text
-  if (typeof input.title === 'string') {
-    return [input.title, input.notes, input.need, input.goal, input.context]
-      .filter(Boolean)
-      .join('\n')
+  // Prefer jobBrief-shaped objects Grok already understands.
+  if (input.title || input.notes || input.need || input.kind) {
+    return JSON.stringify({
+      title: input.title || '',
+      notes: input.notes || input.need || '',
+      tell: input.tell || '',
+      pack: input.pack || 'meta-grok-build',
+      kind: input.kind || 'job',
+      from: input.from || '',
+      amount: input.amount ?? null,
+      status: input.status || 'waiting',
+      missingWhy: input.why || '',
+      desk: input.desk || input.deskName || '',
+    })
   }
   if (typeof input.goal === 'string') return input.goal
   if (typeof input.context === 'string') return input.context
@@ -67,51 +77,60 @@ function dryRunOutput(cardId, input) {
       missing_fields: [],
     })
   }
-  if (cardId === 'grok-draft-card' || cardId === 'grok-followup-card') {
-    return [
-      'DRAFT READY for the desk job.',
-      'Next step is prepared on the card.',
-      'Nothing leaves until a human taps Yes.',
-      'Collect stays HOLD.',
-    ].join('\n')
-  }
-  return [
-    '## Job execution plan',
-    '1. Qualify missing fields on the desk card.',
-    '2. Draft the next owner-facing step.',
-    '3. If confidence is below 0.85, keep needs_review.',
-    '4. Stop for human Yes / Stop / Kill. Ship waits on owner Yes.',
-    'Collect stays HOLD.',
-  ].join('\n')
+  const titleMatch = /"title"\s*:\s*"([^"]+)"/.exec(inputText(input))
+  const title = (titleMatch && titleMatch[1]) || 'this desk job'
+  return JSON.stringify({
+    draft: 'DRAFT READY for ' + title + '. Next step is on the card. Nothing sent. Collect stays HOLD.',
+    next: 'Human taps Yes or Stop. Copy / Text / Email / Hand after Yes.',
+    recs: [
+      { kind: 'draft', text: 'Review the draft on the card.' },
+      { kind: 'next', text: 'Yes ships the prepared step. Stop discards it.' },
+      { kind: 'hold', text: 'Collect stays HOLD until Yes + a real money pipe.' },
+    ],
+    citations: [],
+    fields: {},
+  })
 }
 
-async function callGrokChat({ model, system, user, temperature, key }) {
+async function callGrokChat({ model, system, user, temperature, key, search }) {
   const base = (process.env.XAI_API_BASE || 'https://api.x.ai/v1').replace(/\/+$/, '')
+  const payload = {
+    model,
+    temperature: temperature ?? 0.2,
+    max_tokens: 360,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+  }
+  if (search !== false) payload.search_parameters = { mode: 'auto' }
+
   const r = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: 'Bearer ' + key,
     },
-    body: JSON.stringify({
-      model,
-      temperature: temperature ?? 0.2,
-      max_tokens: 700,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-    }),
+    body: JSON.stringify(payload),
     signal:
       typeof AbortSignal !== 'undefined' && AbortSignal.timeout
-        ? AbortSignal.timeout(20000)
+        ? AbortSignal.timeout(12000)
         : undefined,
   })
-  if (!r.ok) {
-    const body = await r.text()
-    throw new Error('Grok API HTTP ' + r.status + ': ' + body.slice(0, 400))
+  const bodyText = await r.text()
+  let data = {}
+  try {
+    data = bodyText ? JSON.parse(bodyText) : {}
+  } catch {
+    data = {}
   }
-  const data = await r.json()
+  if (!r.ok) {
+    const err = String((data.error && data.error.message) || bodyText).slice(0, 400)
+    if (search !== false && (r.status === 400 || r.status === 422 || /search/i.test(err))) {
+      return callGrokChat({ model, system, user, temperature, key, search: false })
+    }
+    throw new Error('Grok API HTTP ' + r.status + ': ' + err)
+  }
   const text =
     (((data.choices || [])[0] || {}).message || {}).content ||
     (((data.choices || [])[0] || {}).text) ||
@@ -134,7 +153,7 @@ export async function runGrokBuildCard(cardId, options = {}) {
     card.card_id +
     ')\nFocus:\n- ' +
     focus +
-    '\n\nInput:\n' +
+    '\n\nJob brief (facts only):\n' +
     inputText(options.input)
 
   if (dry) {
@@ -151,7 +170,7 @@ export async function runGrokBuildCard(cardId, options = {}) {
     model: options.model || card.model || loadManifest().provider.default_model,
     system,
     user,
-    temperature: card.temperature,
+    temperature: card.temperature ?? 0.2,
     key: apiKey(),
   })
 
