@@ -93,12 +93,18 @@ if (!/\/api\/queue\/process/.test(deskJs) || !/\/api\/queue\/approve/.test(deskJ
 } else pass("desk Live API routes");
 
 const execSrc = fs.readFileSync(path.join(packDir, "executeDeskJob.mjs"), "utf8");
-if (!/confirmShip/.test(execSrc) || !/ownerConfirm/.test(execSrc)) {
-  fail("executeDeskJob must double-gate ship");
-} else pass("executeDeskJob double-gate ship");
-if (!/Never ships|confirmShip === true && options.ownerConfirm === true/i.test(execSrc)) {
-  fail("executeDeskJob must require both confirm flags");
+if (/action:\s*['\"]ship['\"]|confirmShip|ownerConfirm/.test(execSrc)) {
+  fail("executeDeskJob must never ship (no confirmShip / action ship)");
+} else pass("executeDeskJob prepare-only (no ship)");
+if (!/Never ships|never ship|aia_ship/i.test(execSrc)) {
+  fail("executeDeskJob must document prepare-only / aia_ship rail");
 } else pass("executeDeskJob ship rails");
+
+const mcpSrc = fs.readFileSync(path.join(root, "plugins", "automate-it-away", "mcp", "server.mjs"), "utf8");
+const execToolBlock = mcpSrc.slice(mcpSrc.indexOf('name: "aia_execute_job"'), mcpSrc.indexOf('name: "aia_run_queue"'));
+if (/action:\s*"ship"|confirmShip|ownerConfirm/.test(execToolBlock)) {
+  fail("aia_execute_job must never ship from tool args");
+} else pass("MCP aia_execute_job prepare-only");
 
 const worker = path.join(root, "workers", "aia-grok-build-worker.js");
 if (!fs.existsSync(worker)) fail("missing workers/aia-grok-build-worker.js");

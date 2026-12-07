@@ -3,8 +3,9 @@
  * Execute (prepare) one AIA desk job under HITL rails.
  *
  * Flow: load job → Grok triage/draft/execute card → optional AIA recommend
- * → return needs_review / DRAFT READY. Never ships unless confirmShip=true
- * AND ownerConfirm=true (explicit double gate).
+ * → return needs_review / DRAFT READY.
+ *
+ * Never ships. Ship stays on desk Yes / aia_ship only.
  */
 import { runGrokBuildCard } from './deploy_grok_build_aia_pack.mjs'
 import { aia, listOpenJobs } from './aiaClient.mjs'
@@ -85,30 +86,16 @@ export async function executeDeskJob(options = {}) {
     }
   }
 
-  // Double gate — never ship from automation without both flags.
-  let ship = null
-  if (options.confirmShip === true && options.ownerConfirm === true && job.id && !dry) {
-    ship = await aia('POST', '/api/jobs', {
-      workspace: options.workspace,
-      pin: options.pin,
-      session: options.session,
-      body: { action: 'ship', id: job.id, text: options.shipText || local.output },
-    })
-  }
-
   return {
     ok: true,
     pack: pluginConfig.aia_pack,
     job_id: job.id,
     card_id: cardId,
-    status: ship ? 'shipped_by_owner' : 'needs_review',
-    note: ship
-      ? 'Owner-confirmed ship completed.'
-      : 'DRAFT READY. Human Yes still required to ship. Collect stays HOLD.',
+    status: 'needs_review',
+    note: 'DRAFT READY. Human Yes still required to ship. Collect stays HOLD. Ship only via desk Yes / aia_ship.',
     draft: local.output,
     local,
     aia: aiaResult,
-    ship,
     rails: pluginConfig.hooks,
   }
 }

@@ -78,8 +78,6 @@ export async function runQueueAutomation(options = {}) {
       pin: options.pin,
       session: options.session,
       syncRecommend: options.syncRecommend !== false && !dry,
-      confirmShip: false,
-      ownerConfirm: false,
     })
     results.push(prepared)
   }

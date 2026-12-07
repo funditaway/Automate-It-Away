@@ -219,7 +219,7 @@ const TOOLS = [
   {
     name: "aia_execute_job",
     description:
-      "Prepare one desk job to Draft Ready (recommend + optional local Grok Build card). Never ships unless confirmShip and ownerConfirm are both true after explicit owner approval.",
+      "Prepare one desk job to Draft Ready (recommend). Prepare-only — never ships. Use aia_ship only after explicit owner Yes on the desk.",
     inputSchema: {
       type: "object",
       properties: {
@@ -228,9 +228,6 @@ const TOOLS = [
         session: { type: "string" },
         id: { type: "string" },
         mode: { type: "string", enum: ["triage", "draft", "execute", "followup"] },
-        confirmShip: { type: "boolean" },
-        ownerConfirm: { type: "boolean" },
-        shipText: { type: "string" },
       },
       required: ["id"],
       additionalProperties: false,
@@ -394,28 +391,12 @@ async function callTool(name, args = {}) {
           session: args.session,
           body: { action: "recommend", id: args.id },
         });
-        let ship = null;
-        if (args.confirmShip === true && args.ownerConfirm === true) {
-          ship = await aia("POST", "/api/jobs", {
-            workspace: args.workspace,
-            pin: args.pin,
-            session: args.session,
-            body: {
-              action: "ship",
-              id: args.id,
-              text: args.shipText || (recommended && recommended.job && recommended.job.draft) || "",
-            },
-          });
-        }
         return ok({
           ok: true,
           mode: args.mode || "execute",
-          status: ship ? "shipped_by_owner" : "needs_review",
-          note: ship
-            ? "Owner-confirmed ship completed."
-            : "DRAFT READY. Human Yes still required to ship. Collect stays HOLD.",
+          status: "needs_review",
+          note: "DRAFT READY. Human Yes still required to ship. Use aia_ship only after explicit owner Yes. Collect stays HOLD.",
           recommend: recommended,
-          ship,
           pack: "meta-grok-build",
         });
       }

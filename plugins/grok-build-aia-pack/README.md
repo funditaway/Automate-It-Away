@@ -50,5 +50,5 @@ Ship / kill still require explicit owner confirmation.
 
 - Confidence below `0.85` routes to `needs_review`.
 - `ready` means **Draft Ready** for human Yes — not auto-send.
-- `executeDeskJob` will not ship unless both `confirmShip` and `ownerConfirm` are true.
+- `executeDeskJob` / `aia_execute_job` never ship — ship stays on desk Yes / `aia_ship`.
 - Collect stays HOLD until Yes + a real money pipe.
