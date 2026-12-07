@@ -1,0 +1,52 @@
+{
+  "aia_pack_format": "aia.v1.0-grok-build",
+  "pack": {
+    "name": "Meta.aia + Grok Build",
+    "slug": "meta-official-grok-build",
+    "version": "1.0.0-Official-Grok-Build",
+    "status": "Meta is Ready + Grok Build included - Execute desk jobs to Draft Ready",
+    "account": "meta.aia - @meta.aia - Desk AIA - 3690 - Automate It Away",
+    "tagline": "Name your desk. Grok Build runs the queue. You decide. The card is the UI.",
+    "description": "Official Grok Build integration — triage, draft, and prepare AIA desk jobs on the queue. Humans Yes / Stop / Kill. Collect stays HOLD. Modular runner in plugins/grok-build-aia-pack.",
+    "author": "Meta + Grok Build - @meta.aia Desk 3690 - James Oddo",
+    "website": "https://www.automateitaway.com/desk",
+    "internet": "ai.aia",
+    "license": "Official - FREE - usage fees HOLD - Give is file They install with Yes - Grok Build included",
+    "grok_build_included": true
+  },
+  "official_packs_included": [
+    "meta-grok-build.aia"
+  ],
+  "desk_ais": [
+    {
+      "id": "grok_build_catch",
+      "name": "Grok Build - Catch",
+      "type": "grok",
+      "included": true
+    },
+    {
+      "id": "grok_build_runner",
+      "name": "Grok Build - Runner",
+      "type": "grok",
+      "included": true
+    },
+    {
+      "id": "grok_build_collect_guard",
+      "name": "Grok Build - Collect Guard",
+      "type": "grok",
+      "included": true
+    }
+  ],
+  "automation": {
+    "id": "aia-desk-job-queue",
+    "does": "List open jobs → triage/draft/execute prepare → stop for human Yes",
+    "never": ["auto_ship", "auto_kill", "auto_pay", "silent_send"]
+  },
+  "how_it_works_grok_build": "Existing desk at automateitaway.com/desk - Install Meta.aia + Grok Build - Bind xAI / Grok key on Pipes - Grok Build prepares queue jobs to Draft Ready - Human taps Yes / Stop / Kill - Full history ai.aia",
+  "pipes": {
+    "provider": "grok",
+    "login": "https://console.x.ai/team/default/api-keys",
+    "note": "Buyer binds their own xAI key. Drafts and job prep only. Never Send. AIA charges nothing."
+  },
+  "brand": "AIA pyramid A logo - Teal #0F4C4C + Orange #F99D1C - Brand page ready"
+}

@@ -206,7 +206,8 @@
       { file: "meta-shop.aia", name: "Shop", does: "Missed call + photo card. Customer ops drafts.", href: "packs/meta-shop.json" },
       { file: "meta-front-desk.aia", name: "Front Desk", does: "Reception queue — inbound, follow-ups, one nudge.", href: "packs/meta-front-desk.json" },
       { file: "meta-office.aia", name: "Office", does: "Bills and invoices. HOLD until Yes + a real money pipe.", href: "packs/meta-office.json" },
-      { file: "meta-gemini.aia", name: "Gemini", does: "Gemini desk AIs draft beside Meta. Bind your Google AI key on Pipes.", href: "packs/meta-gemini.json" }
+      { file: "meta-gemini.aia", name: "Gemini", does: "Gemini desk AIs draft beside Meta. Bind your Google AI key on Pipes.", href: "packs/meta-gemini.json" },
+      { file: "meta-grok-build.aia", name: "Grok Build", does: "Grok Build executes desk jobs on the queue to Draft Ready. Bind your xAI key on Pipes.", href: "packs/meta-grok-build.json" }
     ];
     var AIS = [
       { name: "Meta - Catch", kind: "Meta", does: "Catches drops and hooks. FIT draft only." },
@@ -221,7 +222,10 @@
       { name: "Claude - Collect Guard", kind: "Claude", does: "Collect HOLD reminder. Never charges." },
       { name: "Gemini - Catch", kind: "Gemini", does: "Fast multimodal catch beside Meta. Draft only." },
       { name: "Gemini - Words", kind: "Gemini", does: "Clear reply draft. Human picks." },
-      { name: "Gemini - Collect Guard", kind: "Gemini", does: "Collect HOLD reminder. Never charges." }
+      { name: "Gemini - Collect Guard", kind: "Gemini", does: "Collect HOLD reminder. Never charges." },
+      { name: "Grok Build - Catch", kind: "Grok Build", does: "Triages inbound desk jobs. Draft only." },
+      { name: "Grok Build - Runner", kind: "Grok Build", does: "Prepares queue jobs to DRAFT READY. Never ships alone." },
+      { name: "Grok Build - Collect Guard", kind: "Grok Build", does: "Collect HOLD reminder. Never charges." }
     ];
     var SETUP = [
       ["Open Desk 3690", "Login to automateitaway.com — same login owns all desks."],

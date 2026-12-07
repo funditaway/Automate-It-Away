@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Grok Build · AIA Desk Queue</title>
+  <link rel="stylesheet" href="./grok-build-desk.css" />
+</head>
+<body>
+  <main class="desk">
+    <header class="hero">
+      <p class="brand">Grok Build · AIA</p>
+      <h1>Desk job queue</h1>
+      <p class="lead">Run jobs to Draft Ready. You still tap Yes or Stop. Collect stays HOLD.</p>
+      <div class="cta">
+        <button type="button" id="btn-seed">Seed sample jobs</button>
+        <button type="button" id="btn-run">Run next job</button>
+        <button type="button" id="btn-live" class="ghost" aria-pressed="false">Live API off</button>
+      </div>
+    </header>
+    <section aria-label="Queue">
+      <h2>Queue</h2>
+      <ul id="queue" class="queue"></ul>
+      <p id="note" class="note">Simulation mode. Nothing ships alone.</p>
+    </section>
+  </main>
+  <script src="./grok-build-desk.js"></script>
+</body>
+</html>

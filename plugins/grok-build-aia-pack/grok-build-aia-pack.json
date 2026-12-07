@@ -1,0 +1,87 @@
+{
+  "id": "grok-build-aia-pack",
+  "name": "Grok Build AIA Pack",
+  "version": "1.0.0",
+  "family": "Meta.aia",
+  "aia_pack": "meta-grok-build",
+  "description": "Grok Build automation for executing Automate It Away desk jobs on a queue. Desk AIs draft and prepare. Humans Yes / Stop / Kill. Collect stays HOLD.",
+  "provider": {
+    "id": "grok",
+    "vendor": "xAI",
+    "auth_env": "XAI_API_KEY",
+    "auth_env_alt": ["GROK_API_KEY", "AIA_GROK_KEY"],
+    "default_model": "grok-4-fast-non-reasoning",
+    "login": "https://console.x.ai/team/default/api-keys",
+    "api_base": "https://api.x.ai/v1"
+  },
+  "rails": [
+    "Desk AIs draft and prepare jobs only. Never Yes, Stop, pay, ship, or send alone.",
+    "Queue automation stops at needs_review / ready (draft ready) — never silent Yes.",
+    "Collect stays HOLD until Yes + a real money pipe.",
+    "Buyer binds their own xAI / Grok key. AIA charges nothing."
+  ],
+  "cards": [
+    {
+      "card_id": "grok-triage-card",
+      "title": "Triage Desk Job",
+      "mode": "fast",
+      "model": "grok-4-fast-non-reasoning",
+      "temperature": 0.2,
+      "output_format": "json",
+      "prompt_focus": [
+        "Classify priority, queue_name, next_card_id, confidence, extracted_entities for an AIA desk job.",
+        "Do not guess missing IDs, money amounts, or completion states.",
+        "Prefer next_card_id grok-draft-card or grok-execute-card or needs_review."
+      ]
+    },
+    {
+      "card_id": "grok-draft-card",
+      "title": "Draft Next Step",
+      "mode": "balanced",
+      "model": "grok-4-fast-non-reasoning",
+      "temperature": 0.35,
+      "output_format": "markdown",
+      "require_human_approval": true,
+      "prompt_focus": [
+        "Write a plain DRAFT READY next step for the desk card.",
+        "No guaranteed timelines or unverified claims.",
+        "Nothing leaves until a human taps Yes."
+      ]
+    },
+    {
+      "card_id": "grok-execute-card",
+      "title": "Prepare Job Execution",
+      "mode": "deep",
+      "model": "grok-4-fast-non-reasoning",
+      "temperature": 0.25,
+      "output_format": "markdown",
+      "require_human_approval": true,
+      "prompt_focus": [
+        "Prepare a short execution plan for the queue job (qualify → draft → owner Yes).",
+        "Flag needs_review when confidence is below 0.85.",
+        "Never claim the job shipped, paid, or sent. Collect stays HOLD."
+      ]
+    },
+    {
+      "card_id": "grok-followup-card",
+      "title": "One Nudge",
+      "mode": "balanced",
+      "model": "grok-4-fast-non-reasoning",
+      "temperature": 0.3,
+      "output_format": "markdown",
+      "require_human_approval": true,
+      "prompt_focus": [
+        "Draft one short nudge. Then stop.",
+        "Never loop. Never send."
+      ]
+    }
+  ],
+  "files": {
+    "system_prompt": "./GROK_BUILD_SYSTEM_PROMPT.md",
+    "schema": "./queue-card-schema.json",
+    "plugin": "./aia-grok-build-plugin.yaml",
+    "entry": "./deploy_grok_build_aia_pack.mjs",
+    "automation": "./runQueueAutomation.mjs",
+    "desk": "./grok-build-desk.html"
+  }
+}

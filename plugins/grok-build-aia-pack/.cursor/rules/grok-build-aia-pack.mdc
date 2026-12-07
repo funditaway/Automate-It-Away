@@ -1,0 +1,14 @@
+---
+description: Rules for Grok Build AIA desk job queue automation and pack cards.
+globs: ["**/grok-build-aia-pack/**", "packs/meta-grok-build.json", "plugins/grok-build-aia-pack/**"]
+alwaysApply: false
+---
+
+# Grok Build · AIA Desk Job Rules
+
+- **Jobs, not dashboards:** One desk job per reply. Prepare Draft Ready; stop for human Yes.
+- **Explicit state:** `queued` → `processing` → `ready` | `needs_review` | `failed`. `ready` means draft ready — never auto-ship.
+- **HITL:** Never Yes / Stop / Kill / ship / pay / send as the agent of record.
+- **Collect HOLD:** Money waits on Yes + a real money pipe.
+- **Fail loud:** Missing keys/config → dry-run or clear error. No silent swallow.
+- **No auto-execute claims:** UI and copy must never say Ready to Send or auto-ship.

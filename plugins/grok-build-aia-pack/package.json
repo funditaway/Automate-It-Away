@@ -1,0 +1,19 @@
+{
+  "name": "grok-build-aia-pack",
+  "version": "1.0.0",
+  "description": "Grok Build integration pack for Automate It Away desk job queue execution",
+  "type": "module",
+  "main": "deploy_grok_build_aia_pack.mjs",
+  "scripts": {
+    "doctor": "node ./doctor.mjs",
+    "smoke": "AIA_GROK_BUILD_DRY_RUN=1 node ./deploy_grok_build_aia_pack.mjs",
+    "eval": "AIA_GROK_BUILD_DRY_RUN=1 node ./run-evals.mjs",
+    "job": "AIA_GROK_BUILD_DRY_RUN=1 node ./executeDeskJob.mjs",
+    "queue": "AIA_GROK_BUILD_DRY_RUN=1 node ./runQueueAutomation.mjs",
+    "serve": "node ./serve-queue.mjs"
+  },
+  "aia": {
+    "rails": ["draft-only", "human-yes-stop", "collect-hold", "no-auto-ship"],
+    "related_pack": "meta-grok-build"
+  }
+}

@@ -16,6 +16,7 @@ const required = [
   "skills/automate-it-away/SKILL.md",
   "skills/aia-desk/SKILL.md",
   "skills/aia-packs/SKILL.md",
+  "skills/aia-job-queue/SKILL.md",
   "assets/logo.svg",
 ];
 
@@ -61,6 +62,12 @@ for (const { label, re } of banned) {
 if (!server.includes("automateitaway.com")) {
   console.error("server must default to automateitaway.com");
   failed += 1;
+}
+for (const tool of ["aia_execute_job", "aia_run_queue", "aia_recommend"]) {
+  if (!server.includes(tool)) {
+    console.error("server missing tool:", tool);
+    failed += 1;
+  }
 }
 
 if (failed) {

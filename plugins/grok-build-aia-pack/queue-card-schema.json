@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AIAQueueItemState",
+  "type": "object",
+  "required": ["item_id", "status", "card_id", "updated_at"],
+  "properties": {
+    "item_id": {
+      "type": "string",
+      "description": "Unique identifier for the item in the AIA / Grok Build desk queue"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["queued", "processing", "needs_review", "ready", "completed", "failed"],
+      "description": "ready means draft ready for human Yes — never auto-send or auto-ship"
+    },
+    "card_id": {
+      "type": "string",
+      "enum": [
+        "grok-triage-card",
+        "grok-draft-card",
+        "grok-execute-card",
+        "grok-followup-card"
+      ]
+    },
+    "priority": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "urgent"],
+      "default": "medium"
+    },
+    "routing": {
+      "type": "object",
+      "properties": {
+        "queue_name": { "type": ["string", "null"] },
+        "next_card_id": { "type": ["string", "null"] },
+        "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+      }
+    },
+    "draft_output": { "type": ["string", "null"] },
+    "error": { "type": ["string", "null"] },
+    "updated_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": true
+}

@@ -9,7 +9,8 @@
     "aia-implement": { id: "aia-implement", name: "Four steps on this desk", kinds: ["leak", "pipe", "agent", "guard"], hint: "Find the leaks. Hook the pipes. Name a desk AI. You still tap. Collect stays HOLD." },
     qia: { id: "qia", name: "Quote ops", kinds: ["intake", "match", "vetting", "nudge", "billing", "admin"], hint: "Quote ops. Intake, match, 7-day vetting. Bind stays off. Collect stays HOLD." },
     meta: { id: "meta", name: "Meta.aia Official World Pack", kinds: ["lead", "house", "shop", "office", "front-desk", "setup", "support", "content"], hint: "Meta.aia. Meta + Claude draft. You decide. Collect stays HOLD." },
-    "meta-gemini": { id: "meta-gemini", name: "Meta.aia + Gemini", kinds: ["lead", "support", "content"], hint: "Meta.aia + Gemini. Side-by-side drafts. You decide. Collect stays HOLD." }
+    "meta-gemini": { id: "meta-gemini", name: "Meta.aia + Gemini", kinds: ["lead", "support", "content"], hint: "Meta.aia + Gemini. Side-by-side drafts. You decide. Collect stays HOLD." },
+    "meta-grok-build": { id: "meta-grok-build", name: "Meta.aia + Grok Build", kinds: ["job", "lead", "support", "automation"], hint: "Meta.aia + Grok Build. Queue jobs to Draft Ready. You decide. Collect stays HOLD." }
   };
   function packMeta(id) {
     var key = String(id || "").toLowerCase();
@@ -24,6 +25,7 @@
       if (s === "quote-ops" || s === "quoteops") s = "qia";
       if (s === "meta.aia" || s === "meta-ready" || s === "meta-world-desk" || s === "meta-claude" || s === "meta-official" || s === "meta-official-claude-included") s = "meta";
       if (s === "gemini" || s === "meta-official-gemini-included" || s === "meta-gemini.aia") s = "meta-gemini";
+      if (s === "grok-build" || s === "meta-official-grok-build" || s === "meta-grok-build.aia") s = "meta-grok-build";
       if (s === "family") s = "home";
       if (s === "resale" || s === "consignment") s = "consign";
       if (listed.indexOf(s) < 0) listed.push(s);

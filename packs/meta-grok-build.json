@@ -1,0 +1,96 @@
+{
+  "id": "meta-grok-build",
+  "name": "Meta.aia + Grok Build",
+  "family": "Meta.aia",
+  "type": "work",
+  "aisle": "Meta",
+  "aia": "meta-grok-build.aia",
+  "file": "meta-grok-build.aia",
+  "price": 0,
+  "version": "1.0.0-Official-Grok-Build",
+  "grok_build_included": true,
+  "plugin_pack": "plugins/grok-build-aia-pack",
+  "blurb": "Grok Build executes desk jobs on the queue — triage, draft, prepare. Humans Yes / Stop / Kill. Collect stays HOLD.",
+  "face": {
+    "who": { "key": "contactName", "label": "Who it is for" },
+    "what": { "key": "need", "label": "What the job is" },
+    "when": { "key": "timing", "label": "When" },
+    "where": { "key": "deskName", "label": "Which desk / queue" },
+    "how": "Grok Build runs the queue job to DRAFT READY. You tap Yes / Stop / Kill."
+  },
+  "capture": ["drop", "hook", "call", "email"],
+  "qualify": ["fit", "which job", "priority"],
+  "do": ["triage job", "draft next step", "prepare execute"],
+  "collect": ["Collect stays HOLD"],
+  "follow": ["one nudge", "then stop"],
+  "taps": ["copy", "text", "email", "hand", "cap", "yes", "stop"],
+  "kill": ["not a fit", "duplicate", "spam", "wrong desk"],
+  "pipes": ["webhook"],
+  "artifacts": ["queue job card", "execution draft"],
+  "kinds": ["job", "lead", "support", "automation"],
+  "rails": [
+    "Grok Build drafts and prepares jobs only. Never Yes / Stop / pay / send alone.",
+    "Queue execution stops at DRAFT READY / needs_review until a human taps.",
+    "Buyer binds their own xAI / Grok key on Pipes. AIA charges nothing.",
+    "Collect stays HOLD until Yes + a real money pipe."
+  ],
+  "rules": [
+    { "text": "Draft on new queue work.", "when": "drop", "then": "draft", "contains": "job" },
+    { "text": "Cap spam.", "when": "qualify", "then": "cap", "contains": "spam" },
+    { "text": "One nudge then stop.", "when": "follow", "then": "note", "contains": "nudge" }
+  ],
+  "ais": [
+    {
+      "id": "grok_build_catch",
+      "name": "Grok Build - Catch",
+      "aia": "catch@grok-build.aia",
+      "type": "grok",
+      "included": true,
+      "role": "Catcher",
+      "does": "Triages inbound desk jobs. Draft only.",
+      "prompt": "Grok Build triage ready. I cannot send, pay, or ship.",
+      "steps": ["qualify", "do"],
+      "deny": ["send", "stop", "money", "mail", "yes", "kill"]
+    },
+    {
+      "id": "grok_build_runner",
+      "name": "Grok Build - Runner",
+      "aia": "runner@grok-build.aia",
+      "type": "grok",
+      "included": true,
+      "role": "Doer",
+      "does": "Executes the next queue step to DRAFT READY. Never ships alone.",
+      "prompt": "Job draft ready on the queue. Human Yes still required.",
+      "steps": ["do", "qualify"],
+      "deny": ["send", "stop", "money", "mail", "yes", "kill", "ship"]
+    },
+    {
+      "id": "grok_build_collect_guard",
+      "name": "Grok Build - Collect Guard",
+      "aia": "collect@grok-build.aia",
+      "type": "grok",
+      "included": true,
+      "role": "Rail",
+      "does": "Collect HOLD reminder. Never charges.",
+      "prompt": "Collect stays HOLD until Yes + a real money pipe.",
+      "steps": ["collect", "do"],
+      "deny": ["send", "stop", "money", "mail", "yes", "kill", "pay"]
+    }
+  ],
+  "queue": {
+    "badge": "Grok Build",
+    "family": "Meta.aia",
+    "empty": "Drop a desk job. Grok Build triages and drafts. You tap Yes or Stop. Collect stays HOLD.",
+    "chips": ["job", "lead", "support", "automation"],
+    "taps": ["copy", "text", "email", "hand", "cap"],
+    "never": ["send", "stop", "pay"]
+  },
+  "dropHint": "Name the desk job and what should run next. Grok Build drafts. You Yes.",
+  "how": {
+    "capture": "Drop a job, hook a webhook, or capture from Grok Build MCP.",
+    "qualify": "Grok Build Catch triages priority and missing fields. You still decide.",
+    "do": "Grok Build Runner prepares the next step to DRAFT READY. Ship waits on Yes.",
+    "collect": "Invoice / pay stays HOLD until Yes + a real money pipe.",
+    "follow": "One nudge draft. Then stop. Nothing sends itself."
+  }
+}

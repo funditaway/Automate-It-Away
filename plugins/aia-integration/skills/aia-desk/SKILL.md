@@ -19,8 +19,9 @@ description: >-
 1. `aia_list_jobs` — scan priority / `needs` / `waitingOn`.
 2. For new inbound work, `aia_capture` with a clear `title`, optional `pack`, `notes`, `contactName`.
 3. `aia_qualify` on cards missing fields; surface `missing` / `needLine` to the owner.
-4. Draft copy when helpful — never tap Yes/Stop as the agent of record.
-5. Only call `aia_ship` or `aia_kill` after the owner clearly confirms. Kills require `confirm=true`.
+4. Draft copy when helpful — `aia_recommend` or `aia_execute_job` prepare Draft Ready. Never tap Yes/Stop as the agent of record.
+5. For batch prep, `aia_run_queue` (limit ≤ 25) — still stops before ship.
+6. Only call `aia_ship` or `aia_kill` after the owner clearly confirms. Kills require `confirm=true`.
 
 ## Reading the queue
 

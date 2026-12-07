@@ -79,6 +79,14 @@
       next: "Meta + Gemini DRAFT READY. You pick. Copy / Text / Email / Hand after Yes.",
       rails: ["Desk AIs draft. Humans decide.", "AIA never sends — only DRAFTS.", "Collect stays HOLD. No silent send."],
       keys: { who: ["contactName", "who"], what: ["need", "title", "kind", "notes"], when: ["timing", "when"], where: ["deskName", "where"], how: ["need"] }
+    },
+    "meta-grok-build": {
+      id: "meta-grok-build", name: "Meta.aia + Grok Build",
+      who: "Who it is for", what: "What the job is", when: "When", where: "Which desk / queue",
+      how: "Grok Build runs the desk job to DRAFT READY. You tap Yes, Stop, or Kill. Collect stays HOLD.",
+      next: "Grok Build DRAFT READY. You tap Yes before ship. Collect stays HOLD.",
+      rails: ["Desk AIs draft and prepare jobs. Humans decide.", "AIA never ships alone — only DRAFTS.", "Collect stays HOLD. No silent send."],
+      keys: { who: ["contactName", "who"], what: ["need", "title", "kind", "notes"], when: ["timing", "when"], where: ["deskName", "where"], how: ["need"] }
     }
   };
   function first(j, keys) {
@@ -101,6 +109,7 @@
     if (s === "quote-ops" || s === "quoteops") s = "qia";
     if (s === "meta.aia" || s === "meta-ready" || s === "meta-world-desk" || s === "meta-claude" || s === "meta-official" || s === "meta-official-claude-included") s = "meta";
     if (s === "gemini" || s === "meta-official-gemini-included" || s === "meta-gemini.aia") s = "meta-gemini";
+    if (s === "grok-build" || s === "meta-official-grok-build" || s === "meta-grok-build.aia") s = "meta-grok-build";
     if (s === "family") s = "home";
     if (s === "resale" || s === "consignment") s = "consign";
     return s;

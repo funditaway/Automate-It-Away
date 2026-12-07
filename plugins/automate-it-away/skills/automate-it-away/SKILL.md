@@ -46,6 +46,9 @@ Source: https://github.com/funditaway/Automate-It-Away
 | `aia_list_jobs` | Queue / audit / money / inbox |
 | `aia_capture` | New card |
 | `aia_qualify` | Qualify card |
+| `aia_recommend` | Refresh Grok draft on a card |
+| `aia_execute_job` | Prepare one job to Draft Ready |
+| `aia_run_queue` | Prepare next N open jobs (never auto-ship) |
 | `aia_ship` | Owner ship (confirm first) |
 | `aia_kill` | Kill with `confirm=true` only after user confirmation |
 | `aia_list_rules` | Desk rules |
@@ -62,3 +65,4 @@ Source: https://github.com/funditaway/Automate-It-Away
 
 - `aia-desk` — operate a live desk queue.
 - `aia-packs` — read and design pack JSON.
+- `aia-job-queue` — Grok Build automation for executing desk jobs to Draft Ready.
