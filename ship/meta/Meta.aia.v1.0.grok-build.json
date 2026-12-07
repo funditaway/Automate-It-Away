@@ -15,6 +15,7 @@
     "grok_build_included": true
   },
   "official_packs_included": [
+    "grok.aia",
     "meta-grok-build.aia"
   ],
   "desk_ais": [

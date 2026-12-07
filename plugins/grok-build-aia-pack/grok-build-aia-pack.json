@@ -3,8 +3,9 @@
   "name": "Grok Build AIA Pack",
   "version": "1.1.0",
   "family": "Meta.aia",
-  "aia_pack": "meta-grok-build",
-  "description": "Grok Build automation for AIA desk jobs — native Grok JSON drafts (draft/next/recs), one job per reply, Draft Ready only. Humans Yes / Stop / Kill. Collect stays HOLD.",
+  "aia_pack": "grok",
+  "aia": "grok.aia",
+  "description": "Official grok.aia runner for AIA desk jobs — native Grok JSON drafts (draft/next/recs), one job per reply, Draft Ready only. Humans Yes / Stop / Kill. Collect stays HOLD.",
   "provider": {
     "id": "grok",
     "vendor": "xAI",

@@ -1,0 +1,109 @@
+{
+  "id": "grok",
+  "name": "Grok.aia",
+  "family": "Grok.aia",
+  "type": "work",
+  "aisle": "Grok",
+  "kind": "world",
+  "status": "listed",
+  "live": true,
+  "price": 0,
+  "priceLabel": "FREE · usage fees HOLD",
+  "aia": "grok.aia",
+  "file": "grok.aia",
+  "version": "1.0.0-Official",
+  "author": "Grok · @grok.aia · Automate It Away",
+  "blurb": "Grok.aia runs desk jobs on the queue to Draft Ready. One job per reply. Humans Yes / Stop / Kill. Collect stays HOLD.",
+  "tagline": "Install grok.aia. Grok drafts the next job. You decide.",
+  "grok_included": true,
+  "plugin_pack": "plugins/grok-build-aia-pack",
+  "face": {
+    "who": { "key": "contactName", "label": "Who it is for" },
+    "what": { "key": "need", "label": "What the job is" },
+    "when": { "key": "timing", "label": "When" },
+    "where": { "key": "deskName", "label": "Which desk / queue" },
+    "how": "Grok.aia prepares the desk job to DRAFT READY. You tap Yes / Stop / Kill."
+  },
+  "help": [
+    "Install grok.aia with Yes. Give is the file. Update is install again.",
+    "Bind your xAI / Grok key on Pipes. Your key, your bill. AIA charges nothing.",
+    "Drop or hook a job → Grok drafts → DRAFT READY → you Yes / Stop / Kill.",
+    "One job per reply. Collect stays HOLD until Yes + a real money pipe."
+  ],
+  "capture": ["drop", "hook", "call", "email"],
+  "qualify": ["fit", "which job", "priority"],
+  "do": ["triage job", "draft next step", "prepare execute"],
+  "collect": ["Collect stays HOLD"],
+  "follow": ["one nudge", "then stop"],
+  "taps": ["copy", "text", "email", "hand", "cap", "yes", "stop"],
+  "kill": ["not a fit", "duplicate", "spam", "wrong desk"],
+  "pipes": ["webhook"],
+  "artifacts": ["queue job card", "execution draft"],
+  "kinds": ["job", "lead", "support", "automation"],
+  "rails": [
+    "Desk AIs that draft. Humans that decide. Draft ready. Grok cannot send, pay, or bind.",
+    "Queue work stops at DRAFT READY until a human taps Yes / Stop / Kill.",
+    "Buyer binds their own xAI / Grok key on Pipes. AIA charges nothing.",
+    "Collect stays HOLD until Yes + a real money pipe.",
+    "One job per reply. No dashboard dumps."
+  ],
+  "rules": [
+    { "text": "Draft on new queue work.", "when": "drop", "then": "draft", "contains": "job" },
+    { "text": "Cap spam.", "when": "qualify", "then": "cap", "contains": "spam" },
+    { "text": "One nudge then stop.", "when": "follow", "then": "note", "contains": "nudge" }
+  ],
+  "ais": [
+    {
+      "id": "grok_catch",
+      "name": "Grok - Catch",
+      "aia": "catch@grok.aia",
+      "type": "grok",
+      "included": true,
+      "role": "Catcher",
+      "does": "Triages inbound desk jobs. Draft only.",
+      "prompt": "Desk AIs that draft. Humans that decide. Draft ready. I cannot send, pay, or bind anything. You stay in control.",
+      "steps": ["qualify", "do"],
+      "deny": ["send", "stop", "money", "mail", "yes", "kill"]
+    },
+    {
+      "id": "grok_runner",
+      "name": "Grok - Runner",
+      "aia": "runner@grok.aia",
+      "type": "grok",
+      "included": true,
+      "role": "Doer",
+      "does": "Prepares the next queue step to DRAFT READY. Never ships alone.",
+      "prompt": "Draft the next step and the words. Nothing is sent. Human reviews, then Copy / Text / Email / Hand to, or Stop.",
+      "steps": ["do", "qualify"],
+      "deny": ["send", "stop", "money", "mail", "yes", "kill", "ship"]
+    },
+    {
+      "id": "grok_collect_guard",
+      "name": "Grok - Collect Guard",
+      "aia": "collect@grok.aia",
+      "type": "grok",
+      "included": true,
+      "role": "Rail",
+      "does": "Collect HOLD reminder. Never charges.",
+      "prompt": "Collect stays HOLD until a real money pipe and owner Yes. Never charge.",
+      "steps": ["collect", "do"],
+      "deny": ["send", "stop", "money", "mail", "yes", "kill", "pay"]
+    }
+  ],
+  "queue": {
+    "badge": "Grok.aia",
+    "family": "Grok.aia",
+    "empty": "Drop a desk job. Grok.aia drafts. You tap Yes or Stop. Collect stays HOLD.",
+    "chips": ["job", "lead", "support", "automation"],
+    "taps": ["copy", "text", "email", "hand", "cap"],
+    "never": ["send", "stop", "pay"]
+  },
+  "dropHint": "Name the desk job. Grok.aia drafts. You Yes.",
+  "how": {
+    "capture": "Drop a job, hook a webhook, or capture from Grok Build MCP.",
+    "qualify": "Grok Catch triages priority and missing fields. You still decide.",
+    "do": "Grok Runner prepares the next step to DRAFT READY. Ship waits on Yes.",
+    "collect": "Invoice / pay stays HOLD until Yes + a real money pipe.",
+    "follow": "One nudge draft. Then stop. Nothing sends itself."
+  }
+}

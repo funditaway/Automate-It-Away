@@ -67,6 +67,8 @@ else pass("schema status enum");
 const manifest = JSON.parse(fs.readFileSync(path.join(packDir, "grok-build-aia-pack.json"), "utf8"));
 if (manifest.id !== "grok-build-aia-pack") fail("manifest id");
 else pass("manifest id");
+if (manifest.aia !== "grok.aia" || manifest.aia_pack !== "grok") fail("manifest must bind grok.aia");
+else pass("manifest grok.aia");
 if (!/HOLD|draft|Yes/i.test(JSON.stringify(manifest.rails || []))) fail("manifest rails");
 else pass("manifest rails");
 

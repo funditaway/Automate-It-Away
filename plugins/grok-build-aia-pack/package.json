@@ -14,6 +14,7 @@
   },
   "aia": {
     "rails": ["draft-only", "human-yes-stop", "collect-hold", "no-auto-ship"],
-    "related_pack": "meta-grok-build"
+    "related_pack": "grok",
+    "aia": "grok.aia"
   }
 }

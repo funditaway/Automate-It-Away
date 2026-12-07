@@ -86,7 +86,8 @@ export async function runQueueAutomation(options = {}) {
   return {
     ok: true,
     dry_run: dry,
-    pack: 'meta-grok-build',
+    pack: 'grok',
+    aia: 'grok.aia',
     automation: 'aia-desk-job-queue',
     processed: results.length,
     note: 'Jobs prepared to DRAFT READY / needs_review. Human Yes still required to ship. Collect stays HOLD.',

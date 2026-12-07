@@ -33,7 +33,8 @@ export function loadPluginConfig() {
   }
   return {
     id: 'grok-build-aia-pack',
-    aia_pack: 'meta-grok-build',
+    aia_pack: 'grok',
+    aia: 'grok.aia',
     hooks,
     runtime: {
       worker: './processQueueItemV2.mjs',

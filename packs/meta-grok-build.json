@@ -10,24 +10,77 @@
   "version": "1.0.0-Official-Grok-Build",
   "grok_build_included": true,
   "plugin_pack": "plugins/grok-build-aia-pack",
-  "blurb": "Grok Build executes desk jobs on the queue — triage, draft, prepare. Humans Yes / Stop / Kill. Collect stays HOLD.",
+  "blurb": "Meta satellite for Grok Build. Installs / uses grok.aia on this desk. Queue jobs to Draft Ready. Collect stays HOLD.",
   "face": {
-    "who": { "key": "contactName", "label": "Who it is for" },
-    "what": { "key": "need", "label": "What the job is" },
-    "when": { "key": "timing", "label": "When" },
-    "where": { "key": "deskName", "label": "Which desk / queue" },
+    "who": {
+      "key": "contactName",
+      "label": "Who it is for"
+    },
+    "what": {
+      "key": "need",
+      "label": "What the job is"
+    },
+    "when": {
+      "key": "timing",
+      "label": "When"
+    },
+    "where": {
+      "key": "deskName",
+      "label": "Which desk / queue"
+    },
     "how": "Grok Build runs the queue job to DRAFT READY. You tap Yes / Stop / Kill."
   },
-  "capture": ["drop", "hook", "call", "email"],
-  "qualify": ["fit", "which job", "priority"],
-  "do": ["triage job", "draft next step", "prepare execute"],
-  "collect": ["Collect stays HOLD"],
-  "follow": ["one nudge", "then stop"],
-  "taps": ["copy", "text", "email", "hand", "cap", "yes", "stop"],
-  "kill": ["not a fit", "duplicate", "spam", "wrong desk"],
-  "pipes": ["webhook"],
-  "artifacts": ["queue job card", "execution draft"],
-  "kinds": ["job", "lead", "support", "automation"],
+  "capture": [
+    "drop",
+    "hook",
+    "call",
+    "email"
+  ],
+  "qualify": [
+    "fit",
+    "which job",
+    "priority"
+  ],
+  "do": [
+    "triage job",
+    "draft next step",
+    "prepare execute"
+  ],
+  "collect": [
+    "Collect stays HOLD"
+  ],
+  "follow": [
+    "one nudge",
+    "then stop"
+  ],
+  "taps": [
+    "copy",
+    "text",
+    "email",
+    "hand",
+    "cap",
+    "yes",
+    "stop"
+  ],
+  "kill": [
+    "not a fit",
+    "duplicate",
+    "spam",
+    "wrong desk"
+  ],
+  "pipes": [
+    "webhook"
+  ],
+  "artifacts": [
+    "queue job card",
+    "execution draft"
+  ],
+  "kinds": [
+    "job",
+    "lead",
+    "support",
+    "automation"
+  ],
   "rails": [
     "Grok Build drafts and prepares jobs only. Never Yes / Stop / pay / send alone.",
     "Queue execution stops at DRAFT READY / needs_review until a human taps.",
@@ -35,9 +88,24 @@
     "Collect stays HOLD until Yes + a real money pipe."
   ],
   "rules": [
-    { "text": "Draft on new queue work.", "when": "drop", "then": "draft", "contains": "job" },
-    { "text": "Cap spam.", "when": "qualify", "then": "cap", "contains": "spam" },
-    { "text": "One nudge then stop.", "when": "follow", "then": "note", "contains": "nudge" }
+    {
+      "text": "Draft on new queue work.",
+      "when": "drop",
+      "then": "draft",
+      "contains": "job"
+    },
+    {
+      "text": "Cap spam.",
+      "when": "qualify",
+      "then": "cap",
+      "contains": "spam"
+    },
+    {
+      "text": "One nudge then stop.",
+      "when": "follow",
+      "then": "note",
+      "contains": "nudge"
+    }
   ],
   "ais": [
     {
@@ -49,8 +117,18 @@
       "role": "Catcher",
       "does": "Triages inbound desk jobs. Draft only.",
       "prompt": "Desk AIs that draft. Humans that decide. Draft ready. I cannot send, pay, or bind anything. You stay in control.",
-      "steps": ["qualify", "do"],
-      "deny": ["send", "stop", "money", "mail", "yes", "kill"]
+      "steps": [
+        "qualify",
+        "do"
+      ],
+      "deny": [
+        "send",
+        "stop",
+        "money",
+        "mail",
+        "yes",
+        "kill"
+      ]
     },
     {
       "id": "grok_build_runner",
@@ -61,8 +139,19 @@
       "role": "Doer",
       "does": "Prepares the next queue step to DRAFT READY. Never ships alone.",
       "prompt": "Draft the next step and the words. Nothing is sent. Human reviews, then Copy / Text / Email / Hand to, or Stop.",
-      "steps": ["do", "qualify"],
-      "deny": ["send", "stop", "money", "mail", "yes", "kill", "ship"]
+      "steps": [
+        "do",
+        "qualify"
+      ],
+      "deny": [
+        "send",
+        "stop",
+        "money",
+        "mail",
+        "yes",
+        "kill",
+        "ship"
+      ]
     },
     {
       "id": "grok_build_collect_guard",
@@ -73,17 +162,43 @@
       "role": "Rail",
       "does": "Collect HOLD reminder. Never charges.",
       "prompt": "Collect stays HOLD until a real money pipe and owner Yes. Never charge.",
-      "steps": ["collect", "do"],
-      "deny": ["send", "stop", "money", "mail", "yes", "kill", "pay"]
+      "steps": [
+        "collect",
+        "do"
+      ],
+      "deny": [
+        "send",
+        "stop",
+        "money",
+        "mail",
+        "yes",
+        "kill",
+        "pay"
+      ]
     }
   ],
   "queue": {
     "badge": "Grok Build",
     "family": "Meta.aia",
     "empty": "Drop a desk job. Grok Build triages and drafts. You tap Yes or Stop. Collect stays HOLD.",
-    "chips": ["job", "lead", "support", "automation"],
-    "taps": ["copy", "text", "email", "hand", "cap"],
-    "never": ["send", "stop", "pay"]
+    "chips": [
+      "job",
+      "lead",
+      "support",
+      "automation"
+    ],
+    "taps": [
+      "copy",
+      "text",
+      "email",
+      "hand",
+      "cap"
+    ],
+    "never": [
+      "send",
+      "stop",
+      "pay"
+    ]
   },
   "dropHint": "Name the desk job and what should run next. Grok Build drafts. You Yes.",
   "how": {
@@ -92,5 +207,9 @@
     "do": "Grok Build Runner prepares the next step to DRAFT READY. Ship waits on Yes.",
     "collect": "Invoice / pay stays HOLD until Yes + a real money pipe.",
     "follow": "One nudge draft. Then stop. Nothing sends itself."
-  }
+  },
+  "includes": [
+    "grok.aia"
+  ],
+  "related_aia": "grok.aia"
 }

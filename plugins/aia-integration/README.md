@@ -15,7 +15,7 @@ Grok voice: **one job per reply.** Desk AIs draft to Draft Ready. Humans Yes / S
 | Skills | `skills/` | Desk, pack, job-queue, and API workflows for AIA |
 | MCP server | `mcp/server.mjs` + `.mcp.json` | Stdio MCP wrapping the live AIA HTTPS API |
 | Manifest | `.grok-plugin/plugin.json` | Plugin metadata for Grok |
-| Job pack | `../grok-build-aia-pack` + `packs/meta-grok-build.json` | Execute desk jobs to Draft Ready |
+| Job pack | `../grok-build-aia-pack` + `packs/grok.json` (`grok.aia`) | Execute desk jobs to Draft Ready |
 
 ## Network endpoints
 

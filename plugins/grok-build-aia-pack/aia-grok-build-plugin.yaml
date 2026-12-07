@@ -3,7 +3,8 @@ plugin:
   name: Grok Build AIA Pack
   version: 1.0.0
   enabled: true
-  aia_pack: meta-grok-build
+  aia_pack: grok
+  aia: grok.aia
 
 runtime:
   entry: ./deploy_grok_build_aia_pack.mjs

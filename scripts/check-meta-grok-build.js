@@ -87,14 +87,17 @@ if (!mcp.includes("aia_execute_job") || !mcp.includes("aia_run_queue") || !mcp.i
 } else pass("MCP job execution tools");
 
 const engine = require("../api/_engine");
+if (!Array.isArray(pack.includes) || pack.includes.indexOf("grok.aia") < 0) fail("meta-grok-build must include grok.aia");
+else pass("includes grok.aia");
+
 const face = engine.packFace("meta-grok-build");
-if (!face || face.id !== "meta-grok-build" || face.family !== "Meta.aia") fail("engine face meta-grok-build");
-else pass("engine face meta-grok-build");
-if (engine.PACKS.indexOf("meta-grok-build") >= 0) fail("meta-grok-build must not join PACKS engines");
-else pass("meta-grok-build outside PACKS");
-if (engine.detectPack({ pack: "meta-grok-build", title: "Desk job" }) !== "meta-grok-build") fail("stamped meta-grok-build must stay");
-else pass("stamped meta-grok-build");
-if (engine.detectPack({ pack: "grok-build", title: "Queue run" }) !== "meta-grok-build") fail("grok-build alias");
+if (!face || face.id !== "grok" || face.family !== "Grok.aia") fail("engine face meta-grok-build → grok");
+else pass("engine face meta-grok-build → grok");
+if (engine.PACKS.indexOf("meta-grok-build") >= 0 || engine.PACKS.indexOf("grok") >= 0) fail("grok packs must not join PACKS engines");
+else pass("grok outside PACKS");
+if (engine.detectPack({ pack: "meta-grok-build", title: "Desk job" }) !== "grok") fail("meta-grok-build stamps grok");
+else pass("meta-grok-build → grok");
+if (engine.detectPack({ pack: "grok-build", title: "Queue run" }) !== "grok") fail("grok-build alias");
 else pass("grok-build alias");
 
 const q = engine.qualifyJob({
@@ -111,9 +114,9 @@ const q = engine.qualifyJob({
   packQueue: pack.queue,
   rules: pack.rules
 });
-if (q.pack !== "meta-grok-build") fail("qualify pack " + q.pack);
-else pass("qualify stamps meta-grok-build");
-if (!/Grok Build|Collect stays HOLD|DRAFT READY|Nothing sends|draft/i.test(q.draft || "")) fail("draft missing Grok Build rails voice");
+if (q.pack !== "grok") fail("qualify pack " + q.pack);
+else pass("qualify stamps grok");
+if (!/Grok\.aia|Grok Build|Collect stays HOLD|DRAFT READY|Nothing sends|draft/i.test(q.draft || "")) fail("draft missing Grok rails voice");
 else pass("draft rails voice");
 
 if (failed) {

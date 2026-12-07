@@ -53,7 +53,7 @@ export async function executeDeskJob(options = {}) {
       notes: options.notes || options.input || 'Dry-run job for Grok Build automation',
       kind: options.kind || 'job',
       status: 'waiting',
-      pack: 'meta-grok-build',
+      pack: 'grok',
     }
   }
 

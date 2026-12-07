@@ -26,7 +26,7 @@ Desk AIs that draft. Humans that decide. Draft ready. You cannot send, pay, or b
 
 ## Pack
 
-`meta-grok-build` · runner `plugins/grok-build-aia-pack`.
+Install **`grok.aia`** (`packs/grok.json`). Runner: `plugins/grok-build-aia-pack`.
 
 ## Rails
 

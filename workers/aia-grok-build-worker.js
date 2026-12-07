@@ -133,7 +133,8 @@ const server = http.createServer(async function (req, res) {
       return json(res, 200, {
         ok: true,
         worker: "aia-grok-build-worker",
-        pack: "meta-grok-build",
+        pack: "grok",
+        aia: "grok.aia",
         rails: ["draft-only", "no-auto-ship", "collect-hold"]
       });
     }

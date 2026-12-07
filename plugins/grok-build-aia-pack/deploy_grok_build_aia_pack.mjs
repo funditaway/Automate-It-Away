@@ -50,7 +50,7 @@ function inputText(input) {
       title: input.title || '',
       notes: input.notes || input.need || '',
       tell: input.tell || '',
-      pack: input.pack || 'meta-grok-build',
+      pack: input.pack || 'grok',
       kind: input.kind || 'job',
       from: input.from || '',
       amount: input.amount ?? null,

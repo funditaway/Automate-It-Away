@@ -437,7 +437,8 @@ async function callTool(name, args = {}) {
           mode: args.mode || "execute",
           status: "needs_review",
           note: "DRAFT READY. Human Yes still required. Collect stays HOLD. Ship only via desk Yes / aia_ship.",
-          pack: "meta-grok-build",
+          pack: "grok",
+          aia: "grok.aia",
           job,
           grok: recommended && recommended.grok,
         });
@@ -471,7 +472,8 @@ async function callTool(name, args = {}) {
         return ok({
           ok: true,
           automation: "aia-desk-job-queue",
-          pack: "meta-grok-build",
+          pack: "grok",
+          aia: "grok.aia",
           processed: results.length,
           note:
             results.length <= 1

@@ -4,7 +4,7 @@ Modular **Grok Build** integration pack for **Automate It Away (AIA)** desk job 
 
 Aligned with AIA’s native Grok desk contract: short JSON `{ draft, next, recs }`, one job per reply, Draft Ready only. Humans Yes / Stop / Kill. Collect stays HOLD. Never auto-ship.
 
-Related official desk pack: [`packs/meta-grok-build.json`](../../packs/meta-grok-build.json).
+Official pack: **[`grok.aia`](../../packs/grok.json)** (`packs/grok.json`). Meta satellite: [`packs/meta-grok-build.json`](../../packs/meta-grok-build.json).
 
 ## What it does
 

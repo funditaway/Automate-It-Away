@@ -17,7 +17,8 @@ const OFFICIAL = [
   { id: "aia-implement", name: "Four steps on this desk", type: "work", family: "Automate It Away", aisle: "AIA", official: true, price: 0, use: "ok", does: "Find the leaks. Hook the pipes. Name a desk AI. You still tap. Collect stays HOLD.", features: ["four-steps", "audit", "pipes", "desk AI", "guardrails"], kinds: ["leak", "pipe", "agent", "guard"] },
   { id: "meta", name: "Meta.aia Official World Pack", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Name your desk. Meta + Claude draft. You decide. The card is the UI. Collect stays HOLD.", features: ["meta draft", "claude included", "per-card UI", "worker webhook", "collect hold"], kinds: ["lead", "house", "shop", "office", "front-desk", "setup", "support", "content"], face: "Meta.aia", aia: "meta.aia" },
   { id: "meta-gemini", name: "Meta.aia + Gemini", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Gemini desk AIs draft beside Meta. You pick. Bind your Google AI key on Pipes. Collect stays HOLD.", features: ["gemini draft", "gemini included", "per-card UI", "collect hold"], kinds: ["lead", "support", "content"], face: "Gemini", aia: "meta-gemini.aia" },
-  { id: "meta-grok-build", name: "Meta.aia + Grok Build", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Grok Build executes desk jobs on the queue to Draft Ready. You tap Yes or Stop. Bind your xAI key on Pipes. Collect stays HOLD.", features: ["grok build", "job queue", "execute prepare", "collect hold"], kinds: ["job", "lead", "support", "automation"], face: "Grok Build", aia: "meta-grok-build.aia" }
+  { id: "grok", name: "Grok.aia", type: "work", family: "Grok.aia", aisle: "Grok", official: true, price: 0, use: "ok", does: "Grok.aia runs desk jobs on the queue to Draft Ready. One job per reply. You tap Yes or Stop. Bind your xAI key on Pipes. Collect stays HOLD.", features: ["grok.aia", "job queue", "execute prepare", "collect hold"], kinds: ["job", "lead", "support", "automation"], face: "Grok.aia", aia: "grok.aia" },
+  { id: "meta-grok-build", name: "Meta.aia + Grok Build", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Meta satellite for grok.aia — desk jobs to Draft Ready. You tap Yes or Stop. Bind your xAI key on Pipes. Collect stays HOLD.", features: ["grok.aia", "job queue", "execute prepare", "collect hold"], kinds: ["job", "lead", "support", "automation"], face: "Grok Build", aia: "meta-grok-build.aia" }
 ];
 
 const COLORS = [
@@ -48,7 +49,8 @@ const PACK_FILES = {
   "meta-setup": function () { return require("../packs/meta-setup.json"); },
   "meta-claude": function () { return require("../packs/meta-claude.json"); },
   "meta-gemini": function () { return require("../packs/meta-gemini.json"); },
-  "meta-grok-build": function () { return require("../packs/meta-grok-build.json"); }
+  "meta-grok-build": function () { return require("../packs/meta-grok-build.json"); },
+  grok: function () { return require("../packs/grok.json"); }
 };
 
 function wantedRows() {
@@ -255,6 +257,17 @@ function findPack(id, opts) {
   ) {
     const gemini = allPacks(opts).find(function (p) { return p.id === "meta-gemini"; });
     if (gemini) return gemini;
+  }
+  if (
+    want === "grok" ||
+    want === "grok.aia" ||
+    want === "grok-build" ||
+    want === "meta-grok-build" ||
+    want === "meta-official-grok-build" ||
+    want === "meta-grok-build.aia"
+  ) {
+    const grok = allPacks(opts).find(function (p) { return p.id === "grok"; });
+    if (grok) return grok;
   }
   return allPacks(opts).find(function (p) {
     if (!p) return false;
