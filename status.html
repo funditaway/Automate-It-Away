@@ -41,7 +41,7 @@
     <div class="row"><span>Desk AI drafts</span><span id="grok" class="hold">Checking…</span></div>
     <div class="row"><span>Other AIs</span><span class="up">Not required</span></div>
     <div class="row"><span>More connections</span><span class="hold">Coming later</span></div>
-    <div class="row"><span>Whatnot</span><span class="hold">Not available yet</span></div>
+    <div class="row"><span>Whatnot</span><span id="whatnot" class="hold">Checking…</span></div>
     <div class="row"><span>Crypto wallet (optional)</span><span id="wallet" class="hold">Checking…</span></div>
     <div class="row"><span>AIA names</span><span id="aia-tld-row" class="hold">Checking…</span></div>
     <p style="color:var(--muted);margin-top:18px">Green is on. Grey is off for now on purpose; nothing is broken. Red means something is down. Payments are off for now.</p>
@@ -95,6 +95,17 @@
       }
       const live = (data.pipes || []).filter(p => p.live && p.id !== "webhook");
       const pipes = document.getElementById("pipes");
+      const whatnotEl = document.getElementById("whatnot");
+      if (whatnotEl) {
+        const wn = (data.pipes || []).find(p => p.id === "whatnot");
+        if (wn) {
+          whatnotEl.textContent = deskFaceNote(wn.note, "Off for now.");
+          whatnotEl.className = wn.live ? "up" : "hold";
+        } else {
+          whatnotEl.textContent = "Off for now.";
+          whatnotEl.className = "hold";
+        }
+      }
       const deskHold = status && status.status === "hold";
       if (live.length && !deskHold) { pipes.textContent = live.map(p => p.id).join(", "); pipes.className = "up"; }
       else { pipes.textContent = deskFaceNote(status && status.note, "No paid services connected yet"); pipes.className = "hold"; }
