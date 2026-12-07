@@ -1,0 +1,57 @@
+{
+  "aia_pack_format": "aia.v1.0-grok",
+  "pack": {
+    "name": "Grok.aia",
+    "slug": "grok",
+    "version": "1.0.0-Official",
+    "status": "Grok.aia Ready - Desk jobs to Draft Ready",
+    "account": "grok.aia - @grok.aia - Automate It Away",
+    "tagline": "Install grok.aia. Grok drafts the next job. You decide.",
+    "description": "Official Grok.aia pack — triage, draft, and prepare AIA desk jobs on the queue. One job per reply. Humans Yes / Stop / Kill. Collect stays HOLD. Modular runner in plugins/grok-build-aia-pack.",
+    "author": "Grok - @grok.aia - Automate It Away",
+    "website": "https://www.automateitaway.com/desk",
+    "internet": "ai.aia",
+    "license": "Official - FREE - usage fees HOLD - Give is file They install with Yes",
+    "grok_included": true,
+    "aia": "grok.aia",
+    "file": "grok.aia"
+  },
+  "official_packs_included": [
+    "grok.aia"
+  ],
+  "desk_ais": [
+    {
+      "id": "grok_catch",
+      "name": "Grok - Catch",
+      "aia": "catch@grok.aia",
+      "type": "grok",
+      "included": true
+    },
+    {
+      "id": "grok_runner",
+      "name": "Grok - Runner",
+      "aia": "runner@grok.aia",
+      "type": "grok",
+      "included": true
+    },
+    {
+      "id": "grok_collect_guard",
+      "name": "Grok - Collect Guard",
+      "aia": "collect@grok.aia",
+      "type": "grok",
+      "included": true
+    }
+  ],
+  "automation": {
+    "id": "aia-desk-job-queue",
+    "does": "List open jobs → triage/draft/execute prepare → stop for human Yes",
+    "never": ["auto_ship", "auto_kill", "auto_pay", "silent_send"]
+  },
+  "how_it_works": "Existing desk at automateitaway.com/desk - Install grok.aia - Bind xAI / Grok key on Pipes - Grok prepares queue jobs to Draft Ready - Human taps Yes / Stop / Kill - Full history ai.aia",
+  "pipes": {
+    "provider": "grok",
+    "login": "https://console.x.ai/team/default/api-keys",
+    "note": "Buyer binds their own xAI key. Drafts and job prep only. Never Send. AIA charges nothing."
+  },
+  "brand": "AIA pyramid A logo - Teal #0F4C4C + Orange #F99D1C - Brand page ready"
+}

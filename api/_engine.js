@@ -33,7 +33,13 @@ const FACES = {
   "meta-official-claude-included": { id: "meta", key: "meta", name: "Meta.aia Official World Pack", family: "Meta.aia" },
   "meta-gemini": { id: "meta-gemini", key: "meta-gemini", name: "Meta.aia + Gemini", family: "Meta.aia" },
   gemini: { id: "meta-gemini", key: "meta-gemini", name: "Meta.aia + Gemini", family: "Meta.aia" },
-  "meta-official-gemini-included": { id: "meta-gemini", key: "meta-gemini", name: "Meta.aia + Gemini", family: "Meta.aia" }
+  "meta-official-gemini-included": { id: "meta-gemini", key: "meta-gemini", name: "Meta.aia + Gemini", family: "Meta.aia" },
+  grok: { id: "grok", key: "grok", name: "Grok.aia", family: "Grok.aia" },
+  "grok.aia": { id: "grok", key: "grok", name: "Grok.aia", family: "Grok.aia" },
+  "grok-build": { id: "grok", key: "grok", name: "Grok.aia", family: "Grok.aia" },
+  "meta-grok-build": { id: "grok", key: "grok", name: "Grok.aia", family: "Grok.aia" },
+  "meta-official-grok-build": { id: "grok", key: "grok", name: "Grok.aia", family: "Grok.aia" },
+  "meta-grok-build.aia": { id: "grok", key: "grok", name: "Grok.aia", family: "Grok.aia" }
 };
 
 function moneyOf(job) {
@@ -149,6 +155,26 @@ const FACE_SPEC = {
     how: "Meta and Gemini draft on the card. You tap Yes, Stop, or Kill. Collect stays HOLD. Nothing sends itself.",
     next: "Meta + Gemini DRAFT READY. You pick. Copy / Text / Email / Hand after Yes. Collect stays HOLD.",
     rails: ["Desk AIs draft. Humans decide.", "AIA never sends — only DRAFTS.", "Collect stays HOLD. No silent send."],
+    keys: { who: ["contactName", "who"], what: ["need", "title", "kind", "notes"], when: ["timing", "when"], where: ["deskName", "where"] }
+  },
+  grok: {
+    who: { key: "contactName", label: "Who it is for" },
+    what: { key: "need", label: "What the job is" },
+    when: { key: "timing", label: "When" },
+    where: { key: "deskName", label: "Which desk / queue" },
+    how: "Grok.aia prepares the desk job to DRAFT READY. You tap Yes, Stop, or Kill. Collect stays HOLD. Nothing sends itself.",
+    next: "Grok.aia DRAFT READY on the queue. You tap Yes before ship. Collect stays HOLD.",
+    rails: ["Desk AIs draft and prepare jobs. Humans decide.", "AIA never ships alone — only DRAFTS.", "Collect stays HOLD. No silent send."],
+    keys: { who: ["contactName", "who"], what: ["need", "title", "kind", "notes"], when: ["timing", "when"], where: ["deskName", "where"] }
+  },
+  "meta-grok-build": {
+    who: { key: "contactName", label: "Who it is for" },
+    what: { key: "need", label: "What the job is" },
+    when: { key: "timing", label: "When" },
+    where: { key: "deskName", label: "Which desk / queue" },
+    how: "Grok.aia prepares the desk job to DRAFT READY. You tap Yes, Stop, or Kill. Collect stays HOLD. Nothing sends itself.",
+    next: "Grok.aia DRAFT READY on the queue. You tap Yes before ship. Collect stays HOLD.",
+    rails: ["Desk AIs draft and prepare jobs. Humans decide.", "AIA never ships alone — only DRAFTS.", "Collect stays HOLD. No silent send."],
     keys: { who: ["contactName", "who"], what: ["need", "title", "kind", "notes"], when: ["timing", "when"], where: ["deskName", "where"] }
   }
 };
@@ -432,6 +458,14 @@ function brainOf(packId, kind, shop) {
       artifact: "dual draft card",
       draft: "Meta + Gemini draft on the Meta.aia desk. DRAFT READY. You pick. Collect stays HOLD. Nothing sends itself.",
       next: "Qualify fit and desk. Meta + Gemini draft only. Owner taps before anything leaves."
+    };
+  }
+  if (pack === "grok" || pack === "grok.aia" || pack === "grok-build" || pack === "meta-grok-build" || face.id === "grok" || face.id === "meta-grok-build") {
+    return {
+      risk: "none",
+      artifact: "queue job card",
+      draft: "Grok.aia prepared this desk job. DRAFT READY. You tap Yes or Stop. Collect stays HOLD. Nothing sends itself.",
+      next: "Qualify fit and desk. Grok.aia prepares the job only. Owner taps before anything leaves."
     };
   }
   const spec = packSpecOf(pack, shop);

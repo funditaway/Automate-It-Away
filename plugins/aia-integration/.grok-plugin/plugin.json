@@ -1,7 +1,7 @@
 {
-  "name": "aia-integration",
-  "version": "1.0.0",
-  "description": "Seamlessly automate workflows, trigger background task agents, and execute multi-step desk scripts via Automate It Away directly inside Grok chats.",
+  "name": "automate-it-away",
+  "version": "1.1.0",
+  "description": "Automate It Away desks for Grok: run queue jobs to Draft Ready, capture exceptions, and prepare owner Yes/Stop — one job per reply. Desk AIs draft only; Collect stays HOLD.",
   "author": {
     "name": "Automate It Away",
     "email": "support@automateitaway.com",
@@ -11,9 +11,10 @@
   "repository": "https://github.com/funditaway/Automate-It-Away",
   "license": "MIT",
   "keywords": [
-    "aia-integration",
     "automate-it-away",
     "aia",
+    "aia desk",
+    "aia packs",
     "automate it away"
   ],
   "skills": "./skills/",

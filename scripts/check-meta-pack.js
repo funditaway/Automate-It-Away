@@ -92,7 +92,9 @@ const satellites = [
   "meta-creator-studio.json",
   "meta-setup.json",
   "meta-claude.json",
-  "meta-gemini.json"
+  "meta-gemini.json",
+  "meta-grok-build.json",
+  "grok.json"
 ];
 satellites.forEach(function (name) {
   const p = path.join(root, "packs", name);
