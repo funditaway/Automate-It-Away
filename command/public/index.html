@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#090a0f">
     <meta name="apple-mobile-web-app-capable" content="yes">
-    <title>AIA // Control Terminal</title>
+    <title>AIA // Master Control Terminal</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = {
@@ -86,10 +86,12 @@
     <header class="h-14 border-b border-desk-700 bg-desk-800/90 backdrop-blur px-3 md:px-6 flex items-center justify-between shrink-0 z-20 pt-safe">
         <div class="flex items-center gap-2 md:gap-3 min-w-0">
             <div id="node-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0" title="Connection"></div>
-            <span class="font-bold text-xs md:text-sm tracking-widest text-emerald-400 truncate">AIA // CONTROL</span>
+            <span class="font-bold text-xs md:text-sm tracking-widest text-emerald-400 truncate">AIA // MASTER CONTROL</span>
             <span class="text-desk-500 hidden sm:inline">|</span>
             <div class="hidden sm:flex items-center gap-2 text-[10px] md:text-xs text-slate-400">
                 <span>LINK: <strong id="link-status" class="text-slate-300">BOOT</strong></span>
+                <span class="text-desk-500">•</span>
+                <span>SYNC: <strong id="sync-status" class="text-indigo-300">—</strong></span>
                 <span class="text-desk-500">•</span>
                 <span>KEY: <strong id="key-status" class="text-teal-400">—</strong></span>
                 <span class="text-desk-500">•</span>
@@ -101,6 +103,10 @@
                 <span class="text-slate-400">LEDGER</span>
                 <span id="ledger-hash" class="text-indigo-400 font-semibold max-w-[9rem] truncate">—</span>
             </div>
+            <button id="btn-rack-toggle" type="button" class="hidden sm:inline-flex text-[10px] px-2.5 py-1.5 rounded border border-desk-600 bg-desk-700 hover:bg-desk-600 text-slate-300 items-center gap-1.5" title="Toggle system rack">
+                <i data-lucide="layout-dashboard" class="w-3.5 h-3.5"></i>
+                <span>RACK</span>
+            </button>
             <button id="btn-sim-toggle" type="button" class="text-[10px] px-2.5 py-1.5 rounded border border-desk-600 bg-desk-700 hover:bg-desk-600 text-slate-300" title="Force offline simulation">
                 SIM <span id="sim-label">OFF</span>
             </button>
@@ -119,6 +125,39 @@
 
     <div id="mode-banner" class="hidden px-3 py-1.5 border-b border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-200">
         SIMULATION — daemon offline. Cards and signatures stay in this tab. Nothing is written to ledger.ndjson.
+    </div>
+
+    <div id="system-rack" class="hidden border-b border-desk-700 bg-desk-800/50 px-3 md:px-6 py-3">
+        <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="flex items-center gap-2 text-[10px] uppercase tracking-wider text-slate-400">
+                <i data-lucide="cpu" class="w-3.5 h-3.5 text-teal-400"></i>
+                <span>System Rack</span>
+            </div>
+            <div class="flex items-center gap-2">
+                <button id="btn-refresh-rack" type="button" class="text-[10px] px-2 py-1 rounded border border-desk-600 bg-desk-700 hover:bg-desk-600 text-slate-300">Refresh</button>
+                <button id="btn-arm-pack" type="button" class="text-[10px] px-2 py-1 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200" title="Queue a SWARM_ARM card — still needs Enter">Arm pack…</button>
+                <button id="btn-propose-bridge" type="button" class="text-[10px] px-2 py-1 rounded border border-indigo-500/40 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-200" title="Queue a bridge proposal — never broadcasts">Propose bridge</button>
+            </div>
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 text-[10px]">
+            <div class="rounded-lg border border-desk-600 bg-desk-900/60 p-2.5">
+                <div class="text-slate-500 uppercase tracking-wider mb-1">Packs</div>
+                <div id="rack-packs" class="text-slate-200 font-semibold">—</div>
+            </div>
+            <div class="rounded-lg border border-desk-600 bg-desk-900/60 p-2.5">
+                <div class="text-slate-500 uppercase tracking-wider mb-1">Bridge</div>
+                <div id="rack-bridge" class="text-slate-200 font-semibold">proposal-only</div>
+            </div>
+            <div class="rounded-lg border border-desk-600 bg-desk-900/60 p-2.5">
+                <div class="text-slate-500 uppercase tracking-wider mb-1">Appliances</div>
+                <div id="rack-appliances" class="text-slate-200 font-semibold">—</div>
+            </div>
+            <div class="rounded-lg border border-desk-600 bg-desk-900/60 p-2.5">
+                <div class="text-slate-500 uppercase tracking-wider mb-1">Queue / SSE</div>
+                <div id="rack-realtime" class="text-slate-200 font-semibold">—</div>
+            </div>
+        </div>
+        <div id="rack-pack-list" class="mt-2 hidden md:flex flex-wrap gap-1.5 max-h-16 overflow-y-auto"></div>
     </div>
 
     <div class="flex-1 flex overflow-hidden relative">
@@ -260,9 +299,9 @@
     <div id="toast" class="toast hidden" role="status"></div>
 
     <!--
-      Control Terminal desk. This module is inline so the page still runs when it
-      is opened outside the daemon. If http://localhost:3000 is down, boot()
-      falls into simulation instead of throwing. Live mode polls /queue.
+      Master Control Terminal desk. Inline module so the page still runs when
+      opened outside the daemon. If http://localhost:3000 is down, boot()
+      falls into simulation. Live mode prefers SSE /api/stream, then polls /queue.
     -->
     <script type="module">
         const RISK_CLASS = {
@@ -273,6 +312,7 @@
         }
         const POLL_MS = 3500
         const RECONNECT_MS = 5000
+        const RACK_KEY = 'aia_master_rack_open'
 
         const app = {
             cards: [],
@@ -285,6 +325,10 @@
             daemon: resolveDaemon(),
             pollTimer: null,
             reconnectTimer: null,
+            eventSource: null,
+            syncMode: 'idle',
+            rackOpen: localStorage.getItem(RACK_KEY) !== '0',
+            status: null,
         }
 
         function resolveDaemon() {
@@ -329,20 +373,111 @@
             if (window.lucide) window.lucide.createIcons()
         }
 
+        function setSync(label) {
+            app.syncMode = label
+            const el = document.getElementById('sync-status')
+            if (el) el.textContent = label
+        }
+
+        function stopStream() {
+            if (app.eventSource) {
+                try { app.eventSource.close() } catch (_) {}
+                app.eventSource = null
+            }
+        }
+
         function stopTimers() {
+            stopStream()
             if (app.pollTimer) { clearInterval(app.pollTimer); app.pollTimer = null }
             if (app.reconnectTimer) { clearInterval(app.reconnectTimer); app.reconnectTimer = null }
         }
 
         function startPoll() {
-            stopTimers()
+            if (app.pollTimer) { clearInterval(app.pollTimer); app.pollTimer = null }
+            setSync('POLL')
             app.pollTimer = setInterval(() => {
-                if (!app.simulation && !app.busy) refresh().catch(() => enterSimulation('poll lost contact'))
+                if (!app.simulation && !app.busy) {
+                    refresh().catch(() => enterSimulation('poll lost contact'))
+                    refreshRack().catch(() => {})
+                }
             }, POLL_MS)
+        }
+
+        function startStream() {
+            stopStream()
+            if (typeof EventSource === 'undefined') {
+                startPoll()
+                return
+            }
+            try {
+                const es = new EventSource(app.daemon + '/api/stream')
+                app.eventSource = es
+                const onAny = () => {
+                    if (app.simulation || app.busy) return
+                    refresh().catch(() => enterSimulation('stream lost contact'))
+                    refreshRack().catch(() => {})
+                }
+                es.addEventListener('hello', (ev) => {
+                    setSync('SSE')
+                    try {
+                        const data = JSON.parse(ev.data)
+                        if (data.ledgerTip) {
+                            document.getElementById('ledger-hash').textContent = data.ledgerTip
+                            document.getElementById('ledger-hash-mobile').textContent = String(data.ledgerTip).slice(0, 12)
+                        }
+                        if (data.publicKey) document.getElementById('key-status').textContent = data.publicKey
+                    } catch (_) {}
+                    onAny()
+                })
+                ;['card.enqueued', 'card.signed', 'card.rejected', 'card.delegated'].forEach((name) => {
+                    es.addEventListener(name, (ev) => {
+                        setSync('SSE')
+                        try {
+                            const data = JSON.parse(ev.data)
+                            if (data.type === 'card.signed' && data.cardId) {
+                                showReceipt({
+                                    signature: data.signature,
+                                    payloadHash: data.payloadHash,
+                                    ledgerTip: data.ledgerTip,
+                                    provenanceId: data.provenanceId,
+                                    signedAt: data.at || Date.now(),
+                                    verified: true,
+                                    simulated: false,
+                                }, data.cardId)
+                            }
+                            if (data.ledgerTip) {
+                                document.getElementById('ledger-hash').textContent = data.ledgerTip
+                                document.getElementById('ledger-hash-mobile').textContent = String(data.ledgerTip).slice(0, 12)
+                            }
+                        } catch (_) {}
+                        onAny()
+                    })
+                })
+                es.onerror = () => {
+                    stopStream()
+                    startPoll()
+                }
+            } catch (_) {
+                startPoll()
+            }
+        }
+
+        function startLiveSync() {
+            if (app.reconnectTimer) { clearInterval(app.reconnectTimer); app.reconnectTimer = null }
+            startStream()
+            // Keep a slow poll even with SSE so rack + queue stay honest.
+            if (app.pollTimer) clearInterval(app.pollTimer)
+            app.pollTimer = setInterval(() => {
+                if (!app.simulation && !app.busy) {
+                    refresh().catch(() => enterSimulation('poll lost contact'))
+                    refreshRack().catch(() => {})
+                }
+            }, POLL_MS * 2)
         }
 
         function startReconnect() {
             stopTimers()
+            setSync('RETRY')
             app.reconnectTimer = setInterval(async () => {
                 if (app.forceSim) return
                 const health = await probe()
@@ -350,7 +485,8 @@
                 applyHealth(health)
                 try {
                     await refresh()
-                    startPoll()
+                    await refreshRack()
+                    startLiveSync()
                     toast('Daemon back online')
                 } catch {
                     /* stay in simulation */
@@ -430,7 +566,7 @@
                     targetEndpoint: sample.endpoint,
                     summary: sample.summary,
                     metaPrompt:
-                        'source: local\n\nControl Terminal simulation. Draft only.\n\n' +
+                        'source: local\n\nMaster Control Terminal simulation. Draft only.\n\n' +
                         sample.summary +
                         '\n\nconstraints:\n- No ledger write in simulation\n- Enter or click to authorize locally',
                     diffData: { before: sample.before, after: sample.after },
@@ -459,6 +595,8 @@
             document.getElementById('ledger-hash').textContent = 'simulation'
             document.getElementById('ledger-hash-mobile').textContent = 'simulation'
             document.getElementById('sim-label').textContent = 'ON'
+            setSync('SIM')
+            renderRackSim()
             if (!app.forceSim) startReconnect()
             else stopTimers()
             render()
@@ -477,6 +615,78 @@
             document.getElementById('ledger-hash').textContent = health.ledgerTip || '—'
             document.getElementById('ledger-hash-mobile').textContent = String(health.ledgerTip || '—').slice(0, 12)
             document.getElementById('sim-label').textContent = 'OFF'
+            if (health.realtime?.sse != null) setSync(health.realtime.sse > 0 ? 'SSE' : app.syncMode || 'LIVE')
+        }
+
+        function applyRack(status) {
+            app.status = status
+            const packs = status?.packs || {}
+            const appliances = status?.appliances || {}
+            document.getElementById('rack-packs').textContent =
+                String(packs.armed ?? 0) + ' armed / ' + String(packs.total ?? 0) + ' packs'
+            document.getElementById('rack-bridge').textContent =
+                (status?.bridge?.mode || 'proposal-only') + (status?.bridge?.broadcast ? ' · LIVE' : ' · no broadcast')
+            const devices = appliances.devices || []
+            const due = appliances.due || []
+            document.getElementById('rack-appliances').textContent =
+                String(devices.length) + ' device' + (devices.length === 1 ? '' : 's') +
+                (due.length ? ' · ' + due.length + ' retry' : '')
+            document.getElementById('rack-realtime').textContent =
+                String(status?.queuePending ?? app.cards.length) + ' pending · SSE ' +
+                String(status?.realtime?.sse ?? 0)
+            const list = document.getElementById('rack-pack-list')
+            const items = packs.items || []
+            if (!items.length) {
+                list.innerHTML = '<span class="text-slate-600">No packs loaded</span>'
+                return
+            }
+            list.innerHTML = items.map((pack) => {
+                const armed = pack.armed
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-desk-600 bg-desk-900/40 text-slate-400'
+                return (
+                    '<button type="button" data-arm-pack="' + escapeHtml(pack.id) + '" class="px-2 py-0.5 rounded border text-[10px] ' + armed + '" title="' +
+                    escapeHtml(pack.name) + '">' +
+                    escapeHtml(pack.id) + (pack.armed ? ' · ARMED' : '') +
+                    '</button>'
+                )
+            }).join('')
+        }
+
+        function renderRackSim() {
+            applyRack({
+                packs: { total: 3, armed: 0, items: [
+                    { id: 'consign', name: 'Consign', armed: false },
+                    { id: 'home', name: 'Home', armed: false },
+                    { id: 'meta', name: 'Meta', armed: false },
+                ] },
+                bridge: { mode: 'proposal-only', broadcast: false },
+                appliances: { devices: [], due: [], retries: [] },
+                queuePending: app.cards.length,
+                realtime: { sse: 0 },
+            })
+        }
+
+        async function refreshRack() {
+            if (app.simulation) {
+                renderRackSim()
+                return
+            }
+            const status = await api('/api/status')
+            applyRack(status)
+        }
+
+        function applyRackVisibility() {
+            const rack = document.getElementById('system-rack')
+            rack.classList.toggle('hidden', !app.rackOpen)
+            localStorage.setItem(RACK_KEY, app.rackOpen ? '1' : '0')
+            icons()
+        }
+
+        function toggleRack() {
+            app.rackOpen = !app.rackOpen
+            applyRackVisibility()
+            if (app.rackOpen) refreshRack().catch(() => {})
         }
 
         function metaText(card) {
@@ -636,13 +846,120 @@
                 }
                 applyHealth(health)
                 await refresh()
-                startPoll()
-                toast('Live Control Terminal')
+                await refreshRack()
+                startLiveSync()
+                toast('Live Master Control Terminal')
                 return
             }
             app.forceSim = true
             enterSimulation('forced by SIM toggle')
             toast('Simulation forced on')
+        }
+
+        async function queueArmPack(packId) {
+            if (app.busy) return
+            app.busy = true
+            try {
+                if (app.simulation) {
+                    const id = packId || 'consign'
+                    const card = {
+                        cardId: Date.now().toString(16).padStart(32, '0'),
+                        status: 'pending',
+                        payload: {
+                            agentId: 'agent_' + id,
+                            packName: id,
+                            packId: id,
+                            actionType: 'SWARM_ARM',
+                            riskLevel: 'high',
+                            targetEndpoint: 'swarm://packs/' + id,
+                            summary: 'Simulation arm for pack "' + id + '". Nothing runs until you authorize.',
+                            metaPrompt: 'source: local\n\nMaster Control simulation arm. Draft only.',
+                            diffData: { before: { armed: false }, after: { armed: true, packId: id } },
+                            resourceCost: { amount: '0', token: 'none' },
+                            timestamp: Date.now(),
+                            nextRecommendation: 'Confirm arming, then Yes to authorize or Stop to abort.',
+                        },
+                    }
+                    app.cards.push(card)
+                    app.cards.sort(compareRiskThenFifo)
+                    app.selectedId = card.cardId
+                    render()
+                    toast('Queued SWARM_ARM (simulation)')
+                    return
+                }
+                let id = packId
+                if (!id) {
+                    const status = app.status || await api('/api/status')
+                    const first = (status.packs?.items || []).find((pack) => !pack.armed) || (status.packs?.items || [])[0]
+                    id = first?.id
+                }
+                if (!id) {
+                    toast('No pack available to arm')
+                    return
+                }
+                const queued = await api('/api/swarm/' + encodeURIComponent(id) + '/arm', {
+                    method: 'POST',
+                    body: JSON.stringify({}),
+                })
+                await refresh()
+                app.selectedId = queued.cardId
+                render()
+                toast('Queued arm · ' + id + ' — still needs Enter')
+            } catch (err) {
+                toast(err.message || 'Arm failed')
+            } finally {
+                app.busy = false
+            }
+        }
+
+        async function queueBridgeProposal() {
+            if (app.busy) return
+            app.busy = true
+            try {
+                if (app.simulation) {
+                    const card = {
+                        cardId: Date.now().toString(16).padStart(32, '0'),
+                        status: 'pending',
+                        payload: {
+                            agentId: 'agent_bridge',
+                            packName: 'Cross-chain bridge',
+                            actionType: 'BRIDGE_TRANSFER',
+                            riskLevel: 'critical',
+                            targetEndpoint: 'bridge://proposal-only',
+                            summary: 'Simulation bridge proposal. Will not broadcast.',
+                            metaPrompt: 'source: local\n\nMaster Control bridge draft. No wallet client.',
+                            diffData: { before: { broadcast: false }, after: { broadcast: false, awaiting: true } },
+                            resourceCost: { amount: '0.01', token: 'ETH' },
+                            timestamp: Date.now(),
+                            nextRecommendation: 'Review the proposal, then Yes to authorize or Stop to abort.',
+                        },
+                    }
+                    app.cards.push(card)
+                    app.cards.sort(compareRiskThenFifo)
+                    app.selectedId = card.cardId
+                    render()
+                    toast('Queued bridge proposal (simulation)')
+                    return
+                }
+                const queued = await api('/api/bridge/propose', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        kind: 'transfer',
+                        chainId: 1,
+                        amount: '0.01',
+                        asset: 'ETH',
+                        to: 'master-control-review',
+                    }),
+                })
+                await refresh()
+                app.selectedId = queued.cardId
+                render()
+                toast('Queued bridge proposal — still needs Enter')
+            } catch (err) {
+                toast(err.message || 'Bridge propose failed')
+            } finally {
+                app.busy = false
+            }
         }
 
         async function simulateInbound() {
@@ -727,8 +1044,10 @@
                 })
                 showReceipt(result, cardId)
                 fillReceipt(result)
+                try { navigator.vibrate?.(40) } catch (_) {}
                 toast('Signed · ledger #' + result.provenanceId + (result.dispatch?.dryRun ? ' · dry-run' : ''))
                 await refresh()
+                await refreshRack()
             } catch (err) {
                 toast(err.message || 'Authorize failed')
             } finally {
@@ -766,14 +1085,28 @@
             const row = event.target.closest('[data-card-id]')
             if (row) selectCard(row.getAttribute('data-card-id'))
         })
+        document.getElementById('rack-pack-list').addEventListener('click', (event) => {
+            const chip = event.target.closest('[data-arm-pack]')
+            if (chip) queueArmPack(chip.getAttribute('data-arm-pack'))
+        })
         document.getElementById('btn-simulate').addEventListener('click', () => { simulateInbound() })
         document.getElementById('btn-sim-toggle').addEventListener('click', () => { toggleSimulation() })
+        document.getElementById('btn-rack-toggle').addEventListener('click', () => { toggleRack() })
+        document.getElementById('btn-refresh-rack').addEventListener('click', () => {
+            refreshRack().then(() => toast('Rack refreshed')).catch((err) => toast(err.message || 'Rack refresh failed'))
+        })
+        document.getElementById('btn-arm-pack').addEventListener('click', () => { queueArmPack() })
+        document.getElementById('btn-propose-bridge').addEventListener('click', () => { queueBridgeProposal() })
         document.getElementById('btn-sign').addEventListener('click', () => { signSelected() })
         document.getElementById('btn-reject').addEventListener('click', () => { postAction('reject') })
         document.getElementById('btn-delegate').addEventListener('click', () => { postAction('delegate') })
         document.getElementById('btn-back').addEventListener('click', closeInspector)
 
         document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && window.innerWidth < 768) {
+                closeInspector()
+                return
+            }
             if (event.key !== 'Enter' || event.repeat) return
             const tag = event.target && event.target.tagName
             if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target.isContentEditable) return
@@ -783,6 +1116,7 @@
 
         async function boot() {
             icons()
+            applyRackVisibility()
             try {
                 const health = await probe()
                 if (!health) {
@@ -791,7 +1125,8 @@
                 }
                 applyHealth(health)
                 await refresh()
-                startPoll()
+                await refreshRack()
+                startLiveSync()
             } catch (err) {
                 enterSimulation(err && err.message ? err.message : 'daemon unreachable')
             }

@@ -459,10 +459,39 @@ test('the desk is a single index.html with queue, Enter, and simulation fallback
     'critical-glow',
     'SIMULATE GHL WEBHOOK',
     'type="module"',
+    'Master Control Terminal',
+    'EventSource',
+    '/api/stream',
+    'system-rack',
   ]) {
     assert.ok(html.includes(bit), 'index.html missing ' + bit)
   }
   assert.equal(html.includes('react'), false)
+})
+
+test('Master Control Terminal exposes SSE stream and status rack', async () => {
+  await withCenter(async ({ base }) => {
+    const status = await request(base, '/api/status')
+    assert.equal(status.status, 200)
+    assert.equal(status.body.ok, true)
+    assert.equal(status.body.terminal, 'master-control')
+    assert.equal(status.body.bridge.broadcast, false)
+    assert.ok(Array.isArray(status.body.packs.items))
+
+    const health = await request(base, '/health')
+    assert.equal(health.body.terminal, 'master-control')
+    assert.equal(typeof health.body.realtime.sse, 'number')
+
+    const stream = await fetch(base + '/api/stream')
+    assert.equal(stream.status, 200)
+    assert.match(String(stream.headers.get('content-type') || ''), /text\/event-stream/i)
+    const reader = stream.body.getReader()
+    const { value } = await reader.read()
+    const chunk = new TextDecoder().decode(value || new Uint8Array())
+    assert.match(chunk, /event: hello/)
+    assert.match(chunk, /master-control/)
+    await reader.cancel()
+  })
 })
 
 test('verifyLedger CLI accepts an empty ledger', () => {

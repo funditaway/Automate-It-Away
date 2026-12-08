@@ -1,13 +1,13 @@
-# AIA Control Terminal (HITL Daemon)
+# AIA Master Control Terminal (HITL Daemon)
 
-Local-first **Human-in-the-Loop (HITL)** Control Terminal for Automate It Away. Incoming pack/webhook events become decision cards; nothing changes external state until you authorize with an Ed25519 signature that is appended to `ledger.ndjson`.
+Local-first **Human-in-the-Loop (HITL)** Master Control Terminal for Automate It Away. Incoming pack/webhook events become decision cards; nothing changes external state until you authorize with an Ed25519 signature that is appended to `ledger.ndjson`.
 
 Default bind: `http://127.0.0.1:3000/` (loopback only). Express is the only npm dependency; signing uses Node’s native `crypto` module.
 
 ## At-a-glance architecture
 
 1. **Ingest & synthesize** — `webhookIngest.js` (plus appliance / bridge adapters) normalizes inbound events into the universal Active Decision Card schema via `lib/decisionCard.js`. Grok synthesis runs through `grokBotPrompt.js` when a key is present; otherwise a local meta-prompt fallback is used. Cards land in the in-memory queue — never auto-executed.
-2. **Triage** — `public/index.html` (Control Terminal) polls `/queue`, shows risk-colored cards, and falls back to **SIMULATION** mode when the daemon is offline so keyboard workflows stay testable.
+2. **Triage** — `public/index.html` (Master Control Terminal) syncs over SSE `/api/stream` with `/queue` poll fallback, shows the system rack (packs / bridge / appliances), and falls back to **SIMULATION** when the daemon is offline so keyboard workflows stay testable.
 3. **Authorize & sign** — Pressing **Enter** (or the primary button) posts with `confirm: true`. `server.js` SHA-256-hashes the canonical payload, signs with the local Ed25519 key under `data/.keys/`, appends a hash-chained line to `data/ledger.ndjson`, then optionally dry-runs an allowlisted HTTPS dispatch.
 
 The browser never touches `ed25519.pem`. Only an intent (`cardId` + `confirm`) is sent; hashing and signing stay inside the Node process.
@@ -18,9 +18,9 @@ The browser never touches `ed25519.pem`. Only an intent (`cardId` + `confirm`) i
 | --- | --- |
 | `keygen.js` | Idempotent Ed25519 bootstrap under `data/.keys/` (`--rotate` uses keyring-aware cutover) |
 | `rotateKey.js` | Non-destructive Ed25519 rotation (`--dry-run`); retires prior pubs in `keyring.json` |
-| `server.js` | Express daemon: `/health`, `/healthz`, `/readyz`, `/queue`, `/ledger`, `/api/sign`, HITL settle routes, static desk |
+| `server.js` | Express daemon: `/health`, `/healthz`, `/readyz`, `/queue`, `/ledger`, `/api/sign`, `/api/stream` (SSE), `/api/status` (rack), HITL settle routes, static desk |
 | `webhookIngest.js` | GHL / pack webhook mount — builds decision payloads, never signs |
-| `public/index.html` | Control Terminal — live poll queue + inspector, **Enter** authorize, offline simulation |
+| `public/index.html` | Master Control Terminal — SSE + poll queue, system rack, **Enter** authorize, offline simulation |
 | `verifyLedger.js` | Recomputes SHA-256 chain links; verifies signatures against active + retired keyring keys |
 | `exportAudit.js` | Private-key-free audit bundle (ledger + public keyring + verification + `bundleSha256`) |
 | `verifyAuditBundle.js` | Offline verifier for audit bundles (digest + signatures + contiguous `prev` links) |
