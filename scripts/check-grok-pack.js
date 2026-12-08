@@ -101,6 +101,33 @@ else pass("qualify stamps grok");
 if (!/Grok\.aia|Collect stays HOLD|DRAFT READY|Nothing sends|draft/i.test(q.draft || "")) fail("draft missing Grok.aia rails voice");
 else pass("draft rails voice");
 
+const landing = path.join(root, "grok.html");
+if (!fs.existsSync(landing)) fail("missing grok.html landing");
+else pass("grok.html landing");
+const landingSrc = fs.readFileSync(landing, "utf8");
+if (!landingSrc.includes("market.html?pack=grok") || !landingSrc.includes("packs/grok.json")) fail("landing missing market / pack JSON links");
+else pass("landing links market + pack JSON");
+if (!/#connect|Easy connection|Open Pipes|xAI/i.test(landingSrc)) fail("landing missing easy connection");
+else pass("landing easy connection");
+if (!/#films|#demo|Run job demo|Play film/i.test(landingSrc)) fail("landing missing films / demo");
+else pass("landing films + demo");
+if (!/#can-do|#work-it|What you can do|How to work it/i.test(landingSrc)) fail("landing missing what / how sections");
+else pass("landing what + how");
+if (!/Collect stays HOLD/i.test(landingSrc)) fail("landing missing Collect HOLD");
+else pass("landing Collect HOLD");
+if (/auto-?ship|Ready to Send|silent send/i.test(landingSrc)) fail("landing must not claim auto-ship");
+else pass("landing no auto-ship");
+
+[
+  ["market-shop.js", "/grok"],
+  ["examples.html", "grok.html"],
+  ["vercel.json", "/grok.html"]
+].forEach(function (pair) {
+  const src = fs.readFileSync(path.join(root, pair[0]), "utf8");
+  if (!src.includes(pair[1])) fail(pair[0] + " missing " + pair[1]);
+  else pass(pair[0] + " · " + pair[1]);
+});
+
 if (failed) {
   console.error(failed + " failure(s)");
   process.exit(1);

@@ -26,10 +26,13 @@
   },
   "help": [
     "Install grok.aia with Yes. Give is the file. Update is install again.",
-    "Bind your xAI / Grok key on Pipes. Your key, your bill. AIA charges nothing.",
-    "Drop or hook a job → Grok drafts → DRAFT READY → you Yes / Stop / Kill.",
+    "Easy connection: Pipes → Grok / xAI → paste your key. AIA charges nothing.",
+    "How it works: /grok films + live queue demo. Drop → draft → you Yes / Stop / Kill.",
+    "What you can do: triage jobs, prepare next step, run one job per reply, Collect HOLD.",
     "One job per reply. Collect stays HOLD until Yes + a real money pipe."
   ],
+  "href": "/grok",
+  "landing": "grok.html",
   "capture": ["drop", "hook", "call", "email"],
   "qualify": ["fit", "which job", "priority"],
   "do": ["triage job", "draft next step", "prepare execute"],

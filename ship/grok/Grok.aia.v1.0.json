@@ -47,7 +47,8 @@
     "does": "List open jobs → triage/draft/execute prepare → stop for human Yes",
     "never": ["auto_ship", "auto_kill", "auto_pay", "silent_send"]
   },
-  "how_it_works": "Existing desk at automateitaway.com/desk - Install grok.aia - Bind xAI / Grok key on Pipes - Grok prepares queue jobs to Draft Ready - Human taps Yes / Stop / Kill - Full history ai.aia",
+  "how_it_works": "Landing /grok — films + live demo. Existing desk at automateitaway.com/desk - Install grok.aia - Easy connection: bind xAI / Grok key on Pipes - Grok prepares queue jobs to Draft Ready - Human taps Yes / Stop / Kill - Full history ai.aia",
+  "landing": "/grok",
   "pipes": {
     "provider": "grok",
     "login": "https://console.x.ai/team/default/api-keys",
