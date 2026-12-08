@@ -5,6 +5,7 @@ const { makeCapturedJob, addTalk } = require("./_fields");
 const talk = require("./_talk");
 const { applyDeskAiDraft } = require("./_handoff");
 const mail = require("./_aia-mail");
+const jobMask = require("./_job-mask");
 
 function eventOf(body) {
   const raw = String(body.event || body.action || body.status || "update").toLowerCase();
@@ -21,6 +22,16 @@ function eventOf(body) {
 const COLLECT_HOLD = "Collect stays HOLD until Yes + a real money pipe. Nothing was charged or written.";
 function moneyWord(body) {
   return [body.event, body.action, body.status].some((v) => /paid|sold/i.test(String(v == null ? "" : v)));
+}
+
+// A person's Kill (jobs.js) sets status killed and writes a "kill" flow row. A pipe stop
+// sets status killed with no flow row, so only the person's Kill counts here.
+// A pipe never changes that card: 409, an error code only, and nothing is written.
+function killedByPerson(job) {
+  return !!job && job.status === "killed" && (job.flow || []).some((f) => f && f.step === "kill");
+}
+function refuseKilled(res) {
+  return res.status(409).json({ ok: false, error: "killed" });
 }
 
 function finishDone(job, body, how) {
@@ -58,6 +69,13 @@ function hasSeat(req, workspace) {
 // No seat: ok, the job id, and the card status. The event name stays so a pipe can
 // tell a capture from an update. The card, photoUrl, files, and the file book stay off.
 function answer(res, code, req, workspace, event, job) {
+  if (hasSeat(req, workspace)) {
+    // Same face mask as GET /api/jobs: faceStamp never leaves; faceInfo by seat.
+    // faceInfo only for the seat GET /api/jobs?face= answers (jobMask.faceViewerOf); PIN,
+    // desk-code and x-pin-only seats get none, the same as their ?face= 404.
+    const seat = jobMask.faceViewerOf(req, workspace) || { person: null, workspace: deskSeat(req, workspace).workspace };
+    job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);
+  }
   if (hasSeat(req, workspace)) return res.status(code).json({ ok: true, event: event, job: job });
   return res.status(code).json({ ok: true, id: job.id, status: job.status || "", event: event });
 }
@@ -169,6 +187,7 @@ module.exports = async function handler(req, res) {
   }
 
   if (event === "kill") {
+    if (killedByPerson(job)) return refuseKilled(res);
     job.status = "killed";
     job.awaiting = null;
     job.offDesk = false;
@@ -182,6 +201,7 @@ module.exports = async function handler(req, res) {
   }
 
   if (event === "hand") {
+    if (killedByPerson(job)) return refuseKilled(res);
     const note = String(body.notes || body.text || body.reason || "Pipe could not finish. Needs a hand.").trim();
     job.status = "exception";
     job.awaiting = null;
@@ -201,6 +221,7 @@ module.exports = async function handler(req, res) {
   }
 
   if (event === "done") {
+    if (killedByPerson(job)) return refuseKilled(res);
     finishDone(job, body, body.how || "pipe");
     applyStatusRules(job, workspace);
     job.log = (job.log || []).concat(["Pipe wrote back · done"]);
@@ -209,6 +230,7 @@ module.exports = async function handler(req, res) {
     return answer(res, 200, req, workspace, "done", job);
   }
 
+  if (killedByPerson(job)) return refuseKilled(res);
   job.notes = body.notes || job.notes;
   if (body.status) job.pipeStatus = String(body.status).slice(0, 80);
   if (String(body.event || "").toLowerCase() === "do") {

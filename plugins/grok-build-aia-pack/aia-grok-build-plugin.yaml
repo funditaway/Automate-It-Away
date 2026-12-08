@@ -1,0 +1,50 @@
+plugin:
+  id: grok-build-aia-pack
+  name: Grok Build AIA Pack
+  version: 1.0.0
+  enabled: true
+  aia_pack: grok
+  aia: grok.aia
+
+runtime:
+  entry: ./deploy_grok_build_aia_pack.mjs
+  schema: ./queue-card-schema.json
+  system_prompt: ./GROK_BUILD_SYSTEM_PROMPT.md
+  worker: ./processQueueItemV2.mjs
+  automation: ./runQueueAutomation.mjs
+  desk_job: ./executeDeskJob.mjs
+
+hooks:
+  on_queue_item_created:
+    card_id: grok-triage-card
+    auto_advance_on_confidence: 0.85
+    fallback_status: needs_review
+    note: Auto-advance only routes to the next draft/execute card. Never Yes / send / pay / ship.
+
+  on_draft_requested:
+    card_id: grok-draft-card
+    require_human_approval: true
+
+  on_job_execute_requested:
+    card_id: grok-execute-card
+    require_human_approval: true
+    note: Prepares execution draft only. Ship waits on human Yes via AIA desk or aia_ship confirm.
+
+  on_followup:
+    card_id: grok-followup-card
+    require_human_approval: true
+
+automation:
+  id: aia-desk-job-queue
+  name: Execute AIA desk jobs on queue
+  trigger: manual | webhook | schedule
+  steps:
+    - list_jobs
+    - triage_or_recommend
+    - draft_to_needs_review
+    - stop_for_human_yes
+  never:
+    - auto_ship
+    - auto_kill
+    - auto_pay
+    - silent_send

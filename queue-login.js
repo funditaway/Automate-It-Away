@@ -8,13 +8,32 @@
    GET /api/jobs?workspace=<slug>. One desk uses that same workspace read on this session.
    A failed read never looks empty: a 500, a network error, or no answer within QUEUE_WAIT_MS
    shows "Couldn't load your Queue. Try again." with a Try again button that runs the load again.
-   "Nothing waiting" shows only after every read answered 200 with zero open cards. */
+   "Nothing waiting" shows only after every read answered 200 with zero open cards.
+   Named queues: a set of desks with a name, kept on this phone (AIADesks.queues, aia_queues).
+   Opening one calls GET /api/jobs?desks=slug-a,slug-b on the account session. If that read is not ok
+   (one bad slug refuses the whole list), each desk still on the account list is read with
+   GET /api/jobs?workspace=<slug>; a refused or missing desk shows the "some cards may be missing" line.
+   Opening a queue never changes the working desk (aia_ws) and never posts anything. */
 (function () {
   var ALL_BANNER = "Every desk in this Queue.";
   var LOGIN_REPLY_KEY = "aia_queue_login_reply";
   var desks = [];
   var cards = [];
   var mode = "all";
+  var openQueue = null;    // the named queue on screen: { id, name, slugs }, or null
+  var nameSheet = null;    // the open "Name this queue" form: { picked: { slug: true } }
+  var NAME_OPEN = "Name these desks";
+  var NAME_HEAD = "Name this queue";
+  var NAME_HINT = "For example, Front counter";
+  var NAME_HELP = "A queue is a set of desks. It stays on this phone. Nothing is sent.";
+  var NAME_SAVE = "Save";
+  var NAME_CANCEL = "Cancel";
+  var NAME_FORGET = "Forget this queue";
+  var NAME_ERRORS = {
+    name: "Give this a name.",
+    desks: "Pick at least one desk.",
+    full: "This phone already has 12 queues."
+  };
   var loadGen = 0;
   // About 8 seconds, in line with the 7-second health wait on /create and /history.
   var QUEUE_WAIT_MS = 8000;
@@ -93,9 +112,54 @@
     try { url = new URL(location.href); } catch (e) { return; }
     if (slug) url.searchParams.set("workspace", slug);
     else url.searchParams.delete("workspace");
+    url.searchParams.delete("desks");
     var next = url.pathname + url.search + url.hash;
     var now = location.pathname + location.search + location.hash;
     if (next !== now) history.pushState({ queueWorkspace: slug || "" }, "", next);
+  }
+
+  // Named queues need the account session (the same one All desks uses). A desk-code-only phone,
+  // or a page without the phone list helpers, never sees them.
+  function queuesOn() {
+    var tok = "";
+    try { tok = localStorage.getItem("aia_session") || ""; } catch (e) {}
+    return !!tok && !!(window.AIADesks && AIADesks.queues && AIADesks.saveQueue && AIADesks.forgetQueue);
+  }
+
+  function savedQueues() {
+    if (!queuesOn()) return [];
+    try { return AIADesks.queues() || []; } catch (e) { return []; }
+  }
+
+  function queueById(id) {
+    var rows = savedQueues();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].id === id) return rows[i];
+    }
+    return null;
+  }
+
+  // ?desks=slug-a,slug-b names an open queue only when it matches a queue saved on this phone.
+  function readQueueParam() {
+    var raw = "";
+    try { raw = new URLSearchParams(location.search).get("desks") || ""; } catch (e) { return null; }
+    if (!raw || raw === "all") return null;
+    var want = raw.split(",").map(slugify).filter(Boolean).join(",");
+    var rows = savedQueues();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].slugs.join(",") === want) return rows[i];
+    }
+    return null;
+  }
+
+  function writeQueueUrl(q) {
+    var url;
+    try { url = new URL(location.href); } catch (e) { return; }
+    url.searchParams.delete("workspace");
+    url.searchParams.set("desks", q.slugs.join(","));
+    var next = url.pathname + url.search + url.hash;
+    var now = location.pathname + location.search + location.hash;
+    if (next !== now) history.pushState({ queueDesks: q.slugs.join(",") }, "", next);
   }
 
   function plainStatus(s) {
@@ -109,6 +173,467 @@
 
   function openCard(j) {
     return j && j.status !== "shipped" && j.status !== "killed";
+  }
+
+  // Queue step 1: one plain state per card, read only from fields GET /api/jobs?desks=all already
+  // returns (status, decide, awaiting, offDesk, draft). A card that fits none shows no label.
+  var STATE_NEEDS = "Needs you";
+  var STATE_DRAFTED = "Drafted";
+  var STATE_RUNNING = "Running";
+  var STATE_DONE = "Done";
+  function queueState(j) {
+    if (!j || typeof j !== "object") return "";
+    var st = typeof j.status === "string" ? j.status : "";
+    var open = st === "waiting" || st === "held" || st === "exception";
+    if (st === "shipped") return STATE_DONE;
+    if (st === "out") return STATE_RUNNING;
+    if (!open) return "";
+    if (j.awaiting === "writeback" || j.offDesk === true) return STATE_RUNNING;
+    if ((st === "waiting" || st === "held") && j.decide === true) return STATE_NEEDS;
+    if (typeof j.draft === "string" && j.draft.trim()) return STATE_DRAFTED;
+    return "";
+  }
+
+  // Yes / Stop / Kill on a Queue card: only on a card that needs you, only when that seat's own
+  // card lists the tap (staff seats get no Stop or Kill), and only with a card id and its desk.
+  function safeCardId(id) {
+    return String(id == null ? "" : id).replace(/[^a-zA-Z0-9_-]/g, "");
+  }
+  function cardDesk(j) {
+    return slugify((j && (j.deskSlug || j.slug || j.desk || j.workspace)) || "");
+  }
+  function needHas(j, id) {
+    var rows = j && Array.isArray(j.needs) ? j.needs : [];
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i] && rows[i].id === id) return true;
+    }
+    return false;
+  }
+  function stopSheet() {
+    var sheet = document.getElementById("sheet");
+    var card = document.getElementById("sheet-card");
+    return sheet && card ? { sheet: sheet, card: card } : null;
+  }
+  // A Running card: one Stop, only when the desk list says this seat owns that desk. Unknown role: none.
+  // Never Yes or Kill on a Running card. The server still decides (owner only).
+  function ownsDesk(slug) {
+    var row = slug ? deskBySlug(slug) : null;
+    return !!(row && row.own === true);
+  }
+  function controlsFor(j) {
+    if (signedIn() && !!safeCardId(j && j.id) && !!cardDesk(j) && queueState(j) === STATE_RUNNING) {
+      return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };
+    }
+    var on = signedIn() && !!safeCardId(j && j.id) && !!cardDesk(j) && queueState(j) === STATE_NEEDS;
+    var sheet = !!stopSheet();
+    return {
+      yes: on && needHas(j, "yes"),
+      stop: on && sheet && needHas(j, "stop"),
+      kill: on && sheet && needHas(j, "kill")
+    };
+  }
+  // Taps on a Running card sit under Action in the job view, not in the card's own taps row.
+  function rowSig(j) {
+    return queueState(j) === STATE_RUNNING ? ",," : controlsSig(j);
+  }
+  function controlsSig(j) {
+    var c = controlsFor(j);
+    return (c.yes ? "yes" : "") + "," + (c.stop ? "stop" : "") + "," + (c.kill ? "kill" : "");
+  }
+  function controlButton(cls, attr, id, desk, label) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = cls;
+    b.setAttribute(attr, id);
+    b.setAttribute("data-queue-on", desk);
+    b.textContent = label;
+    return b;
+  }
+  function buildControls(j) {
+    var c = controlsFor(j);
+    if (!c.yes && !c.stop && !c.kill) return null;
+    var id = safeCardId(j.id);
+    var desk = cardDesk(j);
+    var row = document.createElement("div");
+    row.className = "row queue-controls";
+    row.setAttribute("data-queue-controls", controlsSig(j));
+    if (c.yes) row.appendChild(controlButton("go q-yes", "data-queue-yes", id, desk, "Yes"));
+    if (c.stop) row.appendChild(controlButton("kill q-stop", "data-queue-stop", id, desk, "Stop"));
+    if (c.kill) row.appendChild(controlButton("kill q-kill", "data-queue-kill", id, desk, "Kill"));
+    return row;
+  }
+  function buildState(j) {
+    var label = queueState(j);
+    if (!label) return null;
+    var p = document.createElement("p");
+    p.className = "meta queue-state";
+    p.setAttribute("data-queue-state", label);
+    p.textContent = label;
+    return p;
+  }
+  // ID strip at the top of every Queue card: a letter, the kind word, who it is from, and the desk.
+  // Only the words below, as plain text. An unknown, odd or long kind shows Card.
+  var ID_KINDS = {
+    task: "Task", chore: "Errand", list: "List", idea: "Idea", project: "Project", build: "Build",
+    request: "Request", note: "Note", call: "Call", message: "Message", pickup: "Pickup", ride: "Ride",
+    reminder: "Reminder", book: "Booking", form: "Form", photo: "Photo", files: "Files", quote: "Quote",
+    follow: "Follow-up", "walk-in": "Walk-in", repair: "Repair", delivery: "Delivery", "return": "Return",
+    invoice: "Invoice", estimate: "Estimate", "package": "Package", keys: "Keys", school: "School",
+    grocery: "Groceries", custom: "Custom", widget: "Site", email: "Email", text: "Text"
+  };
+  var ID_CARD = "Card";
+  var ID_TINTS = {
+    call: "person", "walk-in": "person", ride: "person", pickup: "person", delivery: "person", repair: "person",
+    form: "paper", photo: "paper", files: "paper", invoice: "paper", estimate: "paper", "package": "paper",
+    task: "everyday", chore: "everyday", list: "everyday", grocery: "everyday", school: "everyday", reminder: "everyday"
+  };
+  function idKind(j) {
+    var raw = typeof (j && j.kind) === "string" ? j.kind.trim().toLowerCase() : "";
+    if (!raw && j && j.from === "widget") raw = "widget";
+    if (!/^[a-z0-9-]{1,24}$/.test(raw)) return "card";
+    return Object.prototype.hasOwnProperty.call(ID_KINDS, raw) ? raw : "card";
+  }
+  function idWord(key) {
+    return Object.prototype.hasOwnProperty.call(ID_KINDS, key) ? ID_KINDS[key] : ID_CARD;
+  }
+  function idTint(key) {
+    return Object.prototype.hasOwnProperty.call(ID_TINTS, key) ? ID_TINTS[key] : "plain";
+  }
+  // A person's name, only for the desk owner. A channel tag (drop, member, widget, ...) is never a name.
+  function idName(j, own) {
+    if (!own) return "";
+    var name = jobClip(j && j.contactName);
+    if (name) return name;
+    var from = jobText(j && j.from);
+    if (!from || /^[a-z0-9][a-z0-9-]{0,40}$/.test(from)) return "";
+    return jobClip(from);
+  }
+  function idFrom(j, own, key) {
+    var name = idName(j, own);
+    if (name) return "From " + name;
+    var from = jobText(j && j.from);
+    if (own && (from === "you" || from === "drop" || from === "desk" || from === "onboard")) return "From you";
+    if (from === "member") return "From a member";
+    if (from === "widget" || key === "widget") return "From the site";
+    if (from === "email" || key === "email") return "From email";
+    if (from === "desk-chat") return "From chat";
+    if (from === "then") return "After a Yes";
+    return "";
+  }
+  function idLetter(text) {
+    var m = String(text || "").match(/[A-Za-z0-9\u00C0-\u024F]/);
+    return m ? m[0].toUpperCase() : "";
+  }
+  // Helpers and unknown roles: the letter comes from the kind word only (never a name or typed text).
+  function idParts(j) {
+    var own = ownsDesk(cardDesk(j));
+    var key = idKind(j);
+    var word = idWord(key);
+    var name = idName(j, own);
+    var letter = (own ? idLetter(name) || idLetter(j && j.title) : "") || idLetter(word);
+    return { key: key, tint: idTint(key), letter: letter, word: word, from: idFrom(j, own, key), desk: deskLabelText(j) };
+  }
+  function idSig(j) {
+    var p = idParts(j);
+    return JSON.stringify([p.key, p.tint, p.letter, p.word, p.from, p.desk]);
+  }
+  function buildIdFace(j) {
+    var p = idParts(j);
+    var box = document.createElement("div");
+    box.className = "queue-idface";
+    box.setAttribute("data-queue-idface", idSig(j));
+    box.setAttribute("data-queue-kind", p.key);
+    box.setAttribute("data-queue-tint", p.tint);
+    var mark = document.createElement("span");
+    mark.className = "queue-id-mark";
+    mark.setAttribute("aria-hidden", "true");
+    mark.textContent = p.letter;
+    box.appendChild(mark);
+    var info = document.createElement("div");
+    info.className = "queue-id-info";
+    var kind = document.createElement("p");
+    kind.className = "queue-id-kind";
+    kind.textContent = p.word;
+    info.appendChild(kind);
+    if (p.from) {
+      var from = document.createElement("p");
+      from.className = "queue-id-from";
+      from.textContent = p.from;
+      info.appendChild(from);
+    }
+    var desk = document.createElement("p");
+    desk.className = "queue-id-desk";
+    desk.textContent = p.desk;
+    info.appendChild(desk);
+    box.appendChild(info);
+    return box;
+  }
+  // Job view on a Running card: Action, History, Input, Output, in that order. Each part reads only
+  // fields the card already stores, as plain text. A part with nothing to show is left out, label too.
+  var PART_ACTION = "Action";
+  var PART_HISTORY = "History";
+  var PART_INPUT = "Drops";
+  var PART_OUTPUT = "Output";
+  var HISTORY_MORE = "Showing the last 3. The rest are in History.";
+  var RUNNING_STOP = ". Stop closes this card. It can't take back anything already sent.";
+  // The same clean-up and 60-character clip as a quote on the card timeline (card-timeline.js).
+  function jobText(v) {
+    return typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+  }
+  function jobClip(v) {
+    var t = jobText(v);
+    return t.length > 60 ? t.slice(0, 57).replace(/\s+\S*$/, "") + "..." : t;
+  }
+  function lastTalk(j, kind) {
+    var rows = j && Array.isArray(j.thread) ? j.thread : [];
+    for (var i = rows.length - 1; i >= 0; i--) {
+      var r = rows[i];
+      if (r && r.kind === kind && jobText(r.text)) return r.text;
+    }
+    return "";
+  }
+  function firstText(j, list) {
+    var title = jobText(j && j.title);
+    for (var i = 0; i < list.length; i++) {
+      var t = jobText(list[i]);
+      if (t && t !== title) return jobClip(t);
+    }
+    return "";
+  }
+  // Input: what was dropped or asked. notes, then why (not "Captured."), then the last ask on the card.
+  function jobInput(j) {
+    if (!j) return "";
+    var why = jobText(j.why);
+    try { if (why && typeof window.visitorLine === "function") why = jobText(window.visitorLine(why)); } catch (e) {}
+    if (why === "Captured." || why === "Captured") why = "";
+    return firstText(j, [j.notes, why, lastTalk(j, "ask")]);
+  }
+  // Output: the draft or result already stored. draft, then the Desk AI draft, then the done note, then the last stored draft reply.
+  function jobOutput(j) {
+    if (!j) return "";
+    var ai = j.agentDraft && typeof j.agentDraft === "object" ? j.agentDraft.text : "";
+    return firstText(j, [j.draft, ai, j.followNote, lastTalk(j, "rec")]);
+  }
+  // The card timeline's own time format.
+  function jobTime(d) {
+    try {
+      return d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    } catch (e) {
+      return d.toISOString().slice(0, 16).replace("T", " ");
+    }
+  }
+  // History: the last 3 rows of AIACardTimeline.events(card), oldest first. No timeline helper, no History.
+  function jobHistory(j) {
+    var rows = [];
+    try {
+      if (window.AIACardTimeline && typeof AIACardTimeline.events === "function") rows = AIACardTimeline.events(j) || [];
+    } catch (e) { rows = []; }
+    if (!Array.isArray(rows)) rows = [];
+    var keep = [];
+    rows.forEach(function (ev) {
+      if (!ev || Object.prototype.toString.call(ev.at) !== "[object Date]" || isNaN(ev.at.getTime()) || typeof ev.label !== "string" || !ev.label) return;
+      keep.push({ time: jobTime(ev.at), label: ev.label, quote: typeof ev.quote === "string" ? ev.quote : "" });
+    });
+    return { rows: keep.slice(-3), more: keep.length > 3 };
+  }
+  function jobParts(j) {
+    var out = { action: "", history: null, input: "", output: "" };
+    if (queueState(j) !== STATE_RUNNING) return out;
+    // Only the desk owner sees the job view. A helper seat, an unlisted desk or an unknown role sees the card as before.
+    if (!ownsDesk(cardDesk(j))) return out;
+    var taps = controlsSig(j);
+    if (taps !== ",,") out.action = taps;
+    var h = jobHistory(j);
+    if (h.rows.length) out.history = h;
+    out.input = jobInput(j);
+    out.output = jobOutput(j);
+    return out;
+  }
+  function jobSig(j) {
+    var p = jobParts(j);
+    if (!p.action && !p.history && !p.input && !p.output) return "";
+    return JSON.stringify([p.action, p.history, p.input, p.output]);
+  }
+  function jobPart(name, label) {
+    var box = document.createElement("div");
+    box.className = "queue-part";
+    box.setAttribute("data-queue-part", name);
+    var head = document.createElement("p");
+    head.className = "queue-part-label";
+    head.textContent = label;
+    box.appendChild(head);
+    return box;
+  }
+  function jobLine(box, cls, text) {
+    var p = document.createElement("p");
+    p.className = cls;
+    p.textContent = text;
+    box.appendChild(p);
+    return p;
+  }
+  function buildJob(j) {
+    var sig = jobSig(j);
+    if (!sig) return null;
+    var p = jobParts(j);
+    var wrap = document.createElement("div");
+    wrap.className = "queue-job";
+    wrap.setAttribute("data-queue-job", sig);
+    if (p.action) {
+      var act = jobPart("action", PART_ACTION);
+      var taps = buildControls(j);
+      if (taps) act.appendChild(taps);
+      wrap.appendChild(act);
+    }
+    if (p.history) {
+      var hist = jobPart("history", PART_HISTORY);
+      var list = document.createElement("ol");
+      list.className = "queue-history";
+      p.history.rows.forEach(function (row) {
+        var li = document.createElement("li");
+        var when = document.createElement("span");
+        when.className = "meta";
+        when.textContent = row.time + " · ";
+        var what = document.createElement("span");
+        what.textContent = row.label;
+        li.appendChild(when);
+        li.appendChild(what);
+        if (row.quote) {
+          var q = document.createElement("div");
+          q.className = "meta";
+          q.textContent = row.quote;
+          li.appendChild(q);
+        }
+        list.appendChild(li);
+      });
+      hist.appendChild(list);
+      if (p.history.more) jobLine(hist, "meta", HISTORY_MORE).setAttribute("data-queue-history-more", "1");
+      wrap.appendChild(hist);
+    }
+    if (p.input) jobLine(wrap.appendChild(jobPart("input", PART_INPUT)), "queue-part-text", p.input);
+    if (p.output) jobLine(wrap.appendChild(jobPart("output", PART_OUTPUT)), "queue-part-text", p.output);
+    return wrap;
+  }
+  function cardFor(id, desk) {
+    for (var i = 0; i < cards.length; i++) {
+      var j = cards[i];
+      if (j && safeCardId(j.id) === id && cardDesk(j) === desk) return j;
+    }
+    return null;
+  }
+  function tapName(fallback) {
+    var who = "";
+    var role = "";
+    try {
+      who = localStorage.getItem("aia_name") || "";
+      role = localStorage.getItem("aia_role") || "";
+    } catch (e) {}
+    return who || (fallback === "desk" ? role : "") || fallback;
+  }
+  // The same POST /api/jobs the desk sends, with that card's own desk in X-Workspace.
+  async function postJob(desk, body) {
+    try {
+      var r = await fetch("/api/jobs", { method: "POST", headers: headersFor(desk), body: JSON.stringify(body) });
+      var data = await r.json().catch(function () { return {}; });
+      return { status: r.status, data: data };
+    } catch (e) {
+      return { status: 0, data: {} };
+    }
+  }
+  var queueTapping = false;
+  var NOTHING_CHANGED = "Nothing changed.";
+  var NO_REACH = "Could not reach AIA. Nothing changed.";
+  // A refused tap (403, 404, 409, any error) or no answer: the card stays as it was and says so.
+  function tapRefused(id, desk, status) {
+    var box = document.getElementById("queue-all-cards");
+    var key = id + "@" + desk;
+    var card = null;
+    var kids = box ? box.children || [] : [];
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i] && kids[i].getAttribute && kids[i].getAttribute("data-queue-card") === key) card = kids[i];
+    }
+    if (!card) return;
+    var note = null;
+    var parts = card.children || [];
+    for (var n = 0; n < parts.length; n++) {
+      if (parts[n] && parts[n].getAttribute && parts[n].getAttribute("data-queue-tap-note") !== null) note = parts[n];
+    }
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "meta";
+      note.setAttribute("data-queue-tap-note", "1");
+      note.setAttribute("role", "status");
+      card.appendChild(note);
+    }
+    note.textContent = status ? NOTHING_CHANGED : NO_REACH;
+  }
+  function tapOk(out) {
+    return !!(out && out.status >= 200 && out.status < 300);
+  }
+  // Yes: the desk's ship tap (confirm false). A held card stays held for the owner; nothing is confirmed here.
+  async function queueYes(btn) {
+    var id = safeCardId(btn.getAttribute("data-queue-yes"));
+    var desk = slugify(btn.getAttribute("data-queue-on") || "");
+    var j = id && desk ? cardFor(id, desk) : null;
+    if (!j || !controlsFor(j).yes || queueTapping) return;
+    var amt = Number(j.amount || j.ask || 0);
+    queueTapping = true;
+    btn.disabled = true;
+    var out = null;
+    try {
+      out = await postJob(desk, { action: "ship", id: id, amount: Number.isFinite(amt) ? amt : 0, confirm: false, whoTapped: tapName("desk") });
+    } finally {
+      queueTapping = false;
+      btn.disabled = false;
+    }
+    if (!tapOk(out)) { tapRefused(id, desk, out && out.status); return; }
+    await refreshCards();
+  }
+  // Stop and Kill: the desk's own second tap first (the same "Stop?" sheet), then the desk's kill POST with confirm.
+  function queueStopAsk(btn, attr) {
+    var id = safeCardId(btn.getAttribute(attr));
+    var desk = slugify(btn.getAttribute("data-queue-on") || "");
+    var j = id && desk ? cardFor(id, desk) : null;
+    var c = j ? controlsFor(j) : null;
+    if (!c || !(attr === "data-queue-kill" ? c.kill : c.stop)) return;
+    var s = stopSheet();
+    if (!s) return;
+    var h = document.createElement("h3");
+    h.textContent = "Stop?";
+    var p = document.createElement("p");
+    p.className = "meta";
+    p.textContent = (j.title || "") + (queueState(j) === STATE_RUNNING ? RUNNING_STOP : ". Nothing goes out.");
+    var row = document.createElement("div");
+    row.className = "row";
+    var yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "kill";
+    yes.setAttribute("data-queue-stop-confirm", id);
+    yes.textContent = "Stop";
+    var keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "edit";
+    keep.textContent = "Keep the card";
+    yes.addEventListener("click", function () { queueStopConfirm(id, desk); });
+    keep.addEventListener("click", function () { s.sheet.classList.remove("on"); });
+    row.appendChild(yes);
+    row.appendChild(keep);
+    s.card.replaceChildren(h, p, row);
+    s.sheet.classList.add("on");
+  }
+  async function queueStopConfirm(id, desk) {
+    var s = stopSheet();
+    if (s) s.sheet.classList.remove("on");
+    var j = cardFor(id, desk);
+    if (!j || queueTapping) return;
+    queueTapping = true;
+    var out = null;
+    try {
+      out = await postJob(desk, { action: "kill", id: id, confirm: true, whoTapped: tapName("owner") });
+    } finally {
+      queueTapping = false;
+    }
+    if (!tapOk(out)) { tapRefused(id, desk, out && out.status); return; }
+    await refreshCards();
   }
 
   function ensureCss() {
@@ -125,6 +650,26 @@
       "#queue-all-cards h3{margin:4px 0;font-size:1.05rem}" +
       "#queue-all-cards .meta{font-size:13px;color:var(--muted,#5c6b73);margin:0 0 8px}" +
       "#queue-all-cards .queue-desk-label{display:block;font-size:12px;font-weight:700;color:var(--muted,#5c6b73);margin:0 0 4px}" +
+      "#queue-all-cards .queue-idface{display:flex;gap:10px;align-items:center;margin:-14px -14px 10px;padding:10px 14px;border-bottom:1px solid var(--line,#d5e0e0);border-radius:14px 14px 0 0;background:var(--card,#fff);background:color-mix(in srgb,#0d6b6b 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=person]{background:var(--card,#fff);background:color-mix(in srgb,#1a5f8a 14%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=paper]{background:var(--card,#fff);background:color-mix(in srgb,#6b4f1a 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=everyday]{background:var(--card,#fff);background:color-mix(in srgb,#2e6b2e 12%,var(--card,#fff))}" +
+      "#queue-all-cards .queue-id-mark{flex:0 0 36px;width:36px;height:36px;border-radius:50%;background:#0d6b6b;color:#fff;font:800 16px/36px system-ui,sans-serif;text-align:center}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=person] .queue-id-mark{background:#1a5f8a}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=paper] .queue-id-mark{background:#6b4f1a}" +
+      "#queue-all-cards .queue-idface[data-queue-tint=everyday] .queue-id-mark{background:#2e6b2e}" +
+      "#queue-all-cards .queue-id-info{min-width:0}" +
+      "#queue-all-cards .queue-id-kind{font-size:14px;font-weight:800;color:var(--heading,#0a4f4f);margin:0}" +
+      "#queue-all-cards .queue-id-from,#queue-all-cards .queue-id-desk{font-size:13px;color:var(--ink,#1a2332);margin:0;overflow-wrap:anywhere}" +
+      "#queue-all-cards .queue-idface ~ .queue-desk-label{display:none}" +
+      "#queue-all-cards .queue-state{font-weight:800;color:var(--heading,#0a4f4f);margin:0 0 4px}" +
+      "#queue-all-cards .queue-controls{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}" +
+      "#queue-all-cards .queue-controls button{min-height:44px;padding:8px 16px;border-radius:999px;font-weight:800;cursor:pointer}" +
+      "#queue-all-cards .queue-part{margin:0 0 8px}" +
+      "#queue-all-cards .queue-part-label{font-size:12px;font-weight:800;color:var(--heading,#0a4f4f);margin:0 0 2px}" +
+      "#queue-all-cards .queue-part-text{font-size:14px;margin:0;overflow-wrap:anywhere}" +
+      "#queue-all-cards .queue-history{list-style:none;margin:0;padding:0 0 0 10px;border-left:2px solid var(--line,#d5e0e0);font-size:13px}" +
+      "#queue-all-cards .queue-history li{margin:0 0 4px;overflow-wrap:anywhere}" +
       "#queue-empty-next{background:var(--card,#fff);border:1px solid var(--line,#d5e0e0);border-radius:14px;padding:16px;margin:10px 0}" +
       "#queue-empty-next .meta{font-size:15px;margin:0 0 12px}" +
       "#queue-empty-next a.go{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 18px;border-radius:999px;font-weight:800;text-decoration:none}" +
@@ -132,6 +677,15 @@
       "#queue-all-cards [data-queue-error] p{font-size:15px;margin:0 0 12px}" +
       "#queue-all-cards [data-queue-retry]{min-height:44px;padding:10px 18px;border-radius:999px;font-weight:800;cursor:pointer}" +
       "#queue-desk-picker[hidden]{display:none!important}" +
+      "#queue-named{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 0}" +
+      "#queue-named-sheet{background:var(--card,#fff);border:1px solid var(--line,#d5e0e0);border-radius:14px;padding:14px;margin:10px 0 0}" +
+      "#queue-named-sheet h2{font-size:1.05rem;margin:0 0 8px}" +
+      "#queue-named-sheet input{width:100%;min-height:44px;box-sizing:border-box;border:1px solid var(--line,#d5e0e0);border-radius:10px;padding:8px 12px;font:inherit}" +
+      "#queue-named-sheet .meta{font-size:13px;color:var(--muted,#5c6b73);margin:6px 0 10px}" +
+      "#queue-named-sheet .queue-named-desks,#queue-named-sheet .queue-named-actions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}" +
+      "#queue-named-sheet button[aria-pressed=true]{background:#0d6b6b;color:#fff;border-color:#0d6b6b}" +
+      "#queue-named-sheet [data-queue-named-error]{font-weight:700;margin:0 0 10px}" +
+      "#queue-named-sheet [data-queue-named-error][hidden]{display:none!important}" +
       "#queue-live-status{font-size:13px;color:var(--muted,#5c6b73);margin:0 0 8px}" +
       "#queue-live-status[hidden]{display:none!important}" +
       "html.queue-signed-out main > :not(h1):not(#queue-all-cards){display:none!important}" +
@@ -150,6 +704,7 @@
   }
 
   function bannerText() {
+    if (openQueue) return openQueue.name + " in this queue.";
     if (mode === "all") return ALL_BANNER;
     var row = deskBySlug(mode);
     var name = (row && row.name) || mode || "This desk";
@@ -226,7 +781,160 @@
       btn.textContent = d.name || d.slug;
       if (mode === d.slug) btn.className = "on";
       box.appendChild(btn);
+      // The desk-wide control is Pause, on the account page's own desk row. There is no desk-wide Kill.
+      if (d.own === true) {
+        var pause = document.createElement("a");
+        pause.className = "queue-pause";
+        pause.setAttribute("data-queue-pause", d.slug);
+        pause.href = "/account#acct-desk-" + (String(d.slug).replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "x");
+        pause.textContent = "Pause";
+        box.appendChild(pause);
+      }
     });
+    paintNamed();
+  }
+
+  function namedButton(attr, value, text) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute(attr, value);
+    b.textContent = text;
+    return b;
+  }
+
+  // The named queues row under the desk picker: one chip per saved queue (the name as typed, as text),
+  // Name these desks, and Forget this queue while one is open. The name form stays put while it is open.
+  function paintNamed() {
+    var picker = document.getElementById("queue-desk-picker");
+    if (!picker) return;
+    var row = document.getElementById("queue-named");
+    if (!queuesOn()) {
+      if (row && row.parentNode) row.parentNode.removeChild(row);
+      closeNameSheet();
+      return;
+    }
+    if (!row) {
+      row = document.createElement("div");
+      row.id = "queue-named";
+      picker.appendChild(row);
+    }
+    row.replaceChildren();
+    savedQueues().forEach(function (q) {
+      var chip = namedButton("data-queue-named", q.id, q.name);
+      if (openQueue && openQueue.id === q.id) chip.className = "on";
+      row.appendChild(chip);
+    });
+    if (desks.length) row.appendChild(namedButton("data-queue-name-open", "1", NAME_OPEN));
+    if (openQueue) row.appendChild(namedButton("data-queue-forget", openQueue.id, NAME_FORGET));
+  }
+
+  function closeNameSheet() {
+    nameSheet = null;
+    var el = document.getElementById("queue-named-sheet");
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function openNameSheet() {
+    if (!queuesOn() || !desks.length) return;
+    closeNameSheet();
+    var picked = {};
+    if (openQueue) openQueue.slugs.forEach(function (s) { picked[s] = true; });
+    else if (mode !== "all" && deskBySlug(mode)) picked[mode] = true;
+    else desks.forEach(function (d) { picked[d.slug] = true; });
+    nameSheet = { picked: picked };
+    var wrap = document.createElement("div");
+    wrap.id = "queue-named-sheet";
+    var head = document.createElement("h2");
+    head.textContent = NAME_HEAD;
+    var input = document.createElement("input");
+    input.type = "text";
+    input.id = "queue-named-name";
+    input.setAttribute("maxlength", "40");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("aria-label", NAME_HEAD);
+    input.setAttribute("placeholder", NAME_HINT);
+    var help = document.createElement("p");
+    help.className = "meta";
+    help.textContent = NAME_HELP;
+    var list = document.createElement("div");
+    list.className = "queue-named-desks";
+    desks.forEach(function (d) {
+      var b = namedButton("data-queue-name-pick", d.slug, d.name || d.slug);
+      b.setAttribute("aria-pressed", picked[d.slug] ? "true" : "false");
+      list.appendChild(b);
+    });
+    var err = document.createElement("p");
+    err.setAttribute("data-queue-named-error", "1");
+    err.setAttribute("role", "alert");
+    err.hidden = true;
+    var actions = document.createElement("div");
+    actions.className = "queue-named-actions";
+    actions.appendChild(namedButton("data-queue-name-save", "1", NAME_SAVE));
+    actions.appendChild(namedButton("data-queue-name-cancel", "1", NAME_CANCEL));
+    wrap.appendChild(head);
+    wrap.appendChild(input);
+    wrap.appendChild(help);
+    wrap.appendChild(list);
+    wrap.appendChild(err);
+    wrap.appendChild(actions);
+    var picker = document.getElementById("queue-desk-picker");
+    if (picker) picker.appendChild(wrap);
+    if (typeof input.focus === "function") { try { input.focus(); } catch (e) {} }
+  }
+
+  function toggleNamePick(btn) {
+    if (!nameSheet) return;
+    var slug = slugify(btn.getAttribute("data-queue-name-pick") || "");
+    if (!slug) return;
+    nameSheet.picked[slug] = !nameSheet.picked[slug];
+    btn.setAttribute("aria-pressed", nameSheet.picked[slug] ? "true" : "false");
+  }
+
+  function saveNameSheet() {
+    if (!nameSheet || !queuesOn()) return;
+    var input = document.getElementById("queue-named-name");
+    var slugs = desks.map(function (d) { return d.slug; }).filter(function (s) { return nameSheet.picked[s]; });
+    var out = null;
+    try { out = AIADesks.saveQueue({ name: input ? input.value : "", slugs: slugs }); } catch (e) { out = null; }
+    if (!out || !out.ok) {
+      var err = null;
+      walkEls(document.getElementById("queue-named-sheet"), function (el) {
+        if (!err && el.getAttribute && el.getAttribute("data-queue-named-error") !== null) err = el;
+      });
+      if (err) {
+        err.textContent = NAME_ERRORS[(out && out.error) || "name"] || NAME_ERRORS.name;
+        err.hidden = false;
+      }
+      return;
+    }
+    if (openQueue && out.queue && out.queue.id === openQueue.id) openQueue = out.queue;
+    closeNameSheet();
+    paintNamed();
+    paintBanner();
+  }
+
+  function forgetNamed(id) {
+    if (!queuesOn() || !id) return;
+    try { AIADesks.forgetQueue(id); } catch (e) {}
+    if (openQueue && openQueue.id === id) { selectDesk(""); return; }
+    paintNamed();
+  }
+
+  // Open a named queue: its desks' cards only. The working desk (where new work lands) stays as it was.
+  function openNamed(id, fromPop) {
+    var q = queueById(id);
+    if (!q) return;
+    openQueue = q;
+    mode = "q:" + q.id;
+    if (!fromPop) writeQueueUrl(q);
+    paintPicker();
+    showNative(false);
+    paintBanner();
+    quietPhoneView();
+    loading = true;
+    loadError = false;
+    paintCards(visibleCards());
+    refreshCards();
   }
 
   function deskLabelText(j) {
@@ -292,21 +1000,35 @@
     return id ? id + "@" + desk : "";
   }
 
+  // The old status line, except where it would only repeat the card's state label
+  // (a waiting card that needs you shows "Needs you" once, as the label).
+  function statusLine(j) {
+    var text = plainStatus(j && j.status);
+    return text === queueState(j) ? "" : text;
+  }
+
   function buildCard(j) {
     var card = document.createElement("article");
     card.className = "item";
     var key = cardKey(j);
     if (key) card.setAttribute("data-queue-card", key);
+    card.appendChild(buildIdFace(j));
       if (mode === "all") {
         var lab = document.createElement("p");
         lab.className = "queue-desk-label";
         lab.textContent = deskLabelText(j);
         card.appendChild(lab);
       }
+    if (mode !== "all" && openQueue) {
+      var qlab = document.createElement("p");
+      qlab.className = "queue-desk-label";
+      qlab.textContent = deskLabelText(j);
+      card.appendChild(qlab);
+    }
     var meta = document.createElement("p");
     meta.className = "meta";
     meta.setAttribute("data-queue-status", "1");
-    meta.textContent = plainStatus(j.status);
+    meta.textContent = statusLine(j);
     var title = document.createElement("h3");
     title.textContent = j.title || "Card";
     var next = document.createElement("p");
@@ -317,40 +1039,99 @@
     go.type = "button";
     go.setAttribute("data-queue-desk", j.deskSlug || j.slug || j.desk || j.workspace || "");
     go.textContent = "Show this desk";
-    card.appendChild(meta);
+    if (meta.textContent) card.appendChild(meta);
+    var state = buildState(j);
+    if (state) card.appendChild(state);
     card.appendChild(title);
     card.appendChild(next);
+    var taps = queueState(j) === STATE_RUNNING ? null : buildControls(j);
+    if (taps) card.appendChild(taps);
+    var job = buildJob(j);
+    if (job) card.appendChild(job);
     if (go.getAttribute("data-queue-desk")) card.appendChild(go);
     return card;
   }
 
   function cardMatches(el, j) {
     if (!el) return false;
-    var lab = null, status = null, title = null, next = null;
+    var lab = null, status = null, title = null, next = null, state = null, taps = null, job = null, idf = null;
     var kids = el.children || [];
     for (var i = 0; i < kids.length; i++) {
       var n = kids[i];
-      if (!lab && n.className === "queue-desk-label") lab = n;
+      if (!idf && n.getAttribute && n.getAttribute("data-queue-idface") !== null) idf = n;
+      else if (!job && n.getAttribute && n.getAttribute("data-queue-job") !== null) job = n;
+      else if (!state && n.getAttribute && n.getAttribute("data-queue-state") !== null) state = n;
+      else if (!taps && n.getAttribute && n.getAttribute("data-queue-controls") !== null) taps = n;
+      else if (!lab && n.className === "queue-desk-label") lab = n;
       else if (!status && n.getAttribute && n.getAttribute("data-queue-status") === "1") status = n;
       else if (!title && n.tagName === "H3") title = n;
       else if (!next && n.getAttribute && n.getAttribute("data-queue-next") === "1") next = n;
     }
-    var wantLab = mode === "all" ? deskLabelText(j) : "";
+    var wantLab = (mode === "all" || openQueue) ? deskLabelText(j) : "";
     var haveLab = lab ? lab.textContent : "";
     if (wantLab && haveLab !== wantLab) return false;
-    if ((status ? status.textContent : "") !== plainStatus(j.status)) return false;
+    if ((status ? status.textContent : "") !== statusLine(j)) return false;
     if ((title ? title.textContent : "") !== (j.title || "Card")) return false;
     var wantNext = j.needLine || j.next || "Pick this desk in the Queue to decide.";
     if ((next ? next.textContent : "") !== wantNext) return false;
+    if ((state ? state.textContent : "") !== queueState(j)) return false;
+    var wantTaps = rowSig(j);
+    if ((taps ? taps.getAttribute("data-queue-controls") : ",,") !== wantTaps) return false;
+    if ((job ? job.getAttribute("data-queue-job") : "") !== jobSig(j)) return false;
+    if ((idf ? idf.getAttribute("data-queue-idface") : "") !== idSig(j)) return false;
     return true;
   }
 
   function updateCard(el, j) {
     var kids = el.children || [];
+    var oldState = null, oldTaps = null, statusEl = null, nextEl = null, titleEl = null, oldJob = null, oldId = null;
+    for (var s = 0; s < kids.length; s++) {
+      var k = kids[s];
+      if (!k || !k.getAttribute) continue;
+      if (k.getAttribute("data-queue-idface") !== null) oldId = k;
+      else if (k.getAttribute("data-queue-job") !== null) oldJob = k;
+      else if (k.getAttribute("data-queue-state") !== null) oldState = k;
+      else if (k.getAttribute("data-queue-controls") !== null) oldTaps = k;
+      else if (k.getAttribute("data-queue-status") === "1") statusEl = k;
+      else if (k.getAttribute("data-queue-next") === "1") nextEl = k;
+      else if (!titleEl && k.tagName === "H3") titleEl = k;
+    }
+    var wantId = idSig(j);
+    if (oldId && oldId.getAttribute("data-queue-idface") !== wantId) { el.removeChild(oldId); oldId = null; }
+    if (!oldId) el.insertBefore(buildIdFace(j), el.firstChild || null);
+    var wantState = queueState(j);
+    if (oldState && (!wantState || oldState.textContent !== wantState)) { el.removeChild(oldState); oldState = null; }
+    if (!oldState && wantState && titleEl) { oldState = buildState(j); el.insertBefore(oldState, titleEl); }
+    var wantStatus = statusLine(j);
+    if (statusEl && !wantStatus) { el.removeChild(statusEl); statusEl = null; }
+    if (!statusEl && wantStatus && (oldState || titleEl)) {
+      statusEl = document.createElement("p");
+      statusEl.className = "meta";
+      statusEl.setAttribute("data-queue-status", "1");
+      statusEl.textContent = wantStatus;
+      el.insertBefore(statusEl, oldState || titleEl);
+    }
+    if (oldTaps && oldTaps.getAttribute("data-queue-controls") !== rowSig(j)) { el.removeChild(oldTaps); oldTaps = null; }
+    if (!oldTaps && nextEl && rowSig(j) !== ",,") {
+      var taps = buildControls(j);
+      if (taps) el.insertBefore(taps, nextEl.nextSibling);
+    }
+    var wantJob = jobSig(j);
+    if (oldJob && oldJob.getAttribute("data-queue-job") !== wantJob) { el.removeChild(oldJob); oldJob = null; }
+    if (!oldJob && wantJob) {
+      var job = buildJob(j);
+      var goEl = null;
+      kids = el.children || [];
+      for (var g = 0; g < kids.length; g++) {
+        if (kids[g] && kids[g].getAttribute && kids[g].getAttribute("data-queue-desk") !== null && kids[g].tagName === "BUTTON") goEl = kids[g];
+      }
+      if (job) el.insertBefore(job, goEl);
+    }
+    kids = el.children || [];
     for (var i = 0; i < kids.length; i++) {
       var n = kids[i];
       if (n.className === "queue-desk-label") n.textContent = deskLabelText(j);
-      else if (n.getAttribute && n.getAttribute("data-queue-status") === "1") n.textContent = plainStatus(j.status);
+      else if (n.getAttribute && n.getAttribute("data-queue-status") === "1") n.textContent = statusLine(j);
       else if (n.tagName === "H3") n.textContent = j.title || "Card";
       else if (n.getAttribute && n.getAttribute("data-queue-next") === "1") n.textContent = j.needLine || j.next || "Pick this desk in the Queue to decide.";
     }
@@ -583,9 +1364,9 @@
     if (!open.length && loadError) { errorState(box, LOAD_FAILED); return; }
     if (loadError) errorState(box, SOME_FAILED);
     if (!open.length) {
-      var named = mode !== "all" ? deskBySlug(mode) : null;
+      var named = mode !== "all" && !openQueue ? deskBySlug(mode) : null;
       if (!desks.length) emptyState(box, "No desks in this Queue yet. Create a desk to start.", "/onboard", "Create a desk");
-      else emptyState(box, named ? ("Nothing waiting on " + named.name + ". Drop a card to start.") : "Nothing waiting in this Queue. Drop a card to start.", "/drop", "Drop a card");
+      else emptyState(box, openQueue ? ("Nothing waiting in " + openQueue.name + ". Drop a card to start.") : named ? ("Nothing waiting on " + named.name + ". Drop a card to start.") : "Nothing waiting in this Queue. Drop a card to start.", "/drop", "Drop a card");
       armAfterGoodPaint();
       return;
     }
@@ -613,7 +1394,7 @@
     var slug = slugify(row.slug || row.biz || row.name || "");
     if (!slug || seen[slug]) return;
     seen[slug] = true;
-    list.push({ slug: slug, name: String(row.name || row.biz || slug) });
+    list.push({ slug: slug, name: String(row.name || row.biz || slug), own: (row.yours === "own" || row.role === "owner") && row.status !== "denied" && row.status !== "pending" });
   }
 
   function fromMine(data) {
@@ -700,8 +1481,47 @@
       deskSlug: slug,
       slug: (j && j.slug) || slug,
       desk: (j && j.desk) || slug,
-      deskName: (known && known.name) || (desk && desk.name) || slug || "Desk"
+      deskName: (known && known.name) || (desk && desk.name) || slug || "Desk",
+      draft: typeof j.draft === "string" ? j.draft : "",
+      decide: j.decide === true,
+      awaiting: j.awaiting || "",
+      offDesk: j.offDesk === true,
+      needs: Array.isArray(j.needs) ? j.needs.map(function (a) { return { id: a && a.id }; }) : [],
+      amount: j.amount,
+      ask: j.ask,
+      createdAt: keepAt(j.createdAt),
+      from: keepStr(j.from),
+      notes: keepStr(j.notes),
+      why: keepStr(j.why),
+      followNote: keepStr(j.followNote),
+      thread: keepTalk(j.thread, true),
+      replies: keepTalk(j.replies, false),
+      agentDraft: j.agentDraft && typeof j.agentDraft === "object" ? { at: keepAt(j.agentDraft.at), name: keepStr(j.agentDraft.name), crew: keepStr(j.agentDraft.crew), text: keepStr(j.agentDraft.text) } : null,
+      deskAi: j.deskAi && typeof j.deskAi === "object" ? { name: keepStr(j.deskAi.name) } : null,
+      grokAt: keepAt(j.grokAt),
+      kind: keepStr(j.kind),
+      contactName: keepStr(j.contactName),
+      flow: Array.isArray(j.flow) ? j.flow.map(function (f) { return { step: f && keepStr(f.step), at: f && keepAt(f.at) }; }) : [],
+      killReason: keepStr(j.killReason),
+      doneAt: keepAt(j.doneAt),
+      doneHow: keepStr(j.doneHow),
+      priorityAt: keepAt(j.priorityAt)
     };
+  }
+  // Only plain stored values reach the job view: strings, and times as a string or a number.
+  function keepStr(v) {
+    return typeof v === "string" ? v : "";
+  }
+  function keepAt(v) {
+    return typeof v === "string" || (typeof v === "number" && isFinite(v)) ? v : "";
+  }
+  function keepTalk(rows, withKind) {
+    if (!Array.isArray(rows)) return [];
+    return rows.map(function (r) {
+      var o = { at: r && keepAt(r.at), from: r && keepStr(r.from), text: r && keepStr(r.text) };
+      if (withKind) o.kind = r && keepStr(r.kind);
+      return o;
+    });
   }
 
   // Real all-desks read: ok response, and every card has a slug. Empty list counts.
@@ -723,6 +1543,31 @@
       return rows;
     } catch (e) {
       if (mine) mine.allFailed = true;
+      return null;
+    }
+  }
+
+  // Listed read for a named queue: GET /api/jobs?desks=slug-a,slug-b on the account session.
+  // Counts only when ok and every card has a slug from that list. One bad slug refuses the whole read (403).
+  async function readListedDesks(slugs) {
+    var mine = load;
+    var tok = "";
+    try { tok = localStorage.getItem("aia_session") || ""; } catch (e) {}
+    if (!tok || !slugs.length) return null;
+    try {
+      var r = await fetch("/api/jobs?desks=" + slugs.map(encodeURIComponent).join(","), {
+        headers: { "Accept": "application/json", "X-Session": tok },
+        signal: mine ? mine.signal : waitSignal()
+      });
+      var data = await r.json().catch(function () { return null; });
+      if (!r.ok || !data || data.error || data.ok !== true) return null;
+      var list = Array.isArray(data.jobs) ? data.jobs : null;
+      if (!list || everyCardHasSlug(list) !== true) return null;
+      for (var i = 0; i < list.length; i++) {
+        if (slugs.indexOf(slugify(list[i].slug)) < 0) return null;
+      }
+      return list;
+    } catch (e) {
       return null;
     }
   }
@@ -808,6 +1653,22 @@
           part.forEach(function (row) { next.push(row); });
         }
       }
+    } else if (openQueue) {
+      var wanted = openQueue.slugs.slice();
+      var listedRows = await readListedDesks(wanted);
+      if (gen !== loadGen) return;
+      if (listedRows) {
+        next = listedRows.map(function (j) { return mapCard(j, null); });
+      } else {
+        // The list read was refused: read each desk still on the account list; a missing desk is a failed read.
+        for (var q = 0; q < wanted.length; q++) {
+          var known = deskBySlug(wanted[q]);
+          if (!known) { me.failed = true; continue; }
+          var got = await jobsForDesk(known);
+          if (gen !== loadGen) return;
+          got.forEach(function (row) { next.push(row); });
+        }
+      }
     } else {
       var desk = deskBySlug(mode) || { slug: mode, name: mode };
       next = await jobsForDesk(desk);
@@ -867,11 +1728,16 @@
 
   function visibleCards() {
     if (mode === "all") return cards;
+    if (openQueue) {
+      var set = openQueue.slugs;
+      return cards.filter(function (j) { return set.indexOf(slugify(j.deskSlug || j.slug || j.desk || j.workspace)) >= 0; });
+    }
     return cards.filter(function (j) { return (j.deskSlug || j.slug || j.desk || j.workspace) === mode; });
   }
 
   function selectDesk(slug, fromPop) {
     slug = slugify(slug);
+    openQueue = null;
     if (slug && !deskBySlug(slug)) desks.push({ slug: slug, name: slug });
     mode = slug || "all";
     if (!fromPop) writeWorkspace(slug);
@@ -956,6 +1822,16 @@
     // pushes #aia-wallet out of the desktop LCP window and promotes later card text.
     picker.hidden = false;
     picker.addEventListener("click", function (e) {
+      var near = function (sel) { return e.target && e.target.closest ? e.target.closest(sel) : null; };
+      var chip = near("[data-queue-named]");
+      if (chip) { openNamed(chip.getAttribute("data-queue-named") || ""); return; }
+      if (near("[data-queue-name-open]")) { openNameSheet(); return; }
+      var pick = near("[data-queue-name-pick]");
+      if (pick) { toggleNamePick(pick); return; }
+      if (near("[data-queue-name-save]")) { saveNameSheet(); return; }
+      if (near("[data-queue-name-cancel]")) { closeNameSheet(); return; }
+      var gone = near("[data-queue-forget]");
+      if (gone) { forgetNamed(gone.getAttribute("data-queue-forget") || ""); return; }
       var btn = e.target && e.target.closest ? e.target.closest("[data-queue-desk]") : null;
       if (!btn || btn.id === "queue-add-desk") return;
       selectDesk(btn.getAttribute("data-queue-desk") || "");
@@ -963,11 +1839,19 @@
     list.addEventListener("click", function (e) {
       var again = e.target && e.target.closest ? e.target.closest("[data-queue-retry]") : null;
       if (again) { retryLoad(); return; }
+      var yesBtn = e.target && e.target.closest ? e.target.closest("[data-queue-yes]") : null;
+      if (yesBtn) { queueYes(yesBtn); return; }
+      var stopBtn = e.target && e.target.closest ? e.target.closest("[data-queue-stop]") : null;
+      if (stopBtn) { queueStopAsk(stopBtn, "data-queue-stop"); return; }
+      var killBtn = e.target && e.target.closest ? e.target.closest("[data-queue-kill]") : null;
+      if (killBtn) { queueStopAsk(killBtn, "data-queue-kill"); return; }
       var btn = e.target && e.target.closest ? e.target.closest("[data-queue-desk]") : null;
       if (!btn) return;
       selectDesk(btn.getAttribute("data-queue-desk") || "");
     });
     window.addEventListener("popstate", function () {
+      var q = readWorkspace() ? null : readQueueParam();
+      if (q) { openNamed(q.id, true); return; }
       selectDesk(readWorkspace(), true);
     });
     watchNative();
@@ -988,12 +1872,14 @@
     var asked = readWorkspace();
     if (asked && !deskBySlug(asked)) desks.push({ slug: asked, name: asked });
     mode = asked || "all";
+    var askedQueue = asked ? null : readQueueParam();
+    if (askedQueue) { openQueue = askedQueue; mode = "q:" + askedQueue.id; }
     rememberAll();
     paintPicker();
     showNative(false);
     paintBanner();
     quietPhoneView();
-    if (mode !== "all") rememberDesk(mode);
+    if (mode !== "all" && !openQueue) rememberDesk(mode);
     await refreshCards();
   }
 

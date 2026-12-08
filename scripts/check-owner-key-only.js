@@ -5,15 +5,12 @@ require("./_env-guard");
 // set. Status follows the requesting desk's owner key, not an env key and not
 // another desk's key. Public /api/health has no desk: deskAi.on and
 // drafts.included stay false, deskAccounts stays 0, and the body does not
-// reveal that some other desk has a key. A desk with no key stays off on
-// status while suggest says needsKey. A desk with its own key can draft.
-// A refused key save stays keyLocked and includes plain words. Suggest tells
-// the owner to add a key. The connections Grok note carries
-// the bill line. A packed desk key drafts when
-// AIA_CONNECT_SECRET is set. With that secret unset, saving a key is refused
-// and unwrap does not decrypt. XAI_API_KEY, BLOB_READ_WRITE_TOKEN_READ_WRITE_TOKEN,
-// and the old pilot string are not the cipher. No production env. Values are
-// never printed.
+// reveal that some other desk has a key. A desk with no key, or a saved key
+// that does not unwrap, stays off on status. A desk with its own key can draft.
+// A packed desk key drafts when AIA_CONNECT_SECRET is set. With that secret
+// unset, saving a key is refused and unwrap does not decrypt. XAI_API_KEY,
+// BLOB_READ_WRITE_TOKEN_READ_WRITE_TOKEN, and the old pilot string are not the
+// cipher. No production env. Values are never printed.
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -43,10 +40,17 @@ const SLUG_B = "owner-key-b";
 const PIN = "4821";
 const DESK_KEY = "xai-owner-desk-key-0001";
 const SECRET = "owner-key-check-secret";
-const NOTE = "A Desk AI can't draft on this phone yet.";
-const SUGGEST_NOTE = "Add your key on Connections. A Desk AI can't draft on this phone yet. You can still put the work on the queue.";
+const NOTE = "A Desk AI can't draft on this account yet.";
+const OLD_NOTE = "A Desk AI can't draft on this phone yet.";
+// api/_packs.js grok note was not part of #587 and keeps its own words.
+const PACKS_NOTE = "A Desk AI can't draft on this phone yet.";
+const ON_NOTE = "A Desk AI can draft.";
+const SUGGEST_NOTE = "Add your key on Connections. A Desk AI can't draft on this account yet. You can still put the work on the queue.";
+const PHONE_SUGGEST_NOTE = "Add your key on Connections. A Desk AI can't draft on this phone yet. You can still put the work on the queue.";
+const OLD_SUGGEST_NOTE = "A Desk AI can't draft on this phone yet. You can still put the work on the queue.";
 const LOCK_NOTE = "This desk can't save a key yet. Nothing was saved.";
-const BILL_LINE = "Your key, your xAI bill. AIA charges nothing.";
+const GROK_NOTE = "Log in at console.x.ai. Paste the API key. Drafts only. Your key, your xAI bill. AIA charges nothing.";
+const OLD_GROK_NOTE = "Log in at console.x.ai. Paste the API key. Drafts only.";
 
 let failed = 0;
 function fail(m) { failed += 1; console.error("FAIL " + m); process.exitCode = 1; }
@@ -141,7 +145,9 @@ function assertDraftsOff(body, label) {
     eq(auto.drafts.included, false, label + ": drafts.included is false");
   }
   eq(desk.note, NOTE, label + ": deskAi note does not claim drafting");
-  if (JSON.stringify(auto).indexOf("A Desk AI can draft.") >= 0) fail(label + ": note says a Desk AI can draft");
+  if (JSON.stringify(body || {}).indexOf(OLD_NOTE) >= 0) fail(label + ": still says the old on-this-phone note");
+  else pass(label + ": old on-this-phone note is gone");
+  if (JSON.stringify(auto).indexOf(ON_NOTE) >= 0) fail(label + ": note says a Desk AI can draft");
   else pass(label + ": notes do not say a Desk AI can draft");
 }
 
@@ -152,7 +158,7 @@ function assertDraftsOn(body, label) {
   if (auto.drafts && Object.prototype.hasOwnProperty.call(auto.drafts, "included")) {
     eq(auto.drafts.included, true, label + ": drafts.included is true");
   }
-  eq(desk.note, "A Desk AI can draft.", label + ": deskAi note says drafting");
+  eq(desk.note, ON_NOTE, label + ": deskAi note says drafting");
 }
 
 function assertNoPublicKeyLeak(body, label) {
@@ -164,7 +170,7 @@ function assertNoPublicKeyLeak(body, label) {
   const json = JSON.stringify(body || {});
   if (json.indexOf(DESK_KEY) >= 0) fail(label + ": body contains the desk key");
   else pass(label + ": body does not contain the desk key");
-  if (json.indexOf("A Desk AI can draft.") >= 0) fail(label + ": body says a Desk AI can draft");
+  if (json.indexOf(ON_NOTE) >= 0) fail(label + ": body says a Desk AI can draft");
   else pass(label + ": body does not say a Desk AI can draft");
 }
 
@@ -206,8 +212,9 @@ async function main() {
   const ownerB = { "x-workspace": SLUG_B, "x-pin": PIN };
   const wall = await call(connections, "GET", owner, {}, {});
   const grokRow = ((wall.body && wall.body.ai) || []).filter(function (p) { return p && p.id === "grok"; })[0] || {};
-  if (String(grokRow.note || "").indexOf(BILL_LINE) < 0) fail("connections Grok note missing the bill line");
-  else pass("connections Grok note has the bill line");
+  eq(grokRow.note, GROK_NOTE, "connections Grok note has the bill line");
+  if (grokRow.note === OLD_GROK_NOTE) fail("connections Grok note is still the old line without the bill line");
+  else pass("connections Grok old line without the bill line is gone");
 
   mem.connections = mem.connections.filter(function (c) { return !c || c.workspace !== SLUG; });
   envKeys(false);
@@ -245,8 +252,12 @@ async function main() {
   eq(suggest.statusCode, 200, "suggest answers");
   eq(suggest.body && suggest.body.grok, "needsKey", "suggest surfaces needsKey");
   eq(suggest.body && suggest.body.note, SUGGEST_NOTE, "suggest tells the owner to add a key");
-  if (!suggest.body || String(suggest.body.note || "").indexOf("Add your key") < 0) fail("suggest note has no add-your-key step");
-  else pass("suggest note is a step to add your key");
+  if (!suggest.body || String(suggest.body.note || "").indexOf("Add your key on Connections.") !== 0) fail("suggest note does not start with the add-your-key step");
+  else pass("suggest note starts with the add-your-key step");
+  if (suggest.body && suggest.body.note === OLD_SUGGEST_NOTE) fail("suggest still has the old note without the add-your-key step");
+  else pass("suggest old note without the add-your-key step is gone");
+  if (!suggest.body || String(suggest.body.note || "").indexOf("on this phone") >= 0 || suggest.body.note === PHONE_SUGGEST_NOTE) fail("suggest still says on this phone");
+  else pass("suggest old on-this-phone note is gone");
   eq(fetches, 0, "suggest did not fetch");
 
   const captured = await call(jobs, "POST", owner, { action: "capture", title: "Capture porch" });
@@ -273,7 +284,7 @@ async function main() {
   const listed = await call(packs, "GET", owner, {}, {});
   eq(listed.statusCode, 200, "packs list answers");
   eq(listed.body && listed.body.grok && listed.body.grok.on, false, "packs list is off without a desk key");
-  eq(listed.body && listed.body.grok && listed.body.grok.note, NOTE, "packs list uses the drafts-off note");
+  eq(listed.body && listed.body.grok && listed.body.grok.note, PACKS_NOTE, "packs list uses the drafts-off note");
   if (JSON.stringify(listed.body && listed.body.grok || {}).indexOf("XAI_API_KEY") >= 0) fail("packs list still names XAI_API_KEY");
   else pass("packs list does not name XAI_API_KEY");
 
@@ -331,6 +342,8 @@ async function main() {
   eq(sugB.statusCode, 200, "desk B suggest answers");
   eq(sugB.body && sugB.body.grok, "needsKey", "desk B suggest needs a key");
   eq(sugB.body && sugB.body.note, SUGGEST_NOTE, "desk B suggest tells them to add a key");
+  if (!sugB.body || String(sugB.body.note || "").indexOf("on this phone") >= 0) fail("desk B suggest still says on this phone");
+  else pass("desk B suggest old on-this-phone note is gone");
   eq(fetches, beforeB, "desk B suggest did not fetch");
 
   delete process.env.AIA_CONNECT_SECRET;
@@ -349,9 +362,10 @@ async function main() {
   eq(refused.body && refused.body.error, "keyLocked", "refused save error is keyLocked");
   eq(refused.body && refused.body.reason, "needsConnectSecret", "refused save reason is needsConnectSecret");
   eq(refused.body && refused.body.note, LOCK_NOTE, "keyLocked includes plain words");
-  if (/AIA_CONNECT_SECRET|XAI_API_KEY|needsConnectSecret/.test(String((refused.body && refused.body.note) || ""))) {
-    fail("keyLocked plain words name a machine code");
-  } else pass("keyLocked plain words do not name a machine code");
+  if (!refused.body || !Object.prototype.hasOwnProperty.call(refused.body, "note")) fail("keyLocked is still the old body without a note");
+  else pass("keyLocked old body without a note is gone");
+  if (/AIA_CONNECT_SECRET|XAI_API_KEY|needsConnectSecret/.test(String((refused.body && refused.body.note) || ""))) fail("keyLocked plain words name a machine code");
+  else pass("keyLocked plain words do not name a machine code");
   const after = (mem.connections || []).filter(function (c) { return c && c.workspace === SLUG && c.provider === "openai"; }).length;
   eq(after, before, "refused save did not store a key");
   const packedAfter = (mem.connections.find(function (c) { return c && c.workspace === SLUG && c.provider === "grok"; }) || {}).keyPacked || "";

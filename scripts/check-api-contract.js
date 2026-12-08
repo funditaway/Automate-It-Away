@@ -69,7 +69,8 @@ async function main() {
  const grokOn = !!deskAi.on;
  if (envJargon.test(healthJson)) fail("env jargon");
  else if (grokOn && grokNote !== "A Desk AI can draft.") fail("deskAi on note " + JSON.stringify(grokNote));
- else if (!grokOn && grokNote !== "A Desk AI can't draft on this phone yet.") fail("deskAi off note " + JSON.stringify(grokNote));
+ else if (!grokOn && grokNote !== "A Desk AI can't draft on this account yet.") fail("deskAi off note " + JSON.stringify(grokNote));
+ else if (healthJson.indexOf("A Desk AI can't draft on this phone yet.") >= 0) fail("deskAi old phone note");
  else if ((res.body.automation || {}).grok && !(res.body.automation || {}).deskAi) fail("need deskAi not grok");
  else pass("deskAi");
  if (strangerJargon.test(healthJson) || (res.body.store && res.body.store.blob)) fail("stranger dump");
@@ -94,9 +95,26 @@ async function main() {
  else if (/API key not set/.test(statusHtml) || /Drafts are off — no XAI_API_KEY/.test(statusHtml) || /no XAI_API_KEY on this box/.test(statusHtml)) fail("status XAI");
  else if (/id="raw"|deskPublicDump|JSON\.stringify/.test(statusHtml)) fail("status raw dump");
  else if (/\bblob\b|Decentraweb|BLOB_|XAI_API_KEY|AIA_GROK_|GROK_API_KEY|env present/i.test(statusHtml)) fail("status stranger");
- else if (!/A Desk AI can't draft on this phone yet/.test(statusHtml)) fail("status drafts-off voice");
+ else if (statusHtml.indexOf("A Desk AI can't draft on this account yet.") < 0) fail("status drafts-off voice");
  else if (!/AIA name sign-up is off for now/.test(statusHtml) || !/Saved on this desk/.test(statusHtml) || !/Photos and files are saved/.test(statusHtml)) fail("status desk voice");
  else pass("st.html");
+ // status.html says "account", not "phone". These run on their own, not behind the else-if chain above,
+ // so a leftover phone line fails even when an earlier branch already failed.
+ let stBad = 0;
+ const stFail = (m) => { stBad += 1; fail(m); };
+ const STATUS_ON_NEW = "A Desk AI can draft on this account. Drafts land on the card. You still tap Yes or Stop.";
+ const STATUS_OFF_NEW = "A Desk AI can't draft on this account yet.";
+ const STATUS_ON_OLD = "A Desk AI can draft on this phone. Drafts land on the card. You still tap Yes or Stop.";
+ const STATUS_OFF_OLD = "A Desk AI can't draft on this phone yet.";
+ if (statusHtml.indexOf(STATUS_ON_NEW) < 0) stFail("status.html can-draft line must say 'on this account'");
+ if (statusHtml.indexOf(STATUS_OFF_NEW) < 0) stFail("status.html drafts-off fallback must be exactly '" + STATUS_OFF_NEW + "'");
+ if (!/\?\s*"A Desk AI can draft on this account\. Drafts land on the card\. You still tap Yes or Stop\."\s*:\s*"A Desk AI can't draft on this account yet\."\)/.test(statusHtml)) stFail("status.html can-draft and drafts-off lines must both be the account wording, side by side");
+ if (statusHtml.indexOf(STATUS_ON_OLD) >= 0) stFail("status.html still has the old 'can draft on this phone' line");
+ if (statusHtml.indexOf(STATUS_OFF_OLD) >= 0) stFail("status.html still has the old \"can't draft on this phone yet\" fallback");
+ if (/Desk AI can(?:'t)? draft on this phone/.test(statusHtml)) stFail("status.html must not say a Desk AI drafts 'on this phone'");
+ if (/Desk AI can(?:'t)? draft on this desk/.test(statusHtml)) stFail("status.html must say 'on this account', not 'on this desk'");
+ if ((statusHtml.match(/draft on this account/g) || []).length !== 2) stFail("status.html must have exactly two 'draft on this account' lines");
+ if (!stBad) pass("st.html.account");
  const st = mockRes();
  await status({ method: "GET", headers: {}, query: {} }, st);
  if (st.statusCode !== 200 || !st.body || st.body.ok !== true) fail("status endpoint"); else pass("st");
@@ -114,7 +132,8 @@ async function main() {
  else if (!stDesk.note) fail("status deskAi.note");
  else if ((st.body.automation || {}).grok && !(st.body.automation || {}).deskAi) fail("status need deskAi");
  else if (stDesk.on && stDesk.note !== "A Desk AI can draft.") fail("status deskAi on note");
- else if (!stDesk.on && stDesk.note !== "A Desk AI can't draft on this phone yet.") fail("status deskAi off note");
+ else if (!stDesk.on && stDesk.note !== "A Desk AI can't draft on this account yet.") fail("status deskAi off note");
+ else if (statusJson.indexOf("A Desk AI can't draft on this phone yet.") >= 0) fail("status deskAi old phone note");
  else pass("st.deskAi");
  const statusTldFace = JSON.stringify(st.body.aiaTld || {});
  if (/decentraweb|approveUrl|registerUrl|lockDomain|oidc|\bblob\b/i.test(statusTldFace)) fail("status aiaTld dump");
@@ -144,13 +163,47 @@ async function main() {
  const onDesk = (onRes.body.automation && (onRes.body.automation.deskAi || onRes.body.automation.grok)) || {};
  const onDrafts = (onRes.body.automation && onRes.body.automation.drafts) || {};
  const onJson = JSON.stringify(onRes.body);
- if (!onRes.body.automation || onDesk.on) fail("drafts on without an owner key");
- else if ((onDesk.note || "") !== "A Desk AI can't draft on this phone yet.") fail("drafts off note");
- else if (onDrafts.included) fail("drafts.included without an owner key");
+ // Drafting uses the desk owner's own key (#462). A server key does not make
+ // public health claim drafting, and public health has no desk to ask about.
+ if (!onRes.body.automation || onDesk.on !== false) fail("drafts on without an owner key");
+ else if ((onDesk.note || "") !== "A Desk AI can't draft on this account yet.") fail("drafts off note");
+ else if (onJson.indexOf("A Desk AI can't draft on this phone yet.") >= 0) fail("drafts old phone note");
+ else if (onDrafts.included !== false) fail("drafts.included without an owner key");
  else if (onJson.indexOf("A Desk AI can draft.") >= 0) fail("drafts claim");
  else if (envJargon.test(onJson) || strangerJargon.test(onJson) || (onRes.body.store && onRes.body.store.blob)) fail("drafts on dump");
  else if (onRes.body.automation.grok && !onRes.body.automation.deskAi) fail("drafts on deskAi");
  else pass("drafts");
+ // Same server key, plus a saved draft key on another desk. A stranger and a
+ // desk with no key of its own on status: off, with the same plain note,
+ // never the drafting line.
+ lib.mem.connections = Array.isArray(lib.mem.connections) ? lib.mem.connections : [];
+ lib.mem.connections.push({ id: "ai_contract_count", workspace: "contract-other-desk", lane: "draft", provider: "grok", keyPacked: "contract-packed-not-a-key" });
+ for (const hdr of [{}, { "x-workspace": "probe-desk" }]) {
+  const st2 = mockRes();
+  await status({ method: "GET", headers: hdr, query: {} }, st2);
+  const d2 = ((st2.body && st2.body.automation) || {}).deskAi || {};
+  const tag = hdr["x-workspace"] ? "desk" : "stranger";
+  if (d2.on !== false) fail("status drafts on without an owner key (" + tag + ")");
+  else if (d2.note !== "A Desk AI can't draft on this account yet.") fail("status drafts off note (" + tag + ")");
+  else if (JSON.stringify(st2.body || {}).indexOf("A Desk AI can't draft on this phone yet.") >= 0) fail("status drafts old phone note (" + tag + ")");
+  else if (JSON.stringify(st2.body || {}).indexOf("A Desk AI can draft.") >= 0) fail("status drafts claim (" + tag + ")");
+  else pass("st.off." + tag);
+ }
+ // A saved draft key on some desk is not counted or hinted on public health.
+ const cntRes = mockRes();
+ await health({ method: "GET", headers: {}, query: {} }, cntRes);
+ const cntAuto = (cntRes.body && cntRes.body.automation) || {};
+ const cntDrafts = cntAuto.drafts || {};
+ if (cntDrafts.deskAccounts !== 0) fail("health counts saved keys " + JSON.stringify(cntDrafts.deskAccounts));
+ else if ((cntAuto.deskAi || {}).on !== false || cntDrafts.included !== false) fail("health drafts on from a saved key");
+ else if (JSON.stringify(cntRes.body).indexOf("contract-packed-not-a-key") >= 0) fail("health shows a saved key");
+ else pass("drafts.count");
+ lib.mem.connections = lib.mem.connections.filter((c) => !c || c.id !== "ai_contract_count");
+ // health.js reads no server AI key for deskAi or drafts.
+ const healthSrcNow = fs.readFileSync(path.join(root, "api/health.js"), "utf8");
+ if (/process\.env\.(XAI_API_KEY|GROK_API_KEY|AIA_GROK_KEY)/.test(healthSrcNow)) fail("health.js reads a server AI key");
+ else if (/deskAccounts:\s*\(mem\.connections/.test(healthSrcNow)) fail("health.js counts saved keys");
+ else pass("h.src.key");
  if (hadKey == null) delete process.env.XAI_API_KEY; else process.env.XAI_API_KEY = hadKey;
  const rulesRes = mockRes();
  await rules({ method: "GET", headers: {}, query: {} }, rulesRes);
@@ -158,6 +211,43 @@ async function main() {
  else if (!Array.isArray(rulesRes.body.starters) || rulesRes.body.starters.length) fail("starters empty");
  else if (rulesRes.body.workspace === "demo") fail("rules demo");
  else pass("rules");
+ // GET /api/rules on a real desk: only its own people see its rules, desk AIs and talk draft.
+ // A stranger or wrong code gets the same default body as no desk; a helper sees rules but not the
+ // owner's talk draft; the owner sees both. The draft and a stored rule are in the store for every read.
+ const auth = require("../api/auth");
+ const admin = require("../api/admin");
+ const callH = async (h, method, headers, body, url) => { const r = mockRes(); await h({ method: method, headers: headers || {}, body: body || {}, query: {}, url: url || "/api/rules" }, r); return r; };
+ const RS = "contract-rules";
+ const opened = await callH(auth, "POST", { "x-workspace": RS }, { action: "open", slug: RS, biz: "Contract Rules", name: "Ria", pin: "4821", email: "ria@contract.test" }, "/api/auth");
+ const rws = (lib.mem.workspaces || []).find((w) => w && w.slug === RS);
+ if (opened.statusCode !== 201 || !rws) fail("rules desk open " + opened.statusCode); else pass("rules desk open");
+ const added = await callH(rules, "POST", { "x-workspace": RS, "x-pin": "4821" }, { text: "Ria rule stays.", when: "drop", then: "note", contains: "keep" });
+ if (added.statusCode !== 201) fail("rules owner add " + added.statusCode); else pass("rules owner add");
+ const hal = await callH(admin, "POST", { "x-workspace": RS, "x-pin": "4821" }, { action: "invite", name: "Hal", pin: "2222", kind: "helper" }, "/api/admin");
+ if (!(hal.body && hal.body.person && hal.body.person.id)) fail("rules helper invite " + hal.statusCode); else pass("rules helper invite");
+ const DRAFT = "Stop anything over $5 that says gate";
+ const stored = (b) => ((b && b.rules) || []).some((x) => x && x.text === "Ria rule stays.");
+ const inStore = () => !!(rws && rws.ruleDraft && rws.ruleDraft.text === DRAFT && (rws.rules || []).some((x) => x && x.text === "Ria rule stays."));
+ const noDeskBody = JSON.stringify(Object.assign({}, rulesRes.body, { workspace: null }));
+ for (const rd of [["stranger", {}], ["wrong code", { "x-pin": "0000" }]]) {
+  if (rws) rws.ruleDraft = { text: DRAFT, when: "drop", then: "stop", ifMoney: 5, contains: "gate" };
+  if (!inStore()) { fail("rules " + rd[0] + " GET: rule and talk draft must be in the store"); continue; }
+  const g = await callH(rules, "GET", Object.assign({ "x-workspace": RS }, rd[1]));
+  const b = g.body || {};
+  if (g.statusCode !== 200 || b.ok !== true) fail("rules " + rd[0] + " GET 200, got " + g.statusCode);
+  else if (stored(b) || b.draft || (b.ais || []).length || b.canAdd !== false || b.you !== null || "desk" in b) fail("rules " + rd[0] + " GET must not show the desk's rules, desk AIs or talk draft");
+  else if (JSON.stringify(Object.assign({}, b, { workspace: null })) !== noDeskBody) fail("rules " + rd[0] + " GET must be the same default body as no desk");
+  else pass("rules " + rd[0] + " GET: default body, no desk rules, no draft");
+ }
+ if (rws) rws.ruleDraft = { text: DRAFT, when: "drop", then: "stop", ifMoney: 5, contains: "gate" };
+ const hg = await callH(rules, "GET", { "x-workspace": RS, "x-pin": "2222" });
+ if (!inStore()) fail("rules helper GET: rule and talk draft must be in the store");
+ else if (hg.statusCode !== 200 || !stored(hg.body) || !(hg.body.you && hg.body.you.name === "Hal")) fail("rules helper GET must show the desk's rules, got " + hg.statusCode);
+ else if (hg.body.draft || hg.body.canAdd !== false) fail("rules helper GET must not show the owner's talk draft");
+ else pass("rules helper GET: rules, no draft");
+ const og = await callH(rules, "GET", { "x-workspace": RS, "x-pin": "4821" });
+ if (og.statusCode !== 200 || !stored(og.body) || og.body.canAdd !== true || !(og.body.draft && og.body.draft.text === DRAFT)) fail("rules owner GET must show rules and the talk draft");
+ else pass("rules owner GET: rules and draft");
  const conn = mockRes();
  await connections({ method: "GET", headers: {}, query: {} }, conn);
  if (conn.statusCode !== 200) fail("connections");
@@ -200,7 +290,50 @@ const MUTANTS = [
   "Wallet / registry connect later as a Pipe HOLD."],
  ["old wallet note restored", "api/_connect-wallet.js",
   "Not Wallet.AIA. Payments are off for now. Nothing is charged. .aia Register when Bridge unlocks.",
-  "Not Wallet.AIA. Collect and pack pay stay HOLD. .aia Register when Bridge unlocks."]
+  "Not Wallet.AIA. Collect and pack pay stay HOLD. .aia Register when Bridge unlocks."],
+ ["stranger GET /api/rules sees the desk", "api/rules.js",
+  "    if (!row || !person) {",
+  "    if (!row) {"],
+ ["helper GET /api/rules sees the talk draft", "api/rules.js",
+  "draft: isOwner(person) ? (row.ruleDraft || null) : null,",
+  "draft: row.ruleDraft || null,"],
+ ["status can-draft line reverted to phone", "status.html",
+  "A Desk AI can draft on this account. Drafts land on the card. You still tap Yes or Stop.",
+  "A Desk AI can draft on this phone. Drafts land on the card. You still tap Yes or Stop."],
+ ["status drafts-off fallback reverted to phone", "status.html",
+  "A Desk AI can't draft on this account yet.",
+  "A Desk AI can't draft on this phone yet."],
+ ["status can-draft line says desk, not account", "status.html",
+  "A Desk AI can draft on this account. Drafts land on the card. You still tap Yes or Stop.",
+  "A Desk AI can draft on this desk. Drafts land on the card. You still tap Yes or Stop."],
+ ["status drafts-off fallback says desk, not account", "status.html",
+  "A Desk AI can't draft on this account yet.",
+  "A Desk AI can't draft on this desk yet."],
+ ["status can-draft line drops account", "status.html",
+  "A Desk AI can draft on this account. Drafts land on the card. You still tap Yes or Stop.",
+  "A Desk AI can draft on this. Drafts land on the card. You still tap Yes or Stop."],
+ ["status drafts-off fallback drops account", "status.html",
+  "A Desk AI can't draft on this account yet.",
+  "A Desk AI can't draft on this yet."],
+ ["only the can-draft line changed (fallback left on phone)", "status.html",
+  "A Desk AI can't draft on this account yet.",
+  "A Desk AI can't draft on this phone yet."],
+ ["only the fallback changed (can-draft line left on phone)", "status.html",
+  "A Desk AI can draft on this account. Drafts land on the card. You still tap Yes or Stop.",
+  "A Desk AI can draft on this phone. Drafts land on the card. You still tap Yes or Stop."],
+ ["both lines on phone and the old requirement restored", "status.html",
+  "A Desk AI can draft on this account. Drafts land on the card. You still tap Yes or Stop.",
+  "A Desk AI can draft on this phone. Drafts land on the card. You still tap Yes or Stop.",
+  [["status.html", "A Desk AI can't draft on this account yet.", "A Desk AI can't draft on this phone yet."], ["scripts/check-api-contract.js", " else if (statusHtml.indexOf(\"A Desk AI can't draft on this account yet.\") < 0) fail(\"status drafts-off voice\");", " else if (!/A Desk AI can't draft on this phone yet/.test(statusHtml)) fail(\"status drafts-off voice\");"]]],
+ ["old fallback phone line left beside the new lines", "status.html",
+  "      const grokEl = document.getElementById(\"grok\");",
+  "      const grokEl = document.getElementById(\"grok\"); // A Desk AI can't draft on this phone yet."],
+ ["old can-draft phone line left beside the new lines", "status.html",
+  "      const grokEl = document.getElementById(\"grok\");",
+  "      const grokEl = document.getElementById(\"grok\"); // A Desk AI can draft on this phone. Drafts land on the card. You still tap Yes or Stop."],
+ ["old requirement restored (status.html left on account)", "scripts/check-api-contract.js",
+  " else if (statusHtml.indexOf(\"A Desk AI can't draft on this account yet.\") < 0) fail(\"status drafts-off voice\");",
+  " else if (!/A Desk AI can't draft on this phone yet/.test(statusHtml)) fail(\"status drafts-off voice\");"]
 ];
 
 function mutate() {
@@ -238,9 +371,20 @@ function mutate() {
    const orig = fs.readFileSync(p, "utf8");
    if (orig.indexOf(find) < 0) { console.log(name + " | ANCHOR GONE"); bad += 1; return; }
    if (orig.indexOf(find) !== orig.lastIndexOf(find)) { console.log(name + " | ANCHOR NOT UNIQUE"); bad += 1; return; }
-   fs.writeFileSync(p, orig.replace(find, repl));
+   // Optional row[4]: more [file, find, repl] edits applied together in the same copy.
+   const edits = [[file, find, repl]].concat(row[4] || []);
+   const before = {};
+   const now = {};
+   let anchorBad = false;
+   edits.forEach(function (x) {
+    if (before[x[0]] === undefined) { before[x[0]] = fs.readFileSync(path.join(dir, x[0]), "utf8"); now[x[0]] = before[x[0]]; }
+    if (now[x[0]].indexOf(x[1]) < 0 || now[x[0]].indexOf(x[1]) !== now[x[0]].lastIndexOf(x[1])) { anchorBad = true; return; }
+    now[x[0]] = now[x[0]].replace(x[1], x[2]);
+   });
+   if (anchorBad) { console.log(name + " | ANCHOR GONE OR NOT UNIQUE"); bad += 1; return; }
+   Object.keys(now).forEach(function (f) { fs.writeFileSync(path.join(dir, f), now[f]); });
    const r = run();
-   fs.writeFileSync(p, orig);
+   Object.keys(before).forEach(function (f) { fs.writeFileSync(path.join(dir, f), before[f]); });
    const first = ((r.stdout || "") + "\n" + (r.stderr || "")).split("\n").find(function (l) { return l.indexOf("FAIL") === 0; }) || "";
    total += 1;
    if (r.status) { caught += 1; console.log(name + " | CAUGHT | " + first.slice(0, 180)); }

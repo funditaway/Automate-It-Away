@@ -6,13 +6,16 @@ One engine. Many desks. Thin packs. You only tap exceptions.
 
 Capture → Qualify → Do the work → Get paid → Follow + audit.
 
+Grok voice: **one job per reply.** Desk AIs draft to Draft Ready. Humans Yes / Stop / Kill. Collect stays HOLD.
+
 ## What this plugin ships
 
 | Component | Path | Purpose |
 |---|---|---|
-| Skills | `skills/` | Desk, pack, and API workflows for AIA |
+| Skills | `skills/` | Desk, pack, job-queue, and API workflows for AIA |
 | MCP server | `mcp/server.mjs` + `.mcp.json` | Stdio MCP wrapping the live AIA HTTPS API |
 | Manifest | `.grok-plugin/plugin.json` | Plugin metadata for Grok |
+| Job pack | `../grok-build-aia-pack` + `packs/grok.json` (`grok.aia`) | Execute desk jobs to Draft Ready |
 
 ## Network endpoints
 
@@ -21,7 +24,8 @@ The MCP server only calls the Automate It Away HTTPS API (default base `https://
 - `GET /api/health` — engine health
 - `GET /api/health?view=status` — desk/status snapshot
 - `GET\|POST /api/auth` — open a desk / session
-- `GET\|POST /api/jobs` — queue + capture / qualify / ship / kill
+- `GET\|POST /api/jobs` — queue + capture / qualify / recommend / ship / kill
+- MCP extras: `aia_execute_job`, `aia_run_queue` (prepare Draft Ready; never auto-ship)
 - `GET\|POST /api/rules` — desk rules
 - `GET\|POST\|DELETE /api/connections` — pipes
 - Public pack JSON under `/packs/*.json`

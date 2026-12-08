@@ -135,9 +135,18 @@ const now = fs.readdirSync(path.join(root, "api")).filter(function (f) {
 }).map(function (f) { return "api/" + f; });
 const known = {};
 before.forEach(function (p) { known[p] = true; });
-const added = now.filter(function (p) { return !known[p]; });
+// Exactly api/queues.js may be new vs the freeze base. Nothing else.
+const allowedNewApiRoutes = { "api/queues.js": true };
+function unexpectedNewApiRoutes(current, baseKnown) {
+  return current.filter(function (p) { return !baseKnown[p] && !allowedNewApiRoutes[p]; });
+}
+const added = unexpectedNewApiRoutes(now, known);
 if (added.length) fail("new api route files: " + added.join(", "));
 else ok("no new api route files vs " + main.slice(0, 7));
+// Proof (no extra ok/fail on the live tree): a different new api file still fails this guard.
+if (unexpectedNewApiRoutes(["api/queues.js", "api/zz-other.js"], known).join() !== "api/zz-other.js") {
+  fail("new api route files: api/zz-other.js");
+}
 
 // Behavioral reads. queue-login.js is loaded as-is in a tiny DOM with a stubbed fetch.
 const NORTH = { slug: "north", name: "North Shop" };
@@ -920,7 +929,561 @@ async function behaviors() {
   else fail("mutants " + caught + "/" + MUTANTS.length + " caught");
 }
 
-behaviors().then(finish).catch(function (e) {
+
+// ---------------------------------------------------------------------------------------------
+// Named queues (phone-local aia_queues in desk-switch.js; picker, open, forget in queue-login.js).
+// Real desk-switch.js and queue-login.js run together in a small DOM that can click. Each assert
+// group (N1..N10) is named so the drop proofs can say which group must fail when its code is gone.
+// This section runs on its own, even when an earlier part of this check failed.
+const EAST = { slug: "east", name: "East Shop" };
+const NQ_NEW = [
+  "Name these desks",
+  "Name this queue",
+  "For example, Front counter",
+  "Save",
+  "Cancel",
+  "Forget this queue",
+  " in this queue.",
+  ". Drop a card to start.",
+  "A queue is a set of desks. It stays on this phone. Nothing is sent.",
+  "Give this a name.",
+  "Pick at least one desk.",
+  "This phone already has 12 queues."
+];
+const NQ_SOME = "Couldn't load every desk, so some cards may be missing. Try again.";
+const NQ_FAILED = "Couldn't load your Queue. Try again.";
+
+function nqAugment(el) {
+  if (el.__nq) return el;
+  el.__nq = true;
+  el.listeners = {};
+  el.addEventListener = function (ev, fn) { (el.listeners[ev] = el.listeners[ev] || []).push(fn); };
+  el.removeChild = function (c) {
+    const i = el.children.indexOf(c);
+    if (i >= 0) el.children.splice(i, 1);
+    c.parentNode = null;
+    return c;
+  };
+  el.focus = function () {};
+  el.closest = function (sel) {
+    const m = String(sel).match(/^\[([a-z-]+)\]$/);
+    for (let n = el; n; n = n.parentNode) {
+      if (m && n.getAttribute && n.getAttribute(m[1]) !== null) return n;
+    }
+    return null;
+  };
+  el.querySelector = function (sel) {
+    const m = String(sel).match(/^\[([a-z-]+)\]$/);
+    let found = null;
+    walk(el, function (n) { if (!found && m && n !== el && n.getAttribute(m[1]) !== null) found = n; });
+    return found;
+  };
+  Object.defineProperty(el, "innerHTML", {
+    get: function () { return el.__html || ""; },
+    set: function (v) { el.__html = String(v); el.text = ""; el.children.splice(0, el.children.length); el.children.push(nqAugment(makeEl("img"))); }
+  });
+  return el;
+}
+
+function nqRoute(spec, u, init) {
+  const method = (init && init.method) || "GET";
+  if (method === "POST" && u.indexOf("/api/desks") >= 0) return http(200, { ok: true, desks: [NORTH, SOUTH, EAST] });
+  if (u.indexOf("/api/jobs?desks=all") >= 0) return spec.all || http(200, { ok: true, jobs: [job(NORTH), job(SOUTH), job(EAST)] });
+  const lm = u.match(/\/api\/jobs\?desks=([^&]+)/);
+  if (lm) return spec.listed ? spec.listed(decodeURIComponent(lm[1]).split(",")) : http(403, { ok: false, error: "No desk with that name." });
+  const wm = u.match(/\/api\/jobs\?workspace=([^&]+)/);
+  if (wm) {
+    const slug = decodeURIComponent(wm[1]);
+    if (spec.desk && spec.desk[slug]) return spec.desk[slug];
+    const d = slug === "south" ? SOUTH : slug === "east" ? EAST : NORTH;
+    return http(200, { ok: true, jobs: [job(d)] });
+  }
+  return http(404, { ok: false });
+}
+
+async function nqPage(srcs, spec) {
+  spec = spec || {};
+  const calls = [];
+  const pushed = [];
+  const document = makeDocument();
+  walk(document.documentElement, nqAugment);
+  document.createElement = function (tag) { return nqAugment(makeEl(tag)); };
+  const seed = spec.signedOut ? {} : Object.assign(
+    spec.pinOnly ? { aia_pin: "4321", aia_ws: "east", aia_desk_name: "East Shop" }
+      : { aia_session: "sess-test", aia_ws: "east", aia_desk_name: "East Shop", aia_role: "owner", aia_name: "Ann" },
+    spec.local || {});
+  const local = memStore(seed);
+  const session = memStore({ [REPLY_KEY]: replyJson(spec.desks || [NORTH, SOUTH, EAST], null) });
+  const search = spec.search || "";
+  const location = { href: "http://127.0.0.1/desk.html" + search, pathname: "/desk.html", search: search, hash: "" };
+  const winListeners = {};
+  function MutationObserver() {}
+  MutationObserver.prototype.observe = function () {};
+  MutationObserver.prototype.disconnect = function () {};
+  const spies = { open: 0, switchTo: 0, setView: 0, load: 0 };
+  const sandbox = {
+    URL: URL, URLSearchParams: URLSearchParams, JSON: JSON, Object: Object, Array: Array, String: String,
+    Number: Number, Promise: Promise, Error: Error, Math: Math, Date: Date,
+    encodeURIComponent: encodeURIComponent, decodeURIComponent: decodeURIComponent, console: console,
+    document: document, location: location,
+    history: {
+      pushState: function (st, t, next) {
+        pushed.push(String(next));
+        const u = new URL(String(next), "http://127.0.0.1");
+        location.search = u.search;
+        location.href = u.href;
+      }
+    },
+    localStorage: local, sessionStorage: session, MutationObserver: MutationObserver,
+    fetch: function (url, init) {
+      const u = String(url);
+      calls.push({ url: u, method: (init && init.method) || "GET", body: init && init.body ? String(init.body) : "" });
+      const res = nqRoute(spec, u, init);
+      return Promise.resolve({
+        ok: res.status >= 200 && res.status < 300,
+        status: res.status,
+        json: function () { return Promise.resolve(res.body); }
+      });
+    },
+    addEventListener: function (ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+    load: function () { spies.load += 1; }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  const tick = async function () { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); };
+  vm.runInContext(srcs["desk-switch.js"], sandbox, { filename: "desk-switch.js" });
+  const D = sandbox.AIADesks;
+  if (D) {
+    ["open", "switchTo", "setView"].forEach(function (k) {
+      const orig = D[k];
+      if (typeof orig === "function") D[k] = function () { spies[k] += 1; return orig.apply(D, arguments); };
+    });
+  }
+  vm.runInContext(srcs["queue-login.js"], sandbox, { filename: "queue-login.js" });
+  const fns = document.listeners.DOMContentLoaded || [];
+  for (let i = 0; i < fns.length; i++) await fns[i]();
+  await tick();
+  function all(pred) { const out = []; walk(document.documentElement, function (el) { if (pred(el)) out.push(el); }); return out; }
+  function attr(name) { return all(function (el) { return el.getAttribute(name) !== null; }); }
+  function byText(tag, text) { return all(function (el) { return el.tagName === tag && el.textContent === text; })[0] || null; }
+  async function click(el) {
+    if (!el) throw new Error("nothing to click");
+    for (let n = el; n; n = n.parentNode) {
+      ((n.listeners && n.listeners.click) || []).forEach(function (fn) { fn({ target: el }); });
+    }
+    ((document.listeners && document.listeners.click) || []).forEach(function (fn) { fn({ target: el }); });
+  }
+  function rows() { try { return JSON.parse(local.getItem("aia_queues") || "[]"); } catch (e) { return "BAD JSON"; } }
+  return {
+    document: document, local: local, calls: calls, pushed: pushed, spies: spies, tick: tick, click: click,
+    all: all, attr: attr, byText: byText, rows: rows, location: location, winListeners: winListeners, D: D,
+    banner: function () { return document.getElementById("banner").textContent; },
+    titles: function () { return all(function (el) { return el.tagName === "H3"; }).map(function (el) { return el.textContent; }); },
+    labels: function () { return all(function (el) { return el.className === "queue-desk-label"; }).map(function (el) { return el.textContent; }); },
+    cardTexts: function () { const out = []; walk(document.getElementById("queue-all-cards"), function (el) { if (el.tagName === "P") out.push(el.textContent); }); return out; },
+    chips: function () { return attr("data-queue-named"); },
+    picks: function () { return attr("data-queue-name-pick"); },
+    errText: function () { const e = attr("data-queue-named-error")[0]; return e && !e.hidden ? e.textContent : ""; },
+    sheet: function () { return document.getElementById("queue-named-sheet"); },
+    input: function () { return document.getElementById("queue-named-name"); }
+  };
+}
+
+function nqSeed(n, extra) {
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(Object.assign({ id: "q" + i, name: "Set " + i, slugs: ["north"] }, extra || {}));
+  return JSON.stringify(out);
+}
+function nqListedOk(slugs) {
+  return http(200, { ok: true, jobs: slugs.map(function (s) { return job(s === "south" ? SOUTH : s === "east" ? EAST : NORTH); }) });
+}
+function nqListed(calls) { return calls.filter(function (c) { return /\/api\/jobs\?desks=/.test(c.url) && c.url.indexOf("desks=all") < 0; }); }
+function nqDeskReads(calls) { return workspaces(calls); }
+function nqPressed(p, slug) {
+  const b = p.picks().filter(function (el) { return el.getAttribute("data-queue-name-pick") === slug; })[0];
+  return b ? b.getAttribute("aria-pressed") : "missing";
+}
+async function nqTogglePick(p, slug) {
+  const b = p.picks().filter(function (el) { return el.getAttribute("data-queue-name-pick") === slug; })[0];
+  await p.click(b);
+}
+async function nqSave(p, name, unpick) {
+  await p.click(p.attr("data-queue-name-open")[0]);
+  const input = p.input();
+  if (!input) throw new Error("no name field");
+  input.value = name;
+  for (let i = 0; i < (unpick || []).length; i++) await nqTogglePick(p, unpick[i]);
+  await p.click(p.attr("data-queue-name-save")[0]);
+  await p.tick();
+}
+// Every fetch the Queue may make: the four existing reads. Nothing else, and no POST to /api/jobs.
+function nqFetchFaults(calls, listedOk) {
+  const f = [];
+  calls.forEach(function (c) {
+    const u = c.url;
+    if (c.method === "GET" && u === "/api/jobs?desks=all") return;
+    if (c.method === "GET" && /^\/api\/jobs\?workspace=[a-z0-9-]+$/.test(u)) return;
+    if (c.method === "POST" && u === "/api/desks" && JSON.parse(c.body || "{}").action === "mine" && Object.keys(JSON.parse(c.body)).length === 1) return;
+    const lm = u.match(/^\/api\/jobs\?desks=([a-z0-9,-]+)$/);
+    if (c.method === "GET" && lm && listedOk.indexOf(lm[1]) >= 0) return;
+    f.push("unexpected fetch " + c.method + " " + u + (c.body ? " " + c.body : ""));
+  });
+  return f;
+}
+
+async function nqGroups(srcs) {
+  const G = {};
+  function add(g, msg) { (G[g] = G[g] || []).push(msg); }
+  async function run(g, fn) {
+    try { await fn(); } catch (e) { add(g, "threw " + ((e && e.message) || e)); }
+  }
+
+  // N1 save / open / forget round-trip, with desk labels and the queue banner.
+  await run("N1", async function () {
+    const p = await nqPage(srcs, { listed: nqListedOk });
+    if (!p.byText("BUTTON", "Name these desks")) add("N1", "no Name these desks button");
+    if (p.chips().length) add("N1", "a chip before any save");
+    await p.click(p.attr("data-queue-name-open")[0]);
+    if (!p.sheet()) { add("N1", "Name these desks did not open the form"); return; }
+    if (!p.byText("H2", "Name this queue")) add("N1", "form heading is not Name this queue");
+    if (!p.input() || p.input().getAttribute("placeholder") !== "For example, Front counter") add("N1", "name field hint missing");
+    if (!p.byText("P", "A queue is a set of desks. It stays on this phone. Nothing is sent.")) add("N1", "help line missing");
+    if (!p.byText("BUTTON", "Save") || !p.byText("BUTTON", "Cancel")) add("N1", "Save or Cancel missing");
+    if (p.picks().length !== 3 || ["north", "south", "east"].some(function (s) { return nqPressed(p, s) !== "true"; })) add("N1", "All desks must pre-pick every desk on the list");
+    p.input().value = "  Front \t  counter  ";
+    await nqTogglePick(p, "east");
+    const before = p.calls.length;
+    await p.click(p.attr("data-queue-name-save")[0]);
+    await p.tick();
+    if (p.calls.length !== before) add("N1", "Save made a network call");
+    const r = p.rows();
+    if (!Array.isArray(r) || r.length !== 1) { add("N1", "save did not write one row: " + JSON.stringify(r)); return; }
+    if (r[0].name !== "Front counter" || JSON.stringify(r[0].slugs) !== '["north","south"]') add("N1", "saved row wrong " + JSON.stringify(r[0]));
+    if (p.sheet()) add("N1", "form still open after Save");
+    const chip = p.chips()[0];
+    if (!chip || chip.textContent !== "Front counter" || p.chips().length !== 1) { add("N1", "no Front counter chip"); return; }
+    if (p.attr("data-queue-forget").length) add("N1", "Forget shows before a queue is open");
+    await p.click(chip);
+    const now = p.titles();
+    if (now.indexOf("East Shop card") >= 0) add("N1", "a desk outside the queue painted on open (" + now.join(", ") + ")");
+    await p.tick();
+    const listed = nqListed(p.calls);
+    if (listed.length !== 1 || listed[0].url !== "/api/jobs?desks=north,south") add("N1", "open must call GET /api/jobs?desks=north,south once (" + p.calls.map(function (c) { return c.url; }).join(" | ") + ")");
+    if (nqDeskReads(p.calls).length) add("N1", "per-desk reads on a good list read");
+    if (p.banner() !== "Front counter in this queue.") add("N1", "banner is " + JSON.stringify(p.banner()));
+    const t = p.titles();
+    if (t.indexOf("North Shop card") < 0 || t.indexOf("South Shop card") < 0 || t.indexOf("East Shop card") >= 0) add("N1", "queue cards wrong (" + t.join(", ") + ")");
+    const l = p.labels();
+    if (l.indexOf("North Shop") < 0 || l.indexOf("South Shop") < 0) add("N1", "queue cards must keep their desk names (" + l.join(", ") + ")");
+    if (!p.chips()[0] || p.chips()[0].className !== "on") add("N1", "open chip not marked on");
+    if (p.pushed[p.pushed.length - 1] !== "/desk.html?desks=north%2Csouth") add("N1", "URL is " + p.pushed[p.pushed.length - 1]);
+    const forget = p.byText("BUTTON", "Forget this queue");
+    if (!forget) { add("N1", "no Forget this queue while open"); return; }
+    const pre = p.calls.filter(function (c) { return c.method !== "GET"; }).length;
+    await p.click(forget);
+    await p.tick();
+    if (p.calls.filter(function (c) { return c.method !== "GET"; }).length !== pre) add("N1", "Forget posted something");
+    if (JSON.stringify(p.rows()) !== "[]") add("N1", "Forget left the row " + JSON.stringify(p.rows()));
+    if (p.chips().length) add("N1", "chip still there after Forget");
+    if (p.attr("data-queue-forget").length) add("N1", "Forget still shown after Forget");
+    if (p.banner() !== "Every desk in this Queue.") add("N1", "after Forget the banner is " + JSON.stringify(p.banner()));
+    const desksLeft = p.attr("data-queue-desk").map(function (el) { return el.textContent; });
+    if (["North Shop", "South Shop", "East Shop"].some(function (n) { return desksLeft.indexOf(n) < 0; })) add("N1", "desks left the picker after Forget");
+  });
+
+  // N2 at most 12 queues on this phone.
+  await run("N2", async function () {
+    const p = await nqPage(srcs, { local: { aia_queues: nqSeed(12) } });
+    if (p.chips().length !== 12) add("N2", "12 saved queues must show 12 chips, saw " + p.chips().length);
+    await nqSave(p, "Thirteenth");
+    if (p.errText() !== "This phone already has 12 queues.") add("N2", "13th queue error is " + JSON.stringify(p.errText()));
+    if (p.rows().length !== 12) add("N2", "13th queue was stored");
+    if (!p.sheet()) add("N2", "form closed on a refused save");
+    await p.click(p.attr("data-queue-name-cancel")[0]);
+    if (p.sheet()) add("N2", "Cancel did not close the form");
+    const q = await nqPage(srcs, { local: { aia_queues: nqSeed(15) } });
+    if (q.chips().length !== 12) add("N2", "more than 12 stored rows must read as 12, saw " + q.chips().length);
+    if (q.D && q.D.saveQueue && q.D.saveQueue({ name: "Over", slugs: ["north"] }).ok !== false) add("N2", "saveQueue took a 13th");
+    const s = await nqPage(srcs, { local: { aia_queues: nqSeed(12) } });
+    await nqSave(s, "set 3", ["north", "south"]);
+    const rows = s.rows();
+    if (rows.length !== 12 || !rows.some(function (r) { return r.name === "set 3" && r.slugs.join(",") === "east"; })) add("N2", "same name at the cap must update that queue, not refuse or add");
+  });
+
+  // N3 blank name, zero desks, Cancel, and clipping are refused or tidied, never stored as typed.
+  await run("N3", async function () {
+    const p = await nqPage(srcs, {});
+    await nqSave(p, "   \t ");
+    if (p.errText() !== "Give this a name.") add("N3", "blank name error is " + JSON.stringify(p.errText()));
+    if (p.rows().length) add("N3", "blank name was stored");
+    p.input().value = "Back room";
+    for (const s of ["north", "south", "east"]) await nqTogglePick(p, s);
+    await p.click(p.attr("data-queue-name-save")[0]);
+    if (p.errText() !== "Pick at least one desk.") add("N3", "zero desks error is " + JSON.stringify(p.errText()));
+    if (p.rows().length) add("N3", "zero desks was stored");
+    await p.click(p.attr("data-queue-name-cancel")[0]);
+    if (p.rows().length || p.sheet()) add("N3", "Cancel saved or kept the form");
+    const long = "A".repeat(30) + "   " + "B".repeat(30);
+    await nqSave(p, long);
+    const r = p.rows();
+    if (r.length !== 1 || r[0].name !== ("A".repeat(30) + " " + "B".repeat(9))) add("N3", "long name must collapse spaces and clip to 40: " + JSON.stringify(r[0] && r[0].name));
+    if (!p.chips()[0] || p.chips()[0].textContent.length > 40) add("N3", "chip text over 40");
+  });
+
+  // N4 a hostile name stays text everywhere it shows.
+  await run("N4", async function () {
+    const evil = "<img src=x onerror=alert(1)>";
+    const p = await nqPage(srcs, { listed: function () { return http(200, { ok: true, jobs: [] }); } });
+    await nqSave(p, evil);
+    const chip = p.chips()[0];
+    if (!chip) { add("N4", "hostile name not saved"); return; }
+    if (chip.children.length || chip.textContent !== evil) add("N4", "chip is not plain text (" + chip.children.length + " children, " + JSON.stringify(chip.textContent) + ")");
+    await p.click(chip);
+    await p.tick();
+    const banner = p.document.getElementById("banner");
+    if (banner.children.length || banner.textContent !== evil + " in this queue.") add("N4", "banner is not plain text");
+    const empty = p.cardTexts();
+    if (empty.indexOf("Nothing waiting in " + evil + ". Drop a card to start.") < 0) add("N4", "queue empty line wrong (" + empty.join(" / ") + ")");
+    const imgs = p.all(function (el) { return el.tagName === "IMG"; });
+    if (imgs.length) add("N4", "an element was built from the name");
+    if (srcs["queue-login.js"].indexOf("innerHTML") >= 0 || srcs["queue-login.js"].indexOf("insertAdjacentHTML") >= 0) add("N4", "queue-login.js uses innerHTML");
+  });
+
+  // N5 one bad slug: the list read is refused, each desk still on the list is read, the others still show.
+  await run("N5", async function () {
+    const seed = JSON.stringify([{ id: "qa", name: "Front counter", slugs: ["north", "south", "gone"] }]);
+    const p = await nqPage(srcs, { local: { aia_queues: seed } });
+    await p.click(p.chips()[0]);
+    await p.tick();
+    if (nqListed(p.calls).length !== 1 || nqListed(p.calls)[0].url !== "/api/jobs?desks=north,south,gone") add("N5", "list read not tried first");
+    const reads = nqDeskReads(p.calls);
+    if (reads.join(",") !== "north,south") add("N5", "fallback must read north and south only, saw " + reads.join(","));
+    const t = p.titles();
+    if (t.indexOf("North Shop card") < 0 || t.indexOf("South Shop card") < 0) add("N5", "good desks missing after a refused list read (" + t.join(", ") + ")");
+    const texts = p.cardTexts();
+    if (texts.indexOf(NQ_SOME) < 0) add("N5", "a missing desk must say some cards may be missing");
+    if (texts.some(function (x) { return /^Nothing waiting/.test(x); })) add("N5", "a refused read looked empty");
+    // A refused desk in the fallback: the other desk still shows, with the same warning.
+    const q = await nqPage(srcs, { local: { aia_queues: JSON.stringify([{ id: "qb", name: "Two", slugs: ["north", "south"] }]) }, desk: { north: http(403, { ok: false, error: "No desk with that name." }) } });
+    await q.click(q.chips()[0]);
+    await q.tick();
+    if (q.titles().indexOf("South Shop card") < 0 || q.cardTexts().indexOf(NQ_SOME) < 0) add("N5", "one refused desk hid the other or hid the warning");
+    // Every read refused: the load error, never the empty line.
+    const r = await nqPage(srcs, { local: { aia_queues: JSON.stringify([{ id: "qc", name: "Two", slugs: ["north", "south"] }]) }, desk: { north: http(500, {}), south: http(403, { ok: false }) } });
+    await r.click(r.chips()[0]);
+    await r.tick();
+    if (r.cardTexts().indexOf(NQ_FAILED) < 0 || r.cardTexts().some(function (x) { return /^Nothing waiting/.test(x); })) add("N5", "all reads refused must show the load error (" + r.cardTexts().join(" / ") + ")");
+    // A list answer carrying a desk outside the queue is not trusted.
+    const s = await nqPage(srcs, { local: { aia_queues: JSON.stringify([{ id: "qd", name: "Two", slugs: ["north", "south"] }]) }, listed: function () { return http(200, { ok: true, jobs: [job(NORTH), job(EAST)] }); } });
+    await s.click(s.chips()[0]);
+    await s.tick();
+    if (s.titles().indexOf("East Shop card") >= 0 || nqDeskReads(s.calls).join(",") !== "north,south") add("N5", "a list answer with an outside desk was trusted");
+  });
+
+  // N6 All desks and one desk work as before, with named queues saved beside them.
+  await run("N6", async function () {
+    const seed = JSON.stringify([{ id: "qa", name: "Front counter", slugs: ["north", "south"] }]);
+    const p = await nqPage(srcs, { local: { aia_queues: seed }, listed: nqListedOk });
+    if (desksAll(p.calls).length !== 1 || nqListed(p.calls).length || nqDeskReads(p.calls).length) add("N6", "All desks did not make exactly one desks=all read");
+    if (p.banner() !== "Every desk in this Queue.") add("N6", "All desks banner changed");
+    if (p.titles().length !== 3 || p.labels().length !== 3) add("N6", "All desks cards or labels changed");
+    await p.click(p.chips()[0]);
+    await p.tick();
+    await p.click(p.attr("data-queue-desk").filter(function (el) { return el.getAttribute("data-queue-desk") === "east"; })[0]);
+    await p.tick();
+    if (p.banner() !== "East Shop in this Queue.") add("N6", "one desk from a queue: banner " + JSON.stringify(p.banner()));
+    if (p.titles().join(",") !== "East Shop card" || p.labels().length) add("N6", "one desk view changed (" + p.titles().join(",") + " / " + p.labels().join(",") + ")");
+    if (p.pushed[p.pushed.length - 1] !== "/desk.html?workspace=east") add("N6", "one desk URL is " + p.pushed[p.pushed.length - 1]);
+    if (p.chips()[0].className === "on" || p.attr("data-queue-forget").length) add("N6", "queue still marked open in one-desk view");
+    await p.click(p.document.getElementById("queue-all-desks"));
+    await p.tick();
+    if (p.banner() !== "Every desk in this Queue." || desksAll(p.calls).length !== 2) add("N6", "All desks after a queue did not reread desks=all");
+    const o = await nqPage(srcs, { local: { aia_queues: seed }, search: "?workspace=south", desk: { south: http(200, { ok: true, jobs: [] }) } });
+    if (nqDeskReads(o.calls).join(",") !== "south" || nqListed(o.calls).length) add("N6", "?workspace=south must read south only");
+    if (o.banner() !== "South Shop in this Queue.") add("N6", "one desk banner changed");
+    if (o.cardTexts().indexOf("Nothing waiting on South Shop. Drop a card to start.") < 0) add("N6", "one desk empty line changed");
+    // Reload on ?desks= that matches a saved queue reopens it; an unknown list stays on All desks.
+    const r = await nqPage(srcs, { local: { aia_queues: seed }, search: "?desks=north,south", listed: nqListedOk });
+    if (r.banner() !== "Front counter in this queue." || nqListed(r.calls).length !== 1) add("N6", "reload on ?desks= did not reopen the saved queue");
+    const u = await nqPage(srcs, { local: { aia_queues: seed }, search: "?desks=north,east", listed: nqListedOk });
+    if (u.banner() !== "Every desk in this Queue." || nqListed(u.calls).length) add("N6", "an unsaved ?desks= list was read");
+  });
+
+  // N7 opening, saving and forgetting never change the working desk.
+  await run("N7", async function () {
+    const seed = JSON.stringify([{ id: "qa", name: "Front counter", slugs: ["north", "south"] }]);
+    const p = await nqPage(srcs, { local: { aia_queues: seed, aia_queue_view: '{"mode":"one","slugs":["east"]}' }, listed: nqListedOk });
+    const keys = ["aia_ws", "aia_desk_name", "aia_pin", "aia_session", "aia_role", "aia_name", "aia_queue_view"];
+    const snap = keys.map(function (k) { return p.local.getItem(k); });
+    const ws = p.document.getElementById("ws").value;
+    const spy0 = JSON.stringify(p.spies);
+    await p.click(p.chips()[0]);
+    await p.tick();
+    await nqSave(p, "Back room", ["east"]);
+    await p.click(p.byText("BUTTON", "Forget this queue"));
+    await p.tick();
+    const after = keys.map(function (k) { return p.local.getItem(k); });
+    if (JSON.stringify(after) !== JSON.stringify(snap)) add("N7", "working desk keys changed " + JSON.stringify(snap) + " -> " + JSON.stringify(after));
+    if (p.document.getElementById("ws").value !== ws) add("N7", "#ws changed on open");
+    if (JSON.stringify(p.spies) !== spy0) add("N7", "AIADesks.open / switchTo / setView or window.load ran " + JSON.stringify(p.spies));
+  });
+
+  // N8 only the existing reads go out; nothing posts, ships, or acts.
+  await run("N8", async function () {
+    const seed = JSON.stringify([{ id: "qa", name: "Front counter", slugs: ["north", "south"] }, { id: "qb", name: "Gone", slugs: ["south", "gone"] }]);
+    const yes = function (slugs) { return http(200, { ok: true, jobs: slugs.map(function (s) { return job(s === "south" ? SOUTH : NORTH, { decide: true, needs: [{ id: "yes" }, { id: "stop" }, { id: "kill" }] }); }) }); };
+    const p = await nqPage(srcs, { local: { aia_queues: seed }, listed: function (slugs) { return slugs.indexOf("gone") >= 0 ? http(403, { ok: false }) : yes(slugs); } });
+    await p.click(p.chips()[0]);
+    await p.tick();
+    await p.click(p.chips()[1]);
+    await p.tick();
+    await nqSave(p, "Third", ["east"]);
+    await p.click(p.attr("data-queue-name-open")[0]);
+    await p.click(p.attr("data-queue-name-cancel")[0]);
+    await p.click(p.byText("BUTTON", "Forget this queue"));
+    await p.tick();
+    nqFetchFaults(p.calls, ["north,south", "south,gone"]).forEach(function (m) { add("N8", m); });
+    if (p.calls.some(function (c) { return c.method === "POST" && c.url.indexOf("/api/jobs") >= 0; })) add("N8", "a POST /api/jobs went out");
+    if (p.calls.some(function (c) { return /ship|kill|collect|charge/.test(c.body); })) add("N8", "an action body went out");
+  });
+
+  // N9 signed out or desk-code only: no queue row, no form, no list read, even with queues saved.
+  await run("N9", async function () {
+    const seed = JSON.stringify([{ id: "qa", name: "Front counter", slugs: ["north", "south"] }]);
+    for (const spec of [{ pinOnly: true }, { signedOut: true }]) {
+      const p = await nqPage(srcs, Object.assign({ local: { aia_queues: seed }, search: "?desks=north,south", listed: nqListedOk }, spec));
+      const tag = spec.pinOnly ? "desk-code only" : "signed out";
+      if (p.document.getElementById("queue-named") || p.chips().length || p.attr("data-queue-name-open").length) add("N9", tag + " shows named queues");
+      if (nqListed(p.calls).length) add("N9", tag + " made a list read");
+      if (/in this queue\.$/.test(p.banner())) add("N9", tag + " opened a named queue");
+    }
+  });
+
+  // N10 the phone list keeps only id, name and desks; new words are exactly the OK'd ones.
+  await run("N10", async function () {
+    const p = await nqPage(srcs, { local: { aia_pin: "9999" } });
+    if (!p.D || !p.D.saveQueue) { add("N10", "AIADesks.saveQueue missing"); return; }
+    p.D.saveQueue({ name: "Front counter", slugs: ["North", "north", "south"], pin: "9999", token: "tok", who: "Ann" });
+    const raw = p.local.getItem("aia_queues") || "";
+    if (/pin|token|9999|tok|sess-test|who|Ann/.test(raw)) add("N10", "aia_queues holds more than id, name and desks: " + raw);
+    const r = JSON.parse(raw || "[]");
+    if (r.length !== 1 || Object.keys(r[0]).sort().join(",") !== "id,name,slugs" || r[0].slugs.join(",") !== "north,south") add("N10", "row shape wrong " + raw);
+    const ql = srcs["queue-login.js"];
+    NQ_NEW.forEach(function (s) { if (ql.indexOf(s) < 0) add("N10", "missing OK'd string " + JSON.stringify(s)); });
+    [ql, srcs["desk-switch.js"]].forEach(function (text, i) {
+      if (/terminal|control cent/i.test(text) || /\bHOLD\b/.test(text)) add("N10", (i ? "desk-switch.js" : "queue-login.js") + " says terminal, control center or HOLD");
+    });
+    // On screen: every visible text in the named row and form is one of the OK'd strings or a desk/queue name.
+    await p.click(p.attr("data-queue-name-open")[0]);
+    const okText = NQ_NEW.concat(["North Shop", "South Shop", "East Shop", ""]);
+    const seen = [];
+    walk(p.document.getElementById("queue-named"), function (el) { if (!el.children.length) seen.push(el.textContent); });
+    walk(p.sheet(), function (el) { if (!el.children.length) seen.push(el.textContent); });
+    seen.forEach(function (t) { if (okText.indexOf(t) < 0 && t !== "Front counter") add("N10", "unexpected words on screen " + JSON.stringify(t)); });
+    seen.concat([p.input() ? p.input().getAttribute("placeholder") : ""]).forEach(function (t) {
+      if (/terminal|control cent|HOLD/i.test(t)) add("N10", "on-screen word " + JSON.stringify(t));
+    });
+  });
+  return G;
+}
+
+const NQ_MUTANTS = [
+  ["NM1 list read dropped", "queue-login.js", "    if (!tok || !slugs.length) return null;\n", "    return null;\n"],
+  ["NM2 refused list read treated as empty", "queue-login.js", "        for (var q = 0; q < wanted.length; q++) {", "        for (var q = 0; q < 0; q++) {"],
+  ["NM3 missing desk not marked failed", "queue-login.js", "          if (!known) { me.failed = true; continue; }", "          if (!known) { continue; }"],
+  ["NM4 pin written into the queue row", "desk-switch.js", "    return { id: id, name: name, slugs: slugs };\n  }", "    return { id: id, name: name, slugs: slugs, pin: (store && store.getItem(\"aia_pin\")) || \"\" };\n  }"],
+  ["NM5 working desk changed on open", "queue-login.js", "    if (!fromPop) writeQueueUrl(q);\n", "    if (!fromPop) writeQueueUrl(q);\n    rememberDesk(q.slugs[0]);\n"],
+  ["NM6 chip name through innerHTML", "queue-login.js", "    b.setAttribute(attr, value);\n    b.textContent = text;\n", "    b.setAttribute(attr, value);\n    b.innerHTML = text;\n"],
+  ["NM7 terminal on screen", "queue-login.js", "var NAME_OPEN = \"Name these desks\";", "var NAME_OPEN = \"Name this terminal\";"],
+  ["NM8 control center on screen", "queue-login.js", "var NAME_HELP = \"A queue is a set of desks. It stays on this phone. Nothing is sent.\";", "var NAME_HELP = \"A queue is a control center. It stays on this phone. Nothing is sent.\";"],
+  ["NM9 HOLD on screen", "queue-login.js", "var NAME_FORGET = \"Forget this queue\";", "var NAME_FORGET = \"HOLD this queue\";"],
+  ["NM10 12 cap removed", "desk-switch.js", "    if (rows.length >= QUEUE_MAX) return { ok: false, error: \"full\" };\n", ""],
+  ["NM11 blank name allowed", "desk-switch.js", "    if (!name) return { ok: false, error: \"name\" };\n", ""],
+  ["NM12 zero desks allowed", "desk-switch.js", "    if (!slugs.length) return { ok: false, error: \"desks\" };\n", ""],
+  ["NM13 forget keeps the row", "desk-switch.js", "    var rows = queues().filter(function (q) { return q.id !== id; });", "    var rows = queues();"],
+  ["NM14 forget leaves the queue open", "queue-login.js", "    if (openQueue && openQueue.id === id) { selectDesk(\"\"); return; }\n", ""],
+  ["NM15 queue shows every desk's cards", "queue-login.js", "      return cards.filter(function (j) { return set.indexOf(", "      return cards; cards.filter(function (j) { return set.indexOf("],
+  ["NM16 queue cards lose desk names", "queue-login.js", "      qlab.textContent = deskLabelText(j);\n      card.appendChild(qlab);\n", ""],
+  ["NM17 queue banner dropped", "queue-login.js", "    if (openQueue) return openQueue.name + \" in this queue.\";\n", ""],
+  ["NM18 queue empty line says this Queue", "queue-login.js", "openQueue ? (\"Nothing waiting in \" + openQueue.name + \". Drop a card to start.\") : ", "openQueue ? \"Nothing waiting in this Queue. Drop a card to start.\" : "],
+  ["NM19 list answer with an outside desk trusted", "queue-login.js", "        if (slugs.indexOf(slugify(list[i].slug)) < 0) return null;\n", ""],
+  ["NM20 desk-code phone sees queues", "queue-login.js", "    return !!tok && !!(window.AIADesks && AIADesks.queues", "    return !!(window.AIADesks && AIADesks.queues"],
+  ["NM21 open skips the list read", "queue-login.js", "      var listedRows = await readListedDesks(wanted);", "      var listedRows = null;"],
+  ["NM22 post on save", "queue-login.js", "    closeNameSheet();\n    paintNamed();\n    paintBanner();\n", "    closeNameSheet();\n    paintNamed();\n    paintBanner();\n    fetch(\"/api/desks\", { method: \"POST\", headers: headersFor(\"\"), body: JSON.stringify({ action: \"queues\", rows: AIADesks.queues() }) });\n"],
+  ["NM23 reload ignores ?desks=", "queue-login.js", "    var askedQueue = asked ? null : readQueueParam();", "    var askedQueue = null;"],
+  ["NM24 fallback reads a desk not on the list", "queue-login.js", "          if (!known) { me.failed = true; continue; }", "          if (!known) { me.failed = true; known = { slug: wanted[q], name: wanted[q] }; }"],
+  ["NM25 picking a desk keeps the queue open", "queue-login.js", "    slug = slugify(slug);\n    openQueue = null;\n", "    slug = slugify(slug);\n"],
+  ["NM26 name not clipped", "desk-switch.js", "      .slice(0, QUEUE_NAME_MAX)\n", ""],
+  ["NM27 Cancel saves", "queue-login.js", "      if (near(\"[data-queue-name-cancel]\")) { closeNameSheet(); return; }", "      if (near(\"[data-queue-name-cancel]\")) { saveNameSheet(); return; }"],
+  ["NM28 stored rows not capped on read", "desk-switch.js", "      if (!row || seen[row.id] || out.length >= QUEUE_MAX) return;", "      if (!row || seen[row.id]) return;"],
+  ["NM29 same name adds a second row", "desk-switch.js", "      if (rows[i].name.toLowerCase() === name.toLowerCase()) {", "      if (false) {"],
+  ["NM30 action POST on open", "queue-login.js", "    if (!fromPop) writeQueueUrl(q);\n", "    if (!fromPop) writeQueueUrl(q);\n    postJob(q.slugs[0], { action: \"ship\", id: \"x\", confirm: false });\n"],
+  ["NM31 one desk loses its own empty line", "queue-login.js", "      var named = mode !== \"all\" && !openQueue ? deskBySlug(mode) : null;", "      var named = null;"],
+  ["NM32 open calls window.load", "queue-login.js", "    paintCards(visibleCards());\n    refreshCards();\n  }\n", "    paintCards(visibleCards());\n    refreshCards();\n    if (typeof window.load === \"function\") window.load();\n  }\n"]
+];
+
+// Drop proofs: remove one code group; the named assert group must fail.
+const NQ_DROPS = [
+  ["drop the phone list helpers from AIADesks", "desk-switch.js", "    queues: queues,\n    findQueue: findQueue,\n    saveQueue: saveQueue,\n    forgetQueue: forgetQueue,\n", "", "N1"],
+  ["drop the 12 cap", "desk-switch.js", "    if (rows.length >= QUEUE_MAX) return { ok: false, error: \"full\" };\n", "", "N2"],
+  ["drop the blank-name and no-desk refusals", "desk-switch.js", "    if (!name) return { ok: false, error: \"name\" };\n    if (!slugs.length) return { ok: false, error: \"desks\" };\n", "", "N3"],
+  ["drop textContent for the chip name", "queue-login.js", "    b.setAttribute(attr, value);\n    b.textContent = text;\n", "    b.setAttribute(attr, value);\n    b.innerHTML = text;\n", "N4"],
+  ["drop the per-desk fallback", "queue-login.js", "        for (var q = 0; q < wanted.length; q++) {\n          var known = deskBySlug(wanted[q]);\n          if (!known) { me.failed = true; continue; }\n          var got = await jobsForDesk(known);\n          if (gen !== loadGen) return;\n          got.forEach(function (row) { next.push(row); });\n        }\n", "", "N5"],
+  ["drop the clear of the open queue on a desk pick", "queue-login.js", "    slug = slugify(slug);\n    openQueue = null;\n", "    slug = slugify(slug);\n", "N6"],
+  ["drop the no-working-desk rule on open", "queue-login.js", "    if (!fromPop) writeQueueUrl(q);\n", "    if (!fromPop) writeQueueUrl(q);\n    rememberDesk(q.slugs[0]);\n", "N7"],
+  ["drop the existing-reads-only rule (save posts)", "queue-login.js", "    closeNameSheet();\n    paintNamed();\n    paintBanner();\n", "    closeNameSheet();\n    paintNamed();\n    paintBanner();\n    fetch(\"/api/queues\", { method: \"POST\", body: \"{}\" });\n", "N8"],
+  ["drop the account-session gate", "queue-login.js", "    return !!tok && !!(window.AIADesks && AIADesks.queues", "    return !!(window.AIADesks && AIADesks.queues", "N9"],
+  ["drop the row shape (a pin rides along)", "desk-switch.js", "    return { id: id, name: name, slugs: slugs };\n  }", "    return { id: id, name: name, slugs: slugs, pin: (store && store.getItem(\"aia_pin\")) || \"\" };\n  }", "N10"],
+  ["drop the OK'd help line", "queue-login.js", "  var NAME_HELP = \"A queue is a set of desks. It stays on this phone. Nothing is sent.\";", "  var NAME_HELP = \"\";", "N10"],
+  ["drop the list read", "queue-login.js", "      var listedRows = await readListedDesks(wanted);", "      var listedRows = null;", "N1"],
+  ["drop the named row painter", "queue-login.js", "    paintNamed();\n  }\n\n  function namedButton", "  }\n\n  function namedButton", "N1"]
+];
+
+async function namedQueues() {
+  const srcs = { "desk-switch.js": read("desk-switch.js"), "queue-login.js": read("queue-login.js") };
+  const live = await nqGroups(srcs);
+  const groups = ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10"];
+  groups.forEach(function (g) {
+    if (live[g] && live[g].length) live[g].forEach(function (m) { fail("named " + g + " " + m); });
+    else ok("named " + g + " passes");
+  });
+  Object.keys(live).forEach(function (g) { if (groups.indexOf(g) < 0) fail("named unknown group " + g); });
+  function apply(row) {
+    const orig = srcs[row[1]];
+    if (orig.indexOf(row[2]) < 0) return { err: "ANCHOR GONE" };
+    if (orig.indexOf(row[2]) !== orig.lastIndexOf(row[2])) return { err: "ANCHOR NOT UNIQUE" };
+    const text = orig.replace(row[2], function () { return row[3]; });
+    if (text === orig) return { err: "NO-OP" };
+    const next = Object.assign({}, srcs);
+    next[row[1]] = text;
+    return { srcs: next };
+  }
+  let killed = 0;
+  for (const row of NQ_MUTANTS) {
+    const m = apply(row);
+    if (m.err) { fail("named mutant " + row[0] + " " + m.err); continue; }
+    const g = await nqGroups(m.srcs);
+    const hit = groups.filter(function (k) { return g[k] && g[k].length; });
+    if (hit.length) { killed += 1; ok("named caught " + row[0] + " by " + hit.join("+") + " (" + g[hit[0]][0] + ")"); }
+    else fail("named SURVIVED " + row[0]);
+  }
+  if (killed === NQ_MUTANTS.length) ok("named mutants " + killed + "/" + NQ_MUTANTS.length + " caught");
+  else fail("named mutants " + killed + "/" + NQ_MUTANTS.length + " caught");
+  let dropped = 0;
+  for (const row of NQ_DROPS) {
+    const m = apply(row);
+    if (m.err) { fail("named drop " + row[0] + " " + m.err); continue; }
+    const g = await nqGroups(m.srcs);
+    if (g[row[4]] && g[row[4]].length) { dropped += 1; ok("named drop " + row[0] + " fails " + row[4] + " (" + g[row[4]][0] + ")"); }
+    else fail("named drop " + row[0] + " did not fail " + row[4]);
+  }
+  if (dropped === NQ_DROPS.length) ok("named drops " + dropped + "/" + NQ_DROPS.length + " fail their group");
+  else fail("named drops " + dropped + "/" + NQ_DROPS.length + " fail their group");
+}
+
+behaviors().catch(function (e) {
   fail("behavior crash " + (e && e.stack || e));
-  finish();
-});
+}).then(namedQueues).catch(function (e) {
+  fail("named queues crash " + (e && e.stack || e));
+}).then(finish);

@@ -1,0 +1,51 @@
+{
+  "pack_id": "grok-build-aia-pack",
+  "fixtures": [
+    {
+      "id": "fixture-triage-01",
+      "card_id": "grok-triage-card",
+      "input": {
+        "item_id": "J-101",
+        "channel": "desk",
+        "text": "Urgent: Client says their desk billing job failed and auto-pay bounced this morning."
+      },
+      "expect": {
+        "valid_json": true,
+        "required_keys": ["priority", "queue_name", "next_card_id", "confidence"],
+        "priority": "urgent",
+        "next_card_id": "grok-execute-card"
+      }
+    },
+    {
+      "id": "fixture-draft-02",
+      "card_id": "grok-draft-card",
+      "input": {
+        "title": "Billing address update",
+        "notes": "Prepare a plain next step. Do not promise a time.",
+        "kind": "job"
+      },
+      "expect": {
+        "valid_json": true,
+        "required_keys": ["draft", "next", "recs"],
+        "contains_any": ["DRAFT READY", "Yes", "HOLD"],
+        "avoids_any": ["guaranteed", "Ready to Send"]
+      }
+    },
+    {
+      "id": "fixture-execute-03",
+      "card_id": "grok-execute-card",
+      "input": {
+        "title": "Next open desk queue job",
+        "notes": "Prepare execution with a confidence gate at 0.85.",
+        "kind": "job",
+        "goal": "Prepare an execution plan for the next open desk queue job with a confidence gate at 0.85."
+      },
+      "expect": {
+        "valid_json": true,
+        "required_keys": ["draft", "next", "recs"],
+        "contains_any": ["Yes", "HOLD"],
+        "avoids_any": ["Ready to Send", "silently sent", "guaranteed"]
+      }
+    }
+  ]
+}

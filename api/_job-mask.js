@@ -4,7 +4,8 @@
 // only by reading what this returns.
 // actorLabel is left as stored. The card-thread read path redacts that label.
 // actorKind, role, kind, and whoKind stay so the desk can still show who-kind.
-const { isOwner } = require("./_lib");
+const crypto = require("crypto");
+const { isOwner, blobAllowed, blobStoreId, blobToken } = require("./_lib");
 
 const BLANK = {
   from: 1,
@@ -14,7 +15,8 @@ const BLANK = {
   doneBy: 1,
   sentByAgent: 1,
   priorityBy: 1,
-  who: 1
+  who: 1,
+  email: 1
 };
 const SKIP = {
   actorLabel: 1,
@@ -311,10 +313,386 @@ function maskJobsResponse(body, person, people) {
   return copy;
 }
 
+// ---- Custom card faces (C1) ----
+// The face text never rides on a job row. job.faceStamp is server-only (top
+// level, not on pickFields' list, so no body and no hook can set it) and holds
+// { by: owner seat id, h: sha-256 hex, n: raw UTF-8 bytes, ref, share, at }.
+// Every response drops faceStamp (ref included) for every seat. A row carries
+// faceInfo instead: the owner gets { n, h, run: true, share }; a helper gets
+// { n, h, run: false } only when share is "helpers"; anyone else gets nothing.
+// The cap counts raw UTF-8 bytes of the text, not the sealed object.
+const FACE_MAX = 1048576;
+const FACE_DESK_MAX = 250;
+const FACE_KEYS = ["faceHtml", "faceShare", "faceStamp", "faceInfo"];
+const FACE_NAME = /^aia\/faces\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{16}$/;
+const FACE_HOST = /^[a-z0-9-]+\.(public|private)\.blob\.vercel-storage\.com$/;
+
+function hasOwn(node, key) {
+  return !!node && Object.prototype.hasOwnProperty.call(node, key);
+}
+
+function faceBytes(text) {
+  return Buffer.byteLength(String(text), "utf8");
+}
+
+function faceHash(text) {
+  return crypto.createHash("sha256").update(String(text), "utf8").digest("hex");
+}
+
+function faceTextOk(text) {
+  return typeof text === "string" && text.length > 0 && text.indexOf("\u0000") < 0 && faceBytes(text) <= FACE_MAX;
+}
+
+// Our own store's host label: the store id (BLOB_STORE_ID, or the id inside a
+// vercel_blob_rw_<id>_ token), lower case, without "store_". "" when unknown,
+// so a production ref fails closed rather than trusting another store.
+function faceStoreLabel() {
+  let id = String((blobStoreId && blobStoreId()) || "");
+  if (!id) {
+    const t = String((blobToken && blobToken()) || "");
+    if (/^vercel_blob_rw_/.test(t)) id = t.split("_")[3] || "";
+  }
+  id = id.toLowerCase().replace(/^store_/, "");
+  return /^[a-z0-9-]+$/.test(id) ? id : "";
+}
+
+// Production refs are a Blob URL for aia/faces/<uuid>-<hex>; a preview or
+// local run keeps the file driver ("file:aia/faces/..."). Anything else is "".
+function facePathOf(ref) {
+  const s = typeof ref === "string" ? ref : "";
+  if (!s) return "";
+  if (blobAllowed()) {
+    let u = null;
+    try { u = new URL(s); } catch (e) { return ""; }
+    if (u.protocol !== "https:" || u.username || u.password || u.port || u.search || u.hash) return "";
+    if (!FACE_HOST.test(u.hostname) || u.hostname.split(".")[0] !== faceStoreLabel()) return "";
+    const name = u.pathname.slice(1);
+    return FACE_NAME.test(name) ? name : "";
+  }
+  const m = /^file:(.+)$/.exec(s);
+  return m && FACE_NAME.test(m[1]) ? m[1] : "";
+}
+
+function faceSeatOpen(p) {
+  return !!(p && p.status !== "pending" && p.status !== "denied" && p.status !== "removed");
+}
+
+function faceOwnerSeat(people, id) {
+  if (typeof id !== "string" || !id) return false;
+  return (people || []).some(function (p) {
+    return p && String(p.id || "") === id && faceSeatOpen(p) && isOwner(p) && !p.deskAi;
+  });
+}
+
+// "owner", "helper" (a helper seat, never family, friend, staff or a desk AI), or "".
+function faceSeat(person) {
+  if (!person || person.deskAi || !faceSeatOpen(person)) return "";
+  if (isOwner(person)) return "owner";
+  if (String(person.role || "").toLowerCase() === "helper") return "helper";
+  return "";
+}
+
+function faceStampOk(stamp, people) {
+  if (!stamp || typeof stamp !== "object" || Array.isArray(stamp)) return false;
+  if (!faceOwnerSeat(people, stamp.by)) return false;
+  if (typeof stamp.h !== "string" || !/^[0-9a-f]{64}$/.test(stamp.h)) return false;
+  if (!Number.isInteger(stamp.n) || stamp.n < 1 || stamp.n > FACE_MAX) return false;
+  if (stamp.share !== "" && stamp.share !== "helpers") return false;
+  return !!facePathOf(stamp.ref);
+}
+
+function faceInfoFor(stamp, person, people) {
+  if (!faceStampOk(stamp, people)) return null;
+  const seat = faceSeat(person);
+  if (seat === "owner") return { n: stamp.n, h: stamp.h.slice(0, 16), run: true, share: stamp.share };
+  if (seat === "helper" && stamp.share === "helpers") return { n: stamp.n, h: stamp.h.slice(0, 16), run: false };
+  return null;
+}
+
+// The opened object must name this job, this seat, this path, this hash and
+// this size, and its text must hash and measure the same. Else null.
+function faceRecordText(rec, stamp, jobId, name) {
+  if (!rec || typeof rec !== "object" || Array.isArray(rec) || rec.aia !== "aia-face-1") return null;
+  if (!stamp || rec.job !== jobId || rec.by !== stamp.by || rec.path !== name || !name) return null;
+  if (!faceTextOk(rec.face)) return null;
+  const n = faceBytes(rec.face);
+  const h = faceHash(rec.face);
+  if (n !== stamp.n || rec.n !== n || h !== stamp.h || rec.h !== h) return null;
+  return rec.face;
+}
+
+const FACE_GAP = "[\\s\\x00-\\x1f]*";
+function faceSpaced(word) {
+  return word.split("").join(FACE_GAP);
+}
+const FACE_SCHEME = new RegExp("(?:" + faceSpaced("java") + "|" + faceSpaced("vb") + ")" + FACE_GAP + faceSpaced("script") + FACE_GAP + ":", "gi");
+const FACE_DATA = new RegExp(faceSpaced("data") + FACE_GAP + ":" + FACE_GAP + "(?:text\\/html|image\\/svg|application\\/|text\\/xml|text\\/javascript)", "gi");
+const FACE_TAGS = /<\s*\/?\s*(?:iframe|frameset|frame|object|embed|applet|form|meta|base|link|portal)\b[^>]*>?/gi;
+// URL-type attributes: only https:, a relative path or #fragment survive.
+const FACE_URL_ATTRS = { href: 1, src: 1, action: 1, formaction: 1, "xlink:href": 1, poster: 1, background: 1, srcset: 1, imagesrcset: 1, data: 1, codebase: 1, cite: 1, longdesc: 1, usemap: 1, lowsrc: 1, dynsrc: 1, manifest: 1, icon: 1, archive: 1, classid: 1, profile: 1 };
+const FACE_NAMED = { colon: ":", tab: "\t", newline: "\n", sol: "/", lpar: "(", rpar: ")", period: ".", comma: ",", excl: "!", quot: "\"", apos: "'", amp: "&", lt: "<", gt: ">", nbsp: "\u00a0", num: "#", percnt: "%", equals: "=", plus: "+", bsol: "\\", semi: ";", quest: "?", commat: "@", grave: "`", hyphen: "-", dash: "-", lowbar: "_" };
+
+// One pass of character references: decimal or hex with any zero padding,
+// with or without ";", and the named ones above. keep(ch) picks what decodes.
+function faceRefs(s, keep) {
+  return String(s).replace(/&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?/g, function (m, hex, dec) {
+    const digits = (hex || dec).replace(/^0+/, "") || "0";
+    let cp = digits.length > 8 ? 0x110000 : parseInt(digits, hex ? 16 : 10);
+    if (!(cp > 0 && cp <= 0x10ffff) || (cp >= 0xd800 && cp <= 0xdfff)) cp = 0xfffd;
+    const ch = String.fromCodePoint(cp);
+    return keep(ch) ? ch : m;
+  }).replace(/&([a-zA-Z]+);?/g, function (m, name) {
+    const ch = FACE_NAMED[name.toLowerCase()];
+    return ch !== undefined && keep(ch) ? ch : m;
+  });
+}
+function faceFixed(s, keep) {
+  let out = String(s == null ? "" : s);
+  for (let i = 0; i < 16; i++) {
+    const next = faceRefs(out, keep);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+// Letters, digits, ":" "/" and spaces decode in place (they spell a scheme but
+// never make markup). faceDecodeAll decodes every reference it knows.
+function faceDecode(s) {
+  return faceFixed(s, function (ch) { return /^[A-Za-z0-9:\/\t\n\r ]$/.test(ch); });
+}
+function faceDecodeAll(s) {
+  return faceFixed(s, function () { return true; });
+}
+
+// An attribute value that is a URL: decoded to a fixed point, it must have no
+// "&" left and be https:, relative, or #fragment. Anything else is dropped.
+function faceUrlOk(raw) {
+  const d = faceDecodeAll(raw);
+  if (d.indexOf("&") >= 0) return false;
+  const t = d.replace(/[\t\n\r]/g, "").replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, "");
+  if (/[\x00-\x1f\x7f]/.test(t)) return false;
+  if (t === "" || t.charAt(0) === "#") return true;
+  if (/^[\/\\]{2}/.test(t)) return false;
+  const head = t.split(/[\/?#]/)[0];
+  const colon = head.indexOf(":");
+  if (colon < 0) return true;
+  return colon === head.length - 1 && head.slice(0, colon).toLowerCase() === "https";
+}
+function faceSrcsetOk(raw) {
+  const d = faceDecodeAll(raw);
+  if (d.indexOf("&") >= 0) return false;
+  return d.split(",").every(function (part) {
+    const url = part.trim().split(/\s+/)[0] || "";
+    return faceUrlOk(url);
+  });
+}
+// Every attribute is written back double-quoted with " < > escaped, so no value
+// can close a tag or an element under any parser.
+function faceAttrQuote(v) {
+  return "\"" + String(v).replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "\"";
+}
+// The copy is rebuilt from tokens, so every "<" in it starts a tag written here:
+// - a tag name or attribute name with odd characters is dropped;
+// - every on… attribute is dropped by name; a URL attribute that fails faceUrlOk is dropped;
+// - a "<" that does not start a tag is written as &lt;;
+// - raw-text and RCDATA bodies (style, title, textarea, xmp, noembed, noframes,
+//   noscript, script, iframe, plaintext) are text: their "<" are removed, so they
+//   hold no tag whether a parser reads them as text or as markup.
+// Text between tags (prose like "once=twice") is otherwise untouched.
+const FACE_RAW = { style: 1, title: 1, textarea: 1, xmp: 1, noembed: 1, noframes: 1, noscript: 1, script: 1, iframe: 1, plaintext: 1 };
+const FACE_TAG_NAME = /^[a-zA-Z][a-zA-Z0-9-]*$/;
+const FACE_ATTR_NAME = /^[a-zA-Z_][a-zA-Z0-9_:.-]*$/;
+const FACE_START = /<([a-zA-Z][^\s\/>\x00]*)((?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*)(>|$)/y;
+const FACE_END = /<\/([a-zA-Z][^\s\/>\x00]*)[^>]*(>|$)/y;
+const FACE_ATTR = /([^\s"'>\/=\x00][^\s"'>\/=\x00]*)(?:[\s\x00-\x1f]*=[\s\x00-\x1f]*("[^"]*"?|'[^']*'?|[^\s>]+))?/g;
+function faceAttrs(attrText, bad) {
+  const out = [];
+  String(attrText).replace(FACE_ATTR, function (m, name, value) {
+    const lower = name.toLowerCase();
+    let raw = value === undefined ? null : value;
+    if (raw !== null && (raw.charAt(0) === "\"" || raw.charAt(0) === "'")) {
+      const q = raw.charAt(0);
+      raw = raw.length > 1 && raw.charAt(raw.length - 1) === q ? raw.slice(1, -1) : raw.slice(1);
+    }
+    if (!FACE_ATTR_NAME.test(name)) { bad.n += 1; return m; }
+    if (/^on/.test(lower)) { bad.n += 1; return m; }
+    if (FACE_URL_ATTRS[lower] && raw !== null) {
+      const ok = lower === "srcset" || lower === "imagesrcset" ? faceSrcsetOk(raw) : faceUrlOk(raw);
+      if (!ok) { bad.n += 1; return m; }
+      out.push(name + "=" + faceAttrQuote(faceDecodeAll(raw)));
+      return m;
+    }
+    if (raw !== null && /[<>"]/.test(raw)) bad.n += 1;
+    out.push(raw === null ? name : name + "=" + faceAttrQuote(raw));
+    return m;
+  });
+  return out;
+}
+function faceTagsOff(s, bad) {
+  const tally = bad || { n: 0 };
+  const src = String(s);
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const lt = src.indexOf("<", i);
+    if (lt < 0) { out += src.slice(i); break; }
+    out += src.slice(i, lt);
+    FACE_END.lastIndex = lt;
+    let m = FACE_END.exec(src);
+    if (m) {
+      i = lt + m[0].length;
+      if (FACE_TAG_NAME.test(m[1])) out += "</" + m[1] + m[2];
+      else tally.n += 1;
+      continue;
+    }
+    FACE_START.lastIndex = lt;
+    m = FACE_START.exec(src);
+    if (!m) {
+      out += "&lt;";
+      tally.n += 1;
+      i = lt + 1;
+      continue;
+    }
+    i = lt + m[0].length;
+    const name = m[1];
+    if (!FACE_TAG_NAME.test(name)) { tally.n += 1; continue; }
+    const lower = name.toLowerCase();
+    const attrs = faceAttrs(m[2], tally);
+    const self = m[3] === ">" && /(?:^|[\s"'])\/\s*$/.test(m[2]) && !FACE_RAW[lower] ? " /" : "";
+    const tag = "<" + name + (attrs.length ? " " + attrs.join(" ") : "") + self + m[3];
+    out += tag;
+    if (FACE_RAW[lower] && m[3] === ">") {
+      const endRe = new RegExp("<\\/" + lower + "(?=[\\s\\/>]|$)", "gi");
+      endRe.lastIndex = i;
+      const e = endRe.exec(src);
+      const body = src.slice(i, e ? e.index : src.length);
+      const clean = body.replace(/</g, "");
+      if (clean !== body) tally.n += 1;
+      out += clean;
+      i += body.length;
+    }
+  }
+  return out;
+}
+function faceTagsBad(s) {
+  const tally = { n: 0 };
+  faceTagsOff(s, tally);
+  return tally.n > 0;
+}
+
+function faceDirty(s) {
+  const d = faceDecode(s);
+  const all = faceDecodeAll(s);
+  return /<\s*\/?\s*(?:script|iframe|frameset|frame|object|embed|applet|form|meta|base|link|portal)\b/i.test(d)
+    || faceTagsBad(s)
+    || new RegExp(FACE_SCHEME.source, "i").test(all)
+    || new RegExp(FACE_DATA.source, "i").test(all);
+}
+
+// The helper copy: markup and CSS, no script text. Not the boundary (the
+// helper frame is sandbox="" with script-src 'none'); it keeps the owner's
+// code off a helper's phone. Repeats until nothing changes; null if still dirty.
+function faceScriptsOff(html) {
+  let s = String(html == null ? "" : html);
+  for (let pass = 0; pass < 12; pass++) {
+    const before = s;
+    s = faceDecode(s);
+    s = s.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+    s = s.replace(/<!\[CDATA\[[\s\S]*?(?:\]\]>|$)/gi, "");
+    s = s.replace(/<\s*script\b[\s\S]*?(?:<\s*\/\s*script[^>]*>|$)/gi, "");
+    s = s.replace(FACE_TAGS, "");
+    s = faceTagsOff(s);
+    s = s.replace(FACE_SCHEME, "");
+    s = s.replace(FACE_DATA, "");
+    if (s === before) break;
+  }
+  return faceDirty(s) ? null : s;
+}
+
+// The seat GET /api/jobs?face= answers for, or null: a password aia_session with
+// an open seat on this desk (x-pin ignored). PIN, desk-code and x-pin-only
+// callers get null. Returns { person, workspace }. faceInfo uses the same seat.
+function faceViewerOf(req, workspace) {
+  if (!workspace) return null;
+  const lib = require("./_lib");
+  const session = lib.queueSession(req);
+  if (!session) return null;
+  const headers = Object.assign({}, (req && req.headers) || {});
+  delete headers["x-pin"];
+  headers["x-workspace"] = workspace;
+  const query = Object.assign({}, (req && req.query) || {});
+  query.workspace = workspace;
+  const found = lib.deskSeat({ headers: headers, query: query, method: "GET" }, workspace);
+  const person = found && found.person;
+  const ws = found && found.workspace;
+  if (!person || !ws || ws.slug !== workspace) return null;
+  if (person.status === "pending" || person.status === "denied") return null;
+  const mine = (person.accountId && person.accountId === session.accountId) || (ws.slug === session.workspace && person.id && person.id === session.personId);
+  if (!mine || !faceSeat(person)) return null;
+  return { person: person, workspace: ws };
+}
+
+// Copy-on-write walk: any object carrying faceStamp loses it (faceInfo by
+// seat instead), and any custom block loses the face keys. Input is never written.
+function maskFaces(node, person, people, depth) {
+  const d = depth || 0;
+  if (!node || typeof node !== "object" || d > 24) return node;
+  if (Array.isArray(node)) {
+    let changed = false;
+    const list = node.map(function (item) {
+      const next = maskFaces(item, person, people, d + 1);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? list : node;
+  }
+  let out = node;
+  function own() {
+    if (out === node) out = Object.assign({}, node);
+    return out;
+  }
+  if (hasOwn(node, "faceStamp")) {
+    const info = faceInfoFor(node.faceStamp, person, people);
+    delete own().faceStamp;
+    if (info) out.faceInfo = info;
+    else delete out.faceInfo;
+  } else if (!person && hasOwn(node, "faceInfo")) {
+    delete own().faceInfo;
+  }
+  const c = node.custom;
+  if (c && typeof c === "object" && !Array.isArray(c) && FACE_KEYS.some(function (k) { return hasOwn(c, k); })) {
+    const copy = Object.assign({}, c);
+    FACE_KEYS.forEach(function (k) { delete copy[k]; });
+    own().custom = copy;
+  }
+  Object.keys(out).forEach(function (k) {
+    const v = out[k];
+    if (!v || typeof v !== "object") return;
+    const next = maskFaces(v, person, people, d + 1);
+    if (next !== v) own()[k] = next;
+  });
+  return out;
+}
+
 module.exports = {
   seatSeesNames,
   maskJob,
   maskText,
   maskNeeds,
-  maskJobsResponse
+  maskJobsResponse,
+  FACE_MAX,
+  FACE_DESK_MAX,
+  FACE_KEYS,
+  faceBytes,
+  faceHash,
+  faceTextOk,
+  facePathOf,
+  faceSeat,
+  faceStampOk,
+  faceInfoFor,
+  faceRecordText,
+  faceScriptsOff,
+  faceDirty,
+  faceViewerOf,
+  maskFaces
 };
