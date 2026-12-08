@@ -3,7 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>AIA // Sovereign Command Center</title>
+    <meta name="theme-color" content="#090a0f">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>AIA // Control Terminal</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = {
@@ -29,17 +31,23 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://unpkg.com/lucide@latest"></script>
     <style>
+        :root {
+            --desk-900: #090a0f;
+            --desk-800: #12141c;
+            --desk-700: #1b1e2b;
+        }
         body {
             font-family: 'JetBrains Mono', ui-monospace, monospace;
+            -webkit-tap-highlight-color: transparent;
             background:
                 radial-gradient(1200px 600px at 10% -10%, rgba(20, 184, 166, 0.08), transparent 55%),
                 radial-gradient(900px 500px at 100% 0%, rgba(99, 102, 241, 0.07), transparent 50%),
-                #090a0f;
+                var(--desk-900);
         }
         .critical-glow { animation: pulse-glow 2.4s ease-in-out infinite; }
         @keyframes pulse-glow {
-            0%, 100% { box-shadow: 0 0 12px rgba(244, 63, 94, 0.18); }
-            50% { box-shadow: 0 0 28px rgba(244, 63, 94, 0.42); }
+            0%, 100% { box-shadow: 0 0 12px rgba(244, 63, 94, 0.18); border-color: rgba(244, 63, 94, 0.35); }
+            50% { box-shadow: 0 0 28px rgba(244, 63, 94, 0.42); border-color: rgba(244, 63, 94, 0.65); }
         }
         .ai-shimmer {
             background: linear-gradient(110deg, rgba(20,184,166,0.12) 0%, rgba(99,102,241,0.18) 35%, rgba(20,184,166,0.12) 70%);
@@ -47,25 +55,45 @@
             animation: shimmer 4.5s linear infinite;
         }
         @keyframes shimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+        @keyframes fade-up {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .fade-up { animation: fade-up 0.35s ease-out both; }
+        @keyframes receipt-pop {
+            0% { opacity: 0; transform: scale(0.96) translateY(6px); }
+            100% { opacity: 1; transform: scale(1) translateY(0); }
+        }
+        .receipt-pop { animation: receipt-pop 0.4s cubic-bezier(0.16, 1, 0.3, 1) both; }
+        .drawer-slide { transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
         .toast {
             position: fixed; bottom: 5.5rem; left: 50%; transform: translateX(-50%);
             z-index: 60; max-width: min(92vw, 28rem);
             background: #1b1e2b; border: 1px solid #383e54; color: #e2e8f0;
             font-size: 11px; padding: 0.65rem 0.9rem; border-radius: 0.5rem;
+            box-shadow: 0 10px 30px rgba(0,0,0,.45);
         }
+        .pt-safe { padding-top: env(safe-area-inset-top); }
+        .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+        .sig-verified { box-shadow: inset 0 0 0 1px rgba(20, 184, 166, 0.35); }
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
+        ::-webkit-scrollbar-track { background: #090a0f; }
+        ::-webkit-scrollbar-thumb { background: #262a3a; border-radius: 2px; }
     </style>
 </head>
 <body class="bg-desk-900 text-slate-100 h-[100dvh] flex flex-col overflow-hidden select-none font-mono">
 
-    <header class="h-14 border-b border-desk-700 bg-desk-800/90 backdrop-blur px-3 md:px-6 flex items-center justify-between shrink-0 z-20">
+    <header class="h-14 border-b border-desk-700 bg-desk-800/90 backdrop-blur px-3 md:px-6 flex items-center justify-between shrink-0 z-20 pt-safe">
         <div class="flex items-center gap-2 md:gap-3 min-w-0">
             <div id="node-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0" title="Connection"></div>
-            <span class="font-bold text-xs md:text-sm tracking-widest text-emerald-400 truncate">AIA // COMMAND</span>
+            <span class="font-bold text-xs md:text-sm tracking-widest text-emerald-400 truncate">AIA // CONTROL</span>
             <span class="text-desk-500 hidden sm:inline">|</span>
             <div class="hidden sm:flex items-center gap-2 text-[10px] md:text-xs text-slate-400">
                 <span>LINK: <strong id="link-status" class="text-slate-300">BOOT</strong></span>
                 <span class="text-desk-500">•</span>
                 <span>KEY: <strong id="key-status" class="text-teal-400">—</strong></span>
+                <span class="text-desk-500">•</span>
+                <span class="hidden lg:inline">MODE: <strong id="mode-status" class="text-indigo-300">HITL</strong></span>
             </div>
         </div>
         <div class="flex items-center gap-2 shrink-0">
@@ -73,11 +101,21 @@
                 <span class="text-slate-400">LEDGER</span>
                 <span id="ledger-hash" class="text-indigo-400 font-semibold max-w-[9rem] truncate">—</span>
             </div>
-            <button id="btn-simulate" type="button" class="bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] md:text-xs font-semibold px-2.5 md:px-3 py-1.5 rounded">
-                SIMULATE GHL WEBHOOK
+            <button id="btn-sim-toggle" type="button" class="text-[10px] px-2.5 py-1.5 rounded border border-desk-600 bg-desk-700 hover:bg-desk-600 text-slate-300" title="Force offline simulation">
+                SIM <span id="sim-label">OFF</span>
+            </button>
+            <button id="btn-simulate" type="button" class="bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] md:text-xs font-semibold px-2.5 md:px-3 py-1.5 rounded flex items-center gap-1.5">
+                <i data-lucide="webhook" class="w-3.5 h-3.5"></i>
+                <span class="hidden sm:inline">SIMULATE GHL WEBHOOK</span>
+                <span class="sm:hidden">SIM</span>
             </button>
         </div>
     </header>
+
+    <div class="md:hidden px-3 py-1.5 border-b border-desk-700 bg-desk-800/50 flex items-center justify-between text-[10px] text-slate-400">
+        <span id="mobile-link">LINK: BOOT</span>
+        <span class="truncate ml-2">LEDGER <span id="ledger-hash-mobile" class="text-indigo-400">—</span></span>
+    </div>
 
     <div id="mode-banner" class="hidden px-3 py-1.5 border-b border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-200">
         SIMULATION — daemon offline. Cards and signatures stay in this tab. Nothing is written to ledger.ndjson.
@@ -86,7 +124,10 @@
     <div class="flex-1 flex overflow-hidden relative">
         <section class="w-full md:w-[380px] border-r border-desk-700 bg-desk-800/40 flex flex-col shrink-0 h-full">
             <div class="p-4 border-b border-desk-700 flex items-center justify-between bg-desk-800/60">
-                <h2 class="text-xs font-bold tracking-wider text-slate-300 uppercase">Active Decision Queue</h2>
+                <div class="flex items-center gap-2">
+                    <i data-lucide="layers" class="w-4 h-4 text-indigo-400"></i>
+                    <h2 class="text-xs font-bold tracking-wider text-slate-300 uppercase">Active Decision Queue</h2>
+                </div>
                 <span id="queue-count" class="text-xs bg-indigo-500/20 text-indigo-300 px-2.5 py-0.5 rounded-full border border-indigo-500/30">0</span>
             </div>
             <div id="queue-list" class="flex-1 overflow-y-auto p-3 space-y-2.5 pb-24 md:pb-3"></div>
@@ -101,13 +142,19 @@
             </div>
         </section>
 
-        <section id="inspector-wrapper" class="absolute inset-0 md:relative md:inset-auto flex-1 bg-desk-900 flex flex-col overflow-hidden translate-x-full md:translate-x-0 z-30 transition-transform duration-300">
+        <section id="inspector-wrapper" class="absolute inset-0 md:relative md:inset-auto flex-1 bg-desk-900 flex flex-col overflow-hidden translate-x-full md:translate-x-0 z-30 drawer-slide">
             <div class="md:hidden p-3 border-b border-desk-700 bg-desk-800 flex items-center justify-between">
-                <button id="btn-back" type="button" class="text-xs text-slate-300 py-1.5 px-2.5 bg-desk-700 rounded border border-desk-600">Queue</button>
+                <button id="btn-back" type="button" class="text-xs text-slate-300 py-1.5 px-2.5 bg-desk-700 rounded border border-desk-600 flex items-center gap-1.5">
+                    <i data-lucide="arrow-left" class="w-4 h-4"></i>
+                    <span>Queue</span>
+                </button>
                 <span id="mobile-card-id" class="text-[10px] text-indigo-400 truncate max-w-[50%]"></span>
             </div>
 
             <div id="empty-state" class="hidden md:flex absolute inset-0 flex-col items-center justify-center text-center p-8 text-slate-500">
+                <div class="w-16 h-16 rounded-2xl bg-desk-800 border border-desk-700 flex items-center justify-center mb-4 text-slate-600">
+                    <i data-lucide="shield-check" class="w-8 h-8"></i>
+                </div>
                 <h3 class="text-sm font-semibold text-slate-400 mb-1">NO ACTIVE DECISION CARD SELECTED</h3>
                 <p class="text-xs max-w-sm">Select a queue item. Authorize with a click or [ENTER]. Nothing runs before that.</p>
             </div>
@@ -117,13 +164,20 @@
                     <div class="flex items-center gap-2 mb-2 flex-wrap">
                         <span id="card-risk-badge" class="text-[10px] px-2.5 py-0.5 rounded font-bold uppercase border"></span>
                         <span id="card-pack-name" class="text-xs text-slate-400 truncate"></span>
+                        <span id="card-timestamp" class="text-[10px] text-slate-500"></span>
                         <span id="sig-badge" class="hidden text-[10px] px-2 py-0.5 rounded border border-teal-500/40 bg-teal-500/10 text-teal-300 uppercase">Ed25519 verified</span>
                     </div>
-                    <h1 id="card-title" class="text-base md:text-xl font-semibold text-white tracking-tight break-all"></h1>
+                    <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <h1 id="card-title" class="text-base md:text-xl font-semibold text-white tracking-tight break-all"></h1>
+                        <div class="text-left sm:text-right bg-desk-800/60 sm:bg-transparent p-3 sm:p-0 rounded-lg border sm:border-0 border-desk-700 shrink-0">
+                            <div class="text-[10px] text-slate-500 uppercase tracking-wider">Resource Cost</div>
+                            <div id="card-cost" class="text-sm font-semibold text-indigo-400"></div>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="flex-1 overflow-y-auto p-4 md:p-6 space-y-4 pb-32 md:pb-6">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 fade-up">
                         <div class="bg-desk-800/60 border border-desk-700 rounded-lg p-3.5">
                             <div class="text-[10px] text-slate-400 mb-1 uppercase tracking-wider">Target Endpoint</div>
                             <div id="card-endpoint" class="text-xs text-slate-200 break-all"></div>
@@ -133,37 +187,46 @@
                             <div id="card-agent-id" class="text-xs text-slate-200 truncate"></div>
                         </div>
                     </div>
-                    <div class="bg-desk-800/60 border border-desk-700 rounded-lg p-3.5">
+                    <div class="bg-desk-800/60 border border-desk-700 rounded-lg p-3.5 fade-up" style="animation-delay:40ms">
                         <div class="text-[10px] text-slate-400 mb-1.5 uppercase tracking-wider">Execution Summary</div>
                         <p id="card-summary" class="text-xs md:text-sm text-slate-300 leading-relaxed"></p>
                     </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div class="bg-desk-800/60 border border-desk-700 rounded-lg p-3.5">
-                            <div class="text-[10px] text-slate-400 mb-1 uppercase tracking-wider">Resource Cost</div>
-                            <div id="card-cost" class="text-xs text-slate-200"></div>
-                        </div>
-                        <div class="bg-desk-800/60 border border-desk-700 rounded-lg p-3.5">
-                            <div class="text-[10px] text-slate-400 mb-1 uppercase tracking-wider">Next Recommendation</div>
-                            <p id="card-next" class="text-xs text-slate-300 leading-relaxed"></p>
-                        </div>
+                    <div class="bg-desk-800/60 border border-desk-700 rounded-lg p-3.5 fade-up" style="animation-delay:80ms">
+                        <div class="text-[10px] text-slate-400 mb-1 uppercase tracking-wider">Next Recommendation</div>
+                        <p id="card-next" class="text-xs text-slate-300 leading-relaxed"></p>
                     </div>
-                    <div class="ai-shimmer border border-teal-500/25 rounded-lg p-3.5">
-                        <div class="text-[10px] text-teal-300/90 mb-1.5 uppercase tracking-wider">Meta-Prompt Synthesis</div>
+                    <div class="ai-shimmer border border-teal-500/25 rounded-lg p-3.5 fade-up" style="animation-delay:120ms">
+                        <div class="text-[10px] text-teal-300/90 mb-1.5 uppercase tracking-wider flex items-center gap-1.5">
+                            <i data-lucide="sparkles" class="w-3 h-3"></i>
+                            <span>Meta-Prompt Synthesis</span>
+                        </div>
                         <pre id="meta-prompt" class="text-[11px] text-slate-200 whitespace-pre-wrap leading-relaxed"></pre>
                     </div>
-                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
-                        <div class="bg-desk-800 border border-red-900/40 rounded-lg p-3.5 overflow-x-auto">
-                            <div class="text-[10px] text-red-400 mb-2 font-bold">BEFORE</div>
-                            <pre id="diff-before" class="text-slate-400 text-[11px]"></pre>
-                        </div>
-                        <div class="bg-desk-800 border border-emerald-900/40 rounded-lg p-3.5 overflow-x-auto">
-                            <div class="text-[10px] text-emerald-400 mb-2 font-bold">AFTER</div>
-                            <pre id="diff-after" class="text-slate-200 text-[11px]"></pre>
+                    <div class="space-y-3 fade-up" style="animation-delay:160ms">
+                        <div class="text-[10px] text-slate-400 uppercase tracking-wider">Payload Diff Inspector</div>
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+                            <div class="bg-desk-800 border border-red-900/40 rounded-lg p-3.5 overflow-x-auto">
+                                <div class="text-[10px] text-red-400 mb-2 font-bold flex items-center gap-1">
+                                    <i data-lucide="minus-circle" class="w-3 h-3"></i>
+                                    <span>BEFORE</span>
+                                </div>
+                                <pre id="diff-before" class="text-slate-400 text-[11px]"></pre>
+                            </div>
+                            <div class="bg-desk-800 border border-emerald-900/40 rounded-lg p-3.5 overflow-x-auto">
+                                <div class="text-[10px] text-emerald-400 mb-2 font-bold flex items-center gap-1">
+                                    <i data-lucide="plus-circle" class="w-3 h-3"></i>
+                                    <span>AFTER</span>
+                                </div>
+                                <pre id="diff-after" class="text-slate-200 text-[11px]"></pre>
+                            </div>
                         </div>
                     </div>
-                    <div id="audit-receipt" class="hidden rounded-lg border border-teal-500/40 bg-teal-500/10 p-4">
+                    <div id="audit-receipt" class="hidden receipt-pop rounded-lg border border-teal-500/40 bg-teal-500/10 p-4 sig-verified">
                         <div class="flex items-center justify-between gap-2 mb-2">
-                            <div id="receipt-label" class="text-[10px] text-teal-300 uppercase tracking-wider">Visual Audit Receipt</div>
+                            <div id="receipt-label" class="text-[10px] text-teal-300 uppercase tracking-wider flex items-center gap-1.5">
+                                <i data-lucide="file-check-2" class="w-3.5 h-3.5"></i>
+                                <span>Visual Audit Receipt</span>
+                            </div>
                             <span id="receipt-time" class="text-[10px] text-teal-200/80"></span>
                         </div>
                         <div class="space-y-2 text-[11px]">
@@ -174,13 +237,20 @@
                     </div>
                 </div>
 
-                <div class="absolute bottom-0 left-0 right-0 p-3 md:p-4 border-t border-desk-700 bg-desk-800/95 backdrop-blur flex flex-col sm:flex-row items-center justify-between gap-2 z-20">
+                <div class="absolute bottom-0 left-0 right-0 p-3 md:p-4 border-t border-desk-700 bg-desk-800/95 backdrop-blur flex flex-col sm:flex-row items-center justify-between gap-2 z-20 pb-safe">
                     <div class="flex items-center gap-2 w-full sm:w-auto">
-                        <button id="btn-reject" type="button" class="flex-1 sm:flex-none px-4 py-3 sm:py-2 bg-desk-700 hover:bg-rose-950/40 border border-desk-600 rounded-lg text-xs text-slate-300">Reject</button>
-                        <button id="btn-delegate" type="button" class="flex-1 sm:flex-none px-4 py-3 sm:py-2 bg-desk-700 hover:bg-desk-600 border border-desk-600 rounded-lg text-xs text-slate-300">Delegate</button>
+                        <button id="btn-reject" type="button" class="flex-1 sm:flex-none px-4 py-3 sm:py-2 bg-desk-700 hover:bg-rose-950/40 hover:text-rose-400 border border-desk-600 rounded-lg text-xs text-slate-300 flex items-center justify-center gap-2">
+                            <i data-lucide="x" class="w-4 h-4"></i>
+                            <span>Reject</span>
+                        </button>
+                        <button id="btn-delegate" type="button" class="flex-1 sm:flex-none px-4 py-3 sm:py-2 bg-desk-700 hover:bg-desk-600 border border-desk-600 rounded-lg text-xs text-slate-300 flex items-center justify-center gap-2">
+                            <i data-lucide="git-fork" class="w-4 h-4"></i>
+                            <span>Delegate</span>
+                        </button>
                     </div>
-                    <button id="btn-sign" type="button" class="w-full sm:w-auto px-6 py-3.5 sm:py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold tracking-wider">
-                        YES: AUTHORIZE &amp; SIGN [ENTER]
+                    <button id="btn-sign" type="button" class="w-full sm:w-auto px-6 py-3.5 sm:py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold tracking-wider shadow-lg shadow-emerald-900/40 flex items-center justify-center gap-2">
+                        <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+                        <span>YES: AUTHORIZE &amp; SIGN [ENTER]</span>
                     </button>
                 </div>
             </div>
@@ -190,9 +260,9 @@
     <div id="toast" class="toast hidden" role="status"></div>
 
     <!--
-      Single-file desk. This module is inline so the page still runs when it
+      Control Terminal desk. This module is inline so the page still runs when it
       is opened outside the daemon. If http://localhost:3000 is down, boot()
-      falls into simulation instead of throwing.
+      falls into simulation instead of throwing. Live mode polls /queue.
     -->
     <script type="module">
         const RISK_CLASS = {
@@ -201,15 +271,20 @@
             medium: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30',
             low: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
         }
+        const POLL_MS = 3500
+        const RECONNECT_MS = 5000
 
         const app = {
             cards: [],
             selectedId: null,
             simulation: false,
+            forceSim: false,
             online: false,
             busy: false,
             receipts: new Map(),
             daemon: resolveDaemon(),
+            pollTimer: null,
+            reconnectTimer: null,
         }
 
         function resolveDaemon() {
@@ -254,6 +329,35 @@
             if (window.lucide) window.lucide.createIcons()
         }
 
+        function stopTimers() {
+            if (app.pollTimer) { clearInterval(app.pollTimer); app.pollTimer = null }
+            if (app.reconnectTimer) { clearInterval(app.reconnectTimer); app.reconnectTimer = null }
+        }
+
+        function startPoll() {
+            stopTimers()
+            app.pollTimer = setInterval(() => {
+                if (!app.simulation && !app.busy) refresh().catch(() => enterSimulation('poll lost contact'))
+            }, POLL_MS)
+        }
+
+        function startReconnect() {
+            stopTimers()
+            app.reconnectTimer = setInterval(async () => {
+                if (app.forceSim) return
+                const health = await probe()
+                if (!health) return
+                applyHealth(health)
+                try {
+                    await refresh()
+                    startPoll()
+                    toast('Daemon back online')
+                } catch {
+                    /* stay in simulation */
+                }
+            }, RECONNECT_MS)
+        }
+
         async function api(path, options = {}) {
             const res = await fetch(app.daemon + path, {
                 ...options,
@@ -280,9 +384,39 @@
 
         function seedSimulation() {
             const samples = [
-                ['critical', 'Cross-chain bridge', 'BRIDGE_TRANSFER', 'Review a transfer proposal. Simulation will not broadcast.', '0.01', 'ETH'],
-                ['high', 'GoHighLevel', 'GHL_CONTACT_CREATE', 'Inbound lead waiting for a CRM write-back. Nothing has been sent.', '0', 'none'],
-                ['medium', 'SmartHQ', 'SMARTHQ_CYCLE_COMPLETE', 'Dryer cycle reported. Hold the notification until you say yes.', '0', 'none'],
+                {
+                    risk: 'critical',
+                    pack: 'Cross-chain bridge',
+                    action: 'BRIDGE_TRANSFER',
+                    summary: 'Review a transfer proposal. Simulation will not broadcast.',
+                    amount: '0.01',
+                    token: 'ETH',
+                    endpoint: 'bridge://proposal-only',
+                    before: { status: 'draft', broadcast: false },
+                    after: { status: 'awaiting_human_yes', broadcast: false },
+                },
+                {
+                    risk: 'high',
+                    pack: 'GoHighLevel',
+                    action: 'GHL_CONTACT_CREATE',
+                    summary: 'Inbound lead waiting for a CRM write-back. Nothing has been sent.',
+                    amount: '0',
+                    token: 'none',
+                    endpoint: 'https://services.leadconnectorhq.com/contacts/',
+                    before: { status: 'inbound', tags: ['web'] },
+                    after: { status: 'pending_human_yes', tags: ['web', 'qualified'] },
+                },
+                {
+                    risk: 'medium',
+                    pack: 'SmartHQ',
+                    action: 'SMARTHQ_CYCLE_COMPLETE',
+                    summary: 'Dryer cycle reported. Hold the notification until you say yes.',
+                    amount: '0',
+                    token: 'none',
+                    endpoint: 'smarthq://dryer/cycle',
+                    before: { status: 'running', energyRate: 'high' },
+                    after: { status: 'paused', energyRate: 'low', savingsEstimated: '$0.12' },
+                },
             ]
             const now = Date.now()
             app.cards = samples.map((sample, index) => ({
@@ -290,20 +424,17 @@
                 status: 'pending',
                 payload: {
                     agentId: 'agent_sim',
-                    packName: sample[1],
-                    actionType: sample[2],
-                    riskLevel: sample[0],
-                    targetEndpoint: 'simulation://local',
-                    summary: sample[3],
+                    packName: sample.pack,
+                    actionType: sample.action,
+                    riskLevel: sample.risk,
+                    targetEndpoint: sample.endpoint,
+                    summary: sample.summary,
                     metaPrompt:
-                        'source: local\n\nSimulation desk. Draft only.\n\n' +
-                        sample[3] +
+                        'source: local\n\nControl Terminal simulation. Draft only.\n\n' +
+                        sample.summary +
                         '\n\nconstraints:\n- No ledger write in simulation\n- Enter or click to authorize locally',
-                    diffData: {
-                        before: { status: 'paused' },
-                        after: { status: 'awaiting_human_yes' },
-                    },
-                    resourceCost: { amount: sample[4], token: sample[5] },
+                    diffData: { before: sample.before, after: sample.after },
+                    resourceCost: { amount: sample.amount, token: sample.token },
                     timestamp: now - index * 1000,
                     nextRecommendation: 'Review the diff, then Yes to authorize or Stop to abort. Nothing runs until a human confirms.',
                 },
@@ -315,15 +446,21 @@
         function enterSimulation(reason) {
             app.simulation = true
             app.online = false
-            if (!app.cards.length) seedSimulation()
+            if (!app.cards.length || app.forceSim) seedSimulation()
             document.getElementById('mode-banner').classList.remove('hidden')
             document.getElementById('mode-banner').textContent =
                 'SIMULATION — ' + (reason || 'daemon offline') + '. The desk stays usable. Nothing is written to ledger.ndjson.'
             document.getElementById('link-status').textContent = 'SIM'
+            document.getElementById('mobile-link').textContent = 'LINK: SIM'
             document.getElementById('footer-status').textContent = 'SIMULATION'
+            document.getElementById('mode-status').textContent = 'SIM'
             document.getElementById('node-dot').className = 'w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0'
             document.getElementById('key-status').textContent = 'LOCAL'
             document.getElementById('ledger-hash').textContent = 'simulation'
+            document.getElementById('ledger-hash-mobile').textContent = 'simulation'
+            document.getElementById('sim-label').textContent = 'ON'
+            if (!app.forceSim) startReconnect()
+            else stopTimers()
             render()
         }
 
@@ -332,10 +469,14 @@
             app.online = true
             document.getElementById('mode-banner').classList.add('hidden')
             document.getElementById('link-status').textContent = 'LIVE'
+            document.getElementById('mobile-link').textContent = 'LINK: LIVE'
             document.getElementById('footer-status').textContent = health.dryRun ? 'DRY-RUN' : 'LIVE'
+            document.getElementById('mode-status').textContent = 'HITL'
             document.getElementById('node-dot').className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0'
             document.getElementById('key-status').textContent = health.publicKey || '—'
             document.getElementById('ledger-hash').textContent = health.ledgerTip || '—'
+            document.getElementById('ledger-hash-mobile').textContent = String(health.ledgerTip || '—').slice(0, 12)
+            document.getElementById('sim-label').textContent = 'OFF'
         }
 
         function metaText(card) {
@@ -365,6 +506,7 @@
             hashEl.textContent = label + ' · ' + String(receipt.payloadHash || receipt.signature || '—').slice(0, 24)
             if (receipt.ledgerTip && !receipt.simulated) {
                 document.getElementById('ledger-hash').textContent = receipt.ledgerTip
+                document.getElementById('ledger-hash-mobile').textContent = String(receipt.ledgerTip).slice(0, 12)
             }
         }
 
@@ -376,7 +518,7 @@
                 return
             }
             el.classList.remove('hidden')
-            document.getElementById('receipt-label').textContent = receipt.simulated
+            document.getElementById('receipt-label').querySelector('span').textContent = receipt.simulated
                 ? 'Simulated receipt — not a ledger proof'
                 : 'Visual Audit Receipt'
             document.getElementById('receipt-sig').textContent = receipt.signature || '—'
@@ -385,13 +527,8 @@
             document.getElementById('receipt-prov').textContent = receipt.provenanceId ?? '—'
             document.getElementById('receipt-time').textContent = new Date(receipt.signedAt || Date.now()).toLocaleString()
             const badge = document.getElementById('sig-badge')
-            if (receipt.verified && !receipt.simulated) {
-                badge.classList.remove('hidden')
-                badge.textContent = 'Ed25519 verified'
-            } else {
-                badge.classList.remove('hidden')
-                badge.textContent = 'Simulated'
-            }
+            badge.classList.remove('hidden')
+            badge.textContent = receipt.verified && !receipt.simulated ? 'Ed25519 verified' : 'Simulated'
         }
 
         function openInspector() {
@@ -439,6 +576,7 @@
                 empty.classList.remove('hidden')
                 empty.classList.add('md:flex')
                 content.classList.add('hidden')
+                icons()
                 return
             }
             empty.classList.add('hidden')
@@ -450,6 +588,7 @@
             badge.textContent = level + ' risk'
             badge.className = 'text-[10px] px-2.5 py-0.5 rounded font-bold uppercase border ' + riskClass(level)
             document.getElementById('card-pack-name').textContent = card.payload.packName || ''
+            document.getElementById('card-timestamp').textContent = new Date(card.payload.timestamp || Date.now()).toLocaleString()
             document.getElementById('card-title').textContent = card.payload.actionType || ''
             document.getElementById('card-endpoint').textContent = card.payload.targetEndpoint || '—'
             document.getElementById('card-agent-id').textContent = card.payload.agentId || '—'
@@ -479,8 +618,31 @@
             if (!app.selectedId || !app.cards.some((card) => card.cardId === app.selectedId)) {
                 app.selectedId = app.cards[0]?.cardId || null
             }
-            if (queue.ledgerTip) document.getElementById('ledger-hash').textContent = queue.ledgerTip
+            if (queue.ledgerTip) {
+                document.getElementById('ledger-hash').textContent = queue.ledgerTip
+                document.getElementById('ledger-hash-mobile').textContent = String(queue.ledgerTip).slice(0, 12)
+            }
             render()
+        }
+
+        async function toggleSimulation() {
+            if (app.forceSim || app.simulation) {
+                app.forceSim = false
+                const health = await probe()
+                if (!health) {
+                    enterSimulation(app.daemon + ' is offline')
+                    toast('Daemon still offline')
+                    return
+                }
+                applyHealth(health)
+                await refresh()
+                startPoll()
+                toast('Live Control Terminal')
+                return
+            }
+            app.forceSim = true
+            enterSimulation('forced by SIM toggle')
+            toast('Simulation forced on')
         }
 
         async function simulateInbound() {
@@ -605,6 +767,7 @@
             if (row) selectCard(row.getAttribute('data-card-id'))
         })
         document.getElementById('btn-simulate').addEventListener('click', () => { simulateInbound() })
+        document.getElementById('btn-sim-toggle').addEventListener('click', () => { toggleSimulation() })
         document.getElementById('btn-sign').addEventListener('click', () => { signSelected() })
         document.getElementById('btn-reject').addEventListener('click', () => { postAction('reject') })
         document.getElementById('btn-delegate').addEventListener('click', () => { postAction('delegate') })
@@ -619,14 +782,16 @@
         })
 
         async function boot() {
+            icons()
             try {
                 const health = await probe()
                 if (!health) {
-                    enterSimulation('http://localhost:3000 is offline')
+                    enterSimulation(app.daemon + ' is offline')
                     return
                 }
                 applyHealth(health)
                 await refresh()
+                startPoll()
             } catch (err) {
                 enterSimulation(err && err.message ? err.message : 'daemon unreachable')
             }

@@ -264,7 +264,7 @@ export function startServer(opts = {}) {
   const server = createServer(center.app)
   return new Promise((resolve) => {
     server.listen(port, host, () => {
-      console.log(`AIA command center  http://${host}:${port}`)
+      console.log(`AIA Control Terminal  http://${host}:${port}`)
       console.log('HITL gate on. Dispatch dry-run unless AIA_DISPATCH_DRY_RUN=0.')
       resolve({ ...center, server, port, host })
     })

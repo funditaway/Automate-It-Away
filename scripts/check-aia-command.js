@@ -105,6 +105,10 @@ const desk = fs.readFileSync(path.join(command, 'public', 'index.html'), 'utf8')
   'YES: AUTHORIZE',
   'card-next',
   'nextRecommendation',
+  'Control Terminal',
+  'startPoll',
+  'POLL_MS',
+  'btn-sim-toggle',
 ].forEach((bit) => {
   if (desk.indexOf(bit) < 0) fail('public/index.html missing ' + bit)
 })
