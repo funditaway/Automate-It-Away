@@ -31,9 +31,9 @@ Store: file or `/tmp` until `BLOB_READ_WRITE_TOKEN` is set. Then jobs and worksp
 First vertical pack: `packs/consign.json`.
 World login: `/login.html` (slug + pin). New desk: `/onboard.html`. Rules: `/rules.html`.
 
-## Local command center (HITL daemon)
+## Local Control Terminal (HITL daemon)
 
-Sovereign keyboard desk + Ed25519 signing daemon live in `command/` — webhook ingest, risk-tiered decision queue, append-only `ledger.ndjson`, and offline simulation fallback on `127.0.0.1:3000`.
+Sovereign Control Terminal + Ed25519 signing daemon live in `command/` — webhook ingest, risk-tiered decision queue with live poll, append-only `ledger.ndjson`, and offline simulation fallback on `127.0.0.1:3000`.
 
 ```bash
 cd command && npm install && make smoke && make start
