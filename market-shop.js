@@ -9,6 +9,7 @@
   let LAST = [];
   let QUERY = "";
   let USE_TAXONOMY = null;
+  let SHOP_REQ = 0;
 
   function headers() {
     const h = { "Content-Type": "application/json" };
@@ -333,16 +334,25 @@
       "<div class=\"card\"><b>Make a pack for your niche</b><p class=\"hint\">Any trade, shop, or house desk can list thin JSON. Billing for an ask stays HOLD until Yes. AIA has no public payout baseline. Agency consulting is off-platform.</p>" +
         "<div class=\"cta\"><a class=\"use\" href=\"/dev\">Open Creators Studio</a></div></div>";
   }
+  function liveSearchText() {
+    const input = document.querySelector("#find input[name=\"q\"]");
+    if (input) return String(input.value || "").replace(/^find\s+/i, "").trim();
+    return QUERY;
+  }
   async function loadShop(q) {
-    QUERY = String(q || "").replace(/^find\s+/i, "").trim();
+    QUERY = String(q == null ? liveSearchText() : q).replace(/^find\s+/i, "").trim();
+    const req = ++SHOP_REQ;
+    const useAtStart = USE_FILTER;
     try {
       let url = "/api/desks?packs=1&q=" + encodeURIComponent(QUERY);
-      if (USE_FILTER) url += "&useCategory=" + encodeURIComponent(USE_FILTER);
+      if (useAtStart) url += "&useCategory=" + encodeURIComponent(useAtStart);
       const r = await fetch(url);
       const data = await r.json().catch(function () { return {}; });
+      if (req !== SHOP_REQ) return; // a newer category/search reload won
       if (data && data.useCategories) USE_TAXONOMY = data.useCategories;
       shopPage((data && data.packs) || []);
     } catch (e) {
+      if (req !== SHOP_REQ) return;
       shopPage([]);
     }
   }
@@ -417,6 +427,7 @@
     const sel = e.target.closest("#use-cat");
     if (!sel) return;
     USE_FILTER = String(sel.value || "").trim();
+    QUERY = liveSearchText();
     history.replaceState({}, "", "/market" + marketQuery());
     // Reload the catalog so All / a new category is not stuck on a prior narrowed LAST.
     loadShop(QUERY);
@@ -427,6 +438,7 @@
       e.preventDefault();
       USE_FILTER = useCat.getAttribute("data-use-cat") || "";
       FILTER = "";
+      QUERY = liveSearchText();
       history.replaceState({}, "", "/market" + marketQuery());
       loadShop(QUERY);
       return;

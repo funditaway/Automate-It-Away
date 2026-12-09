@@ -105,6 +105,10 @@ else pass("pack-rows-heading");
 if (!/QUERY\s*=\s*q[\s\S]*marketQuery\(/.test(shop) && !/QUERY\s*=\s*q;\s*\n\s*history\.replaceState[\s\S]*marketQuery\(/.test(shop)) {
   fail("submit must set QUERY before marketQuery");
 } else pass("submit sets QUERY before URL");
+if (!shop.includes("SHOP_REQ") || !shop.includes("req !== SHOP_REQ")) fail("loadShop must drop stale responses");
+else pass("stale shop responses dropped");
+if (!shop.includes("liveSearchText")) fail("category change must read live search text");
+else pass("live search text kept on category change");
 
 if (failed) {
   console.error(failed + " failed");
