@@ -91,20 +91,40 @@
         (creatorId ? "<a class=\"use ghost\" href=\"/market?creator=" + encodeURIComponent(creatorId) + "\">Creator</a>" : "") +
       "</div></article>";
   }
+  function slugCat(s) {
+    return String(s || "")
+      .toLowerCase()
+      .replace(/&/g, " and ")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80);
+  }
   function catIdOf(c) {
     if (!c) return "";
-    if (typeof c === "string") return c.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-    return String(c.id || c.label || "").toLowerCase();
+    if (typeof c === "string") return slugCat(c);
+    if (c.id) return slugCat(c.id);
+    return slugCat(c.label || c.name || "");
   }
   function packMatchesUse(p, want) {
     if (!want) return true;
-    const target = String(want).toLowerCase();
+    const target = slugCat(want);
+    if (!target) return true;
     return (p.useCategories || []).some(function (c) {
       const id = catIdOf(c);
-      const label = String((typeof c === "string" ? c : (c && c.label)) || "").toLowerCase();
-      const group = String((c && (c.groupId || c.groupLabel)) || "").toLowerCase();
-      return id === target || label === target || group === target || id.indexOf(target) >= 0 || label.indexOf(target) >= 0;
+      const label = slugCat(typeof c === "string" ? c : (c && c.label));
+      const groupId = slugCat(c && c.groupId);
+      const groupLabel = slugCat(c && c.groupLabel);
+      return id === target || label === target || groupId === target || groupLabel === target;
     });
+  }
+  function marketQuery(extra, qOverride) {
+    const bits = [];
+    const q = qOverride != null ? qOverride : QUERY;
+    if (q) bits.push("q=" + encodeURIComponent(q));
+    if (FILTER) bits.push("filter=" + encodeURIComponent(FILTER));
+    if (USE_FILTER) bits.push("useCategory=" + encodeURIComponent(USE_FILTER));
+    if (extra) bits.push(extra);
+    return bits.length ? ("?" + bits.join("&")) : "";
   }
   function filtered(packs) {
     return (packs || []).filter(function (p) {
@@ -150,14 +170,6 @@
     html += "</select>";
     return html;
   }
-  function marketQuery(extra) {
-    const bits = [];
-    if (QUERY) bits.push("q=" + encodeURIComponent(QUERY));
-    if (FILTER) bits.push("filter=" + encodeURIComponent(FILTER));
-    if (USE_FILTER) bits.push("useCategory=" + encodeURIComponent(USE_FILTER));
-    if (extra) bits.push(extra);
-    return bits.length ? ("?" + bits.join("&")) : "";
-  }
   function featuredRow(packs) {
     const official = (packs || []).filter(function (p) { return p.official; });
     if (!official.length || FILTER || USE_FILTER) return "";
@@ -199,7 +211,7 @@
         "<button class=\"go\" type=\"submit\" style=\"width:100%;margin-top:10px\">Find packs</button>" +
       "</form>" +
       featuredRow(LAST) +
-      "<h2>" + (USE_FILTER ? "That use category" : (FILTER ? "That aisle" : "All listed packs")) + "</h2>" +
+      "<h2 id=\"pack-rows-heading\">" + (USE_FILTER ? "That use category" : (FILTER ? "That aisle" : "All listed packs")) + "</h2>" +
       "<div id=\"rows\">" + shopMarkup(LAST) + "</div>" +
       "<div class=\"card\">" +
         "<b>List a pack on AIA Internet</b>" +
@@ -395,8 +407,9 @@
     if (!form) return;
     e.preventDefault();
     const fd = new FormData(form);
-    const q = fd.get("q") || "";
+    const q = String(fd.get("q") || "").replace(/^find\s+/i, "").trim();
     USE_FILTER = String(fd.get("useCategory") || "").trim();
+    QUERY = q;
     history.replaceState({}, "", "/market" + marketQuery());
     loadShop(q);
   });
@@ -405,12 +418,8 @@
     if (!sel) return;
     USE_FILTER = String(sel.value || "").trim();
     history.replaceState({}, "", "/market" + marketQuery());
-    const rows = document.getElementById("rows");
-    if (rows) rows.innerHTML = shopMarkup(LAST);
-    const heading = view.querySelector("h2");
-    if (heading && /use category|aisle|All listed packs/i.test(heading.textContent || "")) {
-      heading.textContent = USE_FILTER ? "That use category" : (FILTER ? "That aisle" : "All listed packs");
-    }
+    // Reload the catalog so All / a new category is not stuck on a prior narrowed LAST.
+    loadShop(QUERY);
   });
   document.getElementById("main").addEventListener("click", function (e) {
     const useCat = e.target.closest("[data-use-cat]");

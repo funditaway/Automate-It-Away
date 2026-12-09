@@ -70,6 +70,15 @@ if (rows[0].id !== "best-use-of-ai") fail("slug for Best Use of AI");
 else pass("slug best-use-of-ai");
 if (!api.matchesFilter(rows, "web-services-and-applications")) fail("matchesFilter web services");
 else pass("matchesFilter");
+const communityOnly = api.normalizeList(["Community"]);
+if (api.matchesFilter(communityOnly, "community") !== true) fail("Community must match itself");
+else pass("Community exact match");
+if (api.matchesFilter(api.normalizeList(["Charitable & Non-Profit: Local & Community Organizations"]), "community")) {
+  fail("Community filter must not match Charitable Local Community");
+} else pass("Community filter stays exact");
+if (api.matchesFilter(api.normalizeList(["Best Use of Animation or Motion Graphics"]), "best-use-of-ai")) {
+  fail("Best Use of AI must not match Animation");
+} else pass("Best Use of AI stays exact");
 
 const packsApi = fs.readFileSync(path.join(root, "api", "_packs.js"), "utf8");
 if (!packsApi.includes("_use-categories")) fail("_packs.js must require use categories");
@@ -87,6 +96,15 @@ if (!shop.includes("data-use-cat")) fail("market must expose use category chips"
 else pass("market use category chips");
 if (!shop.includes("&useCategory=")) fail("market must request useCategory");
 else pass("market requests useCategory");
+if (/id\.indexOf\(target\)|label\.indexOf\(target\)/.test(shop)) fail("packMatchesUse must not substring-match");
+else pass("packMatchesUse is exact");
+if (!shop.includes("loadShop(QUERY)") || !/use-cat[\s\S]*loadShop\(QUERY\)/.test(shop)) fail("use-cat change must reload catalog");
+else pass("use-cat reloads catalog");
+if (!shop.includes("pack-rows-heading")) fail("results heading needs a stable id");
+else pass("pack-rows-heading");
+if (!/QUERY\s*=\s*q[\s\S]*marketQuery\(/.test(shop) && !/QUERY\s*=\s*q;\s*\n\s*history\.replaceState[\s\S]*marketQuery\(/.test(shop)) {
+  fail("submit must set QUERY before marketQuery");
+} else pass("submit sets QUERY before URL");
 
 if (failed) {
   console.error(failed + " failed");
