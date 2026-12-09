@@ -172,6 +172,69 @@ async function run() {
   if (noteRes.statusCode !== 202) fail("notification status " + noteRes.statusCode);
   else ok("notification 202");
 
+  // Security: hosted path must not inherit process.env desk credentials.
+  const toolsMod = require("../api/_mcp-tools");
+  process.env.AIA_WORKSPACE = "env-desk";
+  process.env.AIA_PIN = "9999";
+  process.env.AIA_SESSION = "env-session-leak";
+  const noEnv = toolsMod.authHeaders({}, { allowEnv: false });
+  if (noEnv.workspace || noEnv.pin || noEnv.session || noEnv.headers["X-Pin"] || noEnv.headers["X-Session"]) {
+    fail("hosted authHeaders leaked process.env credentials");
+  } else ok("no env credential fallback");
+  const withEnv = toolsMod.authHeaders({}, { allowEnv: true });
+  if (withEnv.pin !== "9999" || withEnv.workspace !== "env-desk") fail("stdio allowEnv=true should read env");
+  else ok("stdio allowEnv still works");
+
+  // Security: Host / X-Forwarded-* must not steer fetch origin.
+  if (toolsMod.allowedApiBase("https://evil.example") || toolsMod.allowedApiBase("http://169.254.169.254")) {
+    fail("allowedApiBase accepted non-AIA host");
+  } else ok("api base allowlist");
+  const evilRes = mockRes();
+  const prevFetch = global.fetch;
+  let fetchedUrl = "";
+  global.fetch = async function (url) {
+    fetchedUrl = String(url);
+    return {
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify({ ok: true, product: "Automate It Away" });
+      },
+    };
+  };
+  try {
+    await handler(
+      {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          "x-forwarded-host": "evil.example",
+          "x-forwarded-proto": "http",
+          host: "evil.example",
+        },
+        body: {
+          jsonrpc: "2.0",
+          id: 9,
+          method: "tools/call",
+          params: { name: "aia_health", arguments: {} },
+        },
+        query: {},
+      },
+      evilRes
+    );
+  } finally {
+    global.fetch = prevFetch;
+    delete process.env.AIA_WORKSPACE;
+    delete process.env.AIA_PIN;
+    delete process.env.AIA_SESSION;
+  }
+  if (!/^https:\/\/automateitaway\.com\/api\/health/.test(fetchedUrl)) {
+    fail("forwarded-host steered fetch: " + fetchedUrl);
+  } else if (/X-Pin|env-session|9999/.test(JSON.stringify(evilRes.body))) {
+    fail("env credentials appeared in tool result");
+  } else ok("forwarded-host ignored");
+
   if (failed) {
     console.error("check-aia-mcp-http: FAIL", failed);
     process.exit(1);

@@ -20,6 +20,7 @@ const {
   handleJsonRpc,
   clean,
   DEFAULT_BASE,
+  allowedApiBase,
 } = require("./_mcp-tools");
 
 function mcpCors(res) {
@@ -47,16 +48,10 @@ function authFromReq(req) {
   if (!session && /^Bearer\s+/i.test(auth)) {
     session = clean(auth.replace(/^Bearer\s+/i, ""));
   }
-  const host = headerOf(req, "x-forwarded-host") || headerOf(req, "host");
-  let base = clean(process.env.AIA_BASE_URL);
-  if (!base && host && !/localhost|127\.0\.0\.1/i.test(host)) {
-    const proto = headerOf(req, "x-forwarded-proto") || "https";
-    base = proto + "://" + host.split(",")[0].trim();
-  }
-  if (!base) base = DEFAULT_BASE;
-  // Avoid recursive MCP→MCP loops when host is this endpoint.
-  if (/\/mcp\/?$/i.test(base)) base = DEFAULT_BASE;
-  return { workspace, pin, session, base };
+  // Public MCP: never derive fetch origin from Host / X-Forwarded-*.
+  // Never inherit deploy-env desk credentials (allowEnv:false).
+  const base = allowedApiBase(process.env.AIA_BASE_URL) || DEFAULT_BASE;
+  return { workspace, pin, session, base, allowEnv: false };
 }
 
 function wantsSse(req) {

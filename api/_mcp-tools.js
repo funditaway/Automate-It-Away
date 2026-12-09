@@ -47,24 +47,49 @@ function clean(v) {
   return s;
 }
 
-function baseUrl(override) {
-  return (clean(override) || clean(process.env.AIA_BASE_URL) || DEFAULT_BASE).replace(/\/+$/, "");
+/** Only AIA live hosts + loopback. Never trust request Host / X-Forwarded-*. */
+function allowedApiBase(raw) {
+  const s = clean(raw);
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    const host = String(u.hostname || "").toLowerCase();
+    if (host === "automateitaway.com" || host === "www.automateitaway.com") return u.origin;
+    if (host === "localhost" || host === "127.0.0.1" || host === "[::1]") return u.origin;
+    return "";
+  } catch (e) {
+    return "";
+  }
 }
 
-function authHeaders(extra = {}) {
+function baseUrl(override, opts = {}) {
+  const allowEnvBase = opts.allowEnvBase !== false;
+  const fromOverride = allowedApiBase(override);
+  const fromEnv = allowEnvBase ? allowedApiBase(process.env.AIA_BASE_URL) : "";
+  return (fromOverride || fromEnv || DEFAULT_BASE).replace(/\/+$/, "");
+}
+
+/**
+ * Build AIA API headers.
+ * allowEnv (default false): when true, fill missing workspace/pin/session from
+ * process.env — for local stdio only. Hosted /mcp must pass allowEnv:false.
+ */
+function authHeaders(extra = {}, opts = {}) {
+  const allowEnv = opts.allowEnv === true;
   const headers = { Accept: "application/json", "Content-Type": "application/json" };
-  const workspace = clean(extra.workspace) || clean(process.env.AIA_WORKSPACE);
-  const pin = clean(extra.pin) || clean(process.env.AIA_PIN);
-  const session = clean(extra.session) || clean(process.env.AIA_SESSION);
+  const workspace = clean(extra.workspace) || (allowEnv ? clean(process.env.AIA_WORKSPACE) : "");
+  const pin = clean(extra.pin) || (allowEnv ? clean(process.env.AIA_PIN) : "");
+  const session = clean(extra.session) || (allowEnv ? clean(process.env.AIA_SESSION) : "");
   if (workspace) headers["X-Workspace"] = workspace;
   if (pin) headers["X-Pin"] = pin;
   if (session) headers["X-Session"] = session;
   return { headers, workspace, pin, session };
 }
 
-async function aia(method, path, { workspace, pin, session, body, query, base } = {}) {
-  const { headers } = authHeaders({ workspace, pin, session });
-  const url = new URL(baseUrl(base) + path);
+async function aia(method, path, { workspace, pin, session, body, query, base, allowEnv } = {}) {
+  const { headers } = authHeaders({ workspace, pin, session }, { allowEnv: allowEnv === true });
+  const url = new URL(baseUrl(base, { allowEnvBase: allowEnv === true }) + path);
   if (query && typeof query === "object") {
     for (const [k, v] of Object.entries(query)) {
       if (v != null && v !== "") url.searchParams.set(k, String(v));
@@ -323,6 +348,8 @@ function mergeAuth(args, ctx) {
     pin: clean(args && args.pin) || clean(ctx && ctx.pin),
     session: clean(args && args.session) || clean(ctx && ctx.session),
     base: clean(ctx && ctx.base),
+    // Hosted MCP must set allowEnv:false. Default false so public callers never inherit deploy env.
+    allowEnv: !!(ctx && ctx.allowEnv === true),
   };
 }
 
@@ -533,5 +560,6 @@ module.exports = {
   handleJsonRpc,
   authHeaders,
   baseUrl,
+  allowedApiBase,
   clean,
 };
