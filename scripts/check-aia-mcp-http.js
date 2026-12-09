@@ -291,34 +291,36 @@ async function run() {
   } else ok("hosted open_desk schema omits action");
 
   // Hosted open_desk must POST action=login (auth "open" ignores workspace).
-  const prevFetch = global.fetch;
-  let openDeskBody = null;
-  global.fetch = async (url, init) => {
-    try {
-      openDeskBody = JSON.parse(init && init.body ? init.body : "{}");
-    } catch (e) {
-      openDeskBody = null;
-    }
-    return {
-      ok: true,
-      status: 200,
-      async text() {
-        return JSON.stringify({ ok: true, workspace: { slug: "demo" } });
-      },
+  {
+    const prevOpenFetch = global.fetch;
+    let openDeskBody = null;
+    global.fetch = async (url, init) => {
+      try {
+        openDeskBody = JSON.parse(init && init.body ? init.body : "{}");
+      } catch (e) {
+        openDeskBody = null;
+      }
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({ ok: true, workspace: { slug: "demo" } });
+        },
+      };
     };
-  };
-  try {
-    const opened = await toolsMod.callTool(
-      "aia_open_desk",
-      { workspace: "demo", pin: "1234" },
-      { hosted: true, allowEnv: false, base: "https://automateitaway.com" }
-    );
-    if (opened.isError) fail("hosted open_desk login path errored: " + JSON.stringify(opened));
-    else if (!openDeskBody || openDeskBody.action !== "login" || openDeskBody.workspace !== "demo") {
-      fail("hosted open_desk must POST action=login with workspace, got " + JSON.stringify(openDeskBody));
-    } else ok("hosted open_desk uses login+workspace");
-  } finally {
-    global.fetch = prevFetch;
+    try {
+      const opened = await toolsMod.callTool(
+        "aia_open_desk",
+        { workspace: "demo", pin: "1234" },
+        { hosted: true, allowEnv: false, base: "https://automateitaway.com" }
+      );
+      if (opened.isError) fail("hosted open_desk login path errored: " + JSON.stringify(opened));
+      else if (!openDeskBody || openDeskBody.action !== "login" || openDeskBody.workspace !== "demo") {
+        fail("hosted open_desk must POST action=login with workspace, got " + JSON.stringify(openDeskBody));
+      } else ok("hosted open_desk uses login+workspace");
+    } finally {
+      global.fetch = prevOpenFetch;
+    }
   }
 
   if (failed) {
