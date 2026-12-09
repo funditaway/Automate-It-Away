@@ -90,7 +90,7 @@ function seedDefaults() {
       slaMinutes: 120,
       audit: [
         { ts: '13:10:00', event: 'INGESTED_FROM_BATCH' },
-        { ts: '13:10:04', event: 'GEMINI_EXECUTED (gemini-2.5-flash)' },
+        { ts: '13:10:04', event: 'GEMINI_EXECUTED (gemini-4-hydrogen)' },
         { ts: '13:12:30', event: 'HUMAN_MARKED_DRAFT_READY' },
       ],
     },

@@ -6,8 +6,26 @@ const AI_PROVIDERS = {
   grok: { vendor: "xAI", model: "grok-4-fast-non-reasoning" },
   openai: { vendor: "OpenAI", model: "gpt-4o-mini" },
   anthropic: { vendor: "Anthropic", model: "claude-sonnet-4-20250514" },
-  gemini: { vendor: "Google", model: "gemini-2.0-flash" }
+  gemini: { vendor: "Google", model: "gemini-4-hydrogen" }
 };
+
+const GEMINI_API_REVISION = "2026-05-20";
+
+function interactionText(data) {
+  if (!data || typeof data !== "object") return "";
+  if (typeof data.output_text === "string" && data.output_text) return data.output_text;
+  const steps = Array.isArray(data.steps) ? data.steps : [];
+  const texts = [];
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (!step || step.type !== "model_output" || !Array.isArray(step.content)) continue;
+    for (let j = 0; j < step.content.length; j++) {
+      const part = step.content[j];
+      if (part && part.type === "text" && part.text) texts.push(part.text);
+    }
+  }
+  return texts.join("\n");
+}
 function connectSecret() {
   const s = process.env.AIA_CONNECT_SECRET;
   if (!s) return null;
@@ -219,15 +237,20 @@ async function callAnthropic(drafter, job, shop) {
 }
 
 async function callGemini(drafter, job, shop) {
-  const model = encodeURIComponent(drafter.model || "gemini-2.0-flash");
-  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(drafter.key);
+  const model = drafter.model || "gemini-4-hydrogen";
+  const url = "https://generativelanguage.googleapis.com/v1beta/interactions";
   const r = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": drafter.key,
+      "Api-Revision": GEMINI_API_REVISION
+    },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM }] },
-      contents: [{ role: "user", parts: [{ text: JSON.stringify(jobBrief(job, shop)) }] }],
-      generationConfig: { temperature: 0.2, maxOutputTokens: 360 }
+      model: model,
+      input: JSON.stringify(jobBrief(job, shop)),
+      system_instruction: SYSTEM,
+      store: false
     }),
     signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined
   });
@@ -236,9 +259,7 @@ async function callGemini(drafter, job, shop) {
     const err = clip((data.error && data.error.message) || (data.error && data.error.status), 120);
     return { ok: false, reason: "http-" + r.status, error: err };
   }
-  const parts = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
-  const text = Array.isArray(parts) ? parts.map(function (p) { return p && p.text; }).filter(Boolean).join("\n") : "";
-  return { ok: true, text: text };
+  return { ok: true, text: interactionText(data) };
 }
 
 async function callGrok(drafter, job, shop, opts) {
@@ -335,12 +356,14 @@ async function studioDraft(brief, workspace, opts) {
       headers["anthropic-version"] = "2023-06-01";
       body = { model: drafter.model, max_tokens: 500, temperature: 0.2, system: STUDIO_SYSTEM, messages: [{ role: "user", content: payload.messages[1].content }] };
     } else if (drafter.provider === "gemini") {
-      const model = encodeURIComponent(drafter.model || "gemini-2.0-flash");
-      url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(drafter.key);
+      url = "https://generativelanguage.googleapis.com/v1beta/interactions";
+      headers["x-goog-api-key"] = drafter.key;
+      headers["Api-Revision"] = GEMINI_API_REVISION;
       body = {
-        systemInstruction: { parts: [{ text: STUDIO_SYSTEM }] },
-        contents: [{ role: "user", parts: [{ text: payload.messages[1].content }] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 500 }
+        model: drafter.model || "gemini-4-hydrogen",
+        input: payload.messages[1].content,
+        system_instruction: STUDIO_SYSTEM,
+        store: false
       };
     } else {
       url = "https://api.x.ai/v1/chat/completions";
@@ -359,8 +382,7 @@ async function studioDraft(brief, workspace, opts) {
       const block = (data.content || []).find((b) => b && b.type === "text");
       raw = block && block.text;
     } else if (drafter.provider === "gemini") {
-      const parts = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
-      raw = Array.isArray(parts) ? parts.map(function (p) { return p && p.text; }).filter(Boolean).join("\n") : "";
+      raw = interactionText(data);
     } else {
       raw = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
     }

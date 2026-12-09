@@ -1,0 +1,19 @@
+{
+  "name": "gemini-aia-pack",
+  "version": "1.1.0",
+  "author": "Automate It Away <support@automateitaway.com>",
+  "description": "Gemini desk cards for Automate It Away plus Google Gemini API skills. Draft only; Collect stays HOLD. Interactions API; gemini-4-hydrogen default.",
+  "homepage": "https://automateitaway.com",
+  "repository": "https://github.com/funditaway/Automate-It-Away",
+  "license": "MIT",
+  "skills": "../skills",
+  "keywords": [
+    "aia",
+    "gemini",
+    "gemini-api",
+    "interactions-api",
+    "desk",
+    "queue",
+    "hitl"
+  ]
+}

@@ -72,6 +72,10 @@ const grok = fs.readFileSync(path.join(root, "api", "_grok.js"), "utf8");
 if (!grok.includes("gemini") || !/callGemini|generativelanguage\.googleapis\.com/.test(grok)) {
   fail("_grok.js missing Gemini draft provider");
 } else pass("Gemini draft provider");
+if (!/\/v1beta\/interactions/.test(grok)) fail("_grok.js must use Interactions API");
+else pass("Gemini Interactions API");
+if (/gemini-2\.0-flash/.test(grok)) fail("_grok.js still defaults to deprecated gemini-2.0-flash");
+else pass("Gemini default model current");
 
 const connections = fs.readFileSync(path.join(root, "api", "connections.js"), "utf8");
 if (!connections.includes("gemini:") && !connections.includes("gemini ")) fail("connections.js missing gemini AI provider");

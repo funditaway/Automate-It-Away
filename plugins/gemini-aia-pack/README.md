@@ -2,9 +2,18 @@
 
 Modular Gemini integration pack for **Automate It Away (AIA)** and **AIA Desk AI**.
 
+Built on Google’s official **[gemini-skills](https://github.com/google-gemini/gemini-skills)** (vendored under `skills/`, Apache-2.0) plus an AIA desk-queue skill.
+
 Desk AIs draft. Humans Yes / Stop / Kill. Collect stays HOLD. Never auto-send.
 
 Related official desk pack: [`packs/meta-gemini.json`](../../packs/meta-gemini.json).
+
+## What changed in 1.1
+
+- **Interactions API** (`POST /v1beta/interactions`) replaces `generateContent` for live card runs and desk drafts in `api/_grok.js`.
+- **Current models:** default `gemini-4-hydrogen`; triage/intake `gemini-3.5-flash-lite`; deep `gemini-4-neon`.
+- **Skills:** `gemini-api-dev`, `gemini-api-cli`, `gemini-live-api-dev`, `gemini-omni-flash-api`, `genie-4-live-world`, plus `aia-job-queue`.
+- Dry-run without `GEMINI_API_KEY` still works for CI.
 
 ## Pack Structure
 
@@ -12,9 +21,11 @@ Related official desk pack: [`packs/meta-gemini.json`](../../packs/meta-gemini.j
 |---|---|
 | `gemini-aia-pack.json` | Provider settings, card definitions, model routing |
 | `GEMINI_SYSTEM_PROMPT.md` | System rules for concise copy, structured routing, safe fallbacks |
-| `deploy_gemini_aia_pack.mjs` | Gemini card runner (fetch API; dry-run without a key) |
+| `deploy_gemini_aia_pack.mjs` | Gemini card runner (Interactions API; dry-run without a key) |
+| `skills/` | Official Gemini API skills + AIA job-queue skill |
 | `queue-card-schema.json` | JSON Schema for queue item states and routing payloads |
 | `.cursor/rules/gemini-aia-pack.mdc` | Coding rules for Cursor when modifying AIA cards/queues |
+| `.cursor-plugin/plugin.json` | Cursor plugin manifest (skills path) |
 | `aia-gemini-plugin.yaml` | Event hooks, confidence thresholds, human-approval gates |
 | `eval-fixtures.json` | Test inputs and assertions across triage, drafting, workflow cards |
 | `queue-ui-model.json` | Badge styles, card actions, queue display rules |
@@ -59,6 +70,12 @@ export GEMINI_API_KEY="your-api-key-here"
 
 Without a key, runners use deterministic dry-run fixtures so CI stays offline-safe.
 
+Optional SDK (for agent-authored code outside this pack):
+
+```bash
+npm install @google/genai@^3.8.0
+```
+
 ## Guardrails
 
 - Confidence below `0.85` routes to `needs_review` (never silent Yes).
@@ -66,3 +83,4 @@ Without a key, runners use deterministic dry-run fixtures so CI stays offline-sa
 - `ready` means **Draft Ready** for human Yes — not auto-send.
 - Missing context stays `null` / `needs_review` rather than guessing IDs, dates, or statuses.
 - Collect stays HOLD until Yes + a real money pipe.
+- New Gemini callers must use Interactions API; do not reintroduce `generateContent`.

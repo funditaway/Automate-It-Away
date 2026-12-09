@@ -42,6 +42,10 @@ const requiredFiles = [
   './readBodyLimited.mjs',
   './.env.example',
   './README.md',
+  './skills/NOTICE.md',
+  './skills/aia-job-queue/SKILL.md',
+  './skills/gemini-api-dev/SKILL.md',
+  './.cursor-plugin/plugin.json',
 ]
 
 let issues = 0
@@ -69,6 +73,21 @@ try {
     issues += 1
   } else {
     console.log('OK       Manifest HITL rails present')
+  }
+  const models = [manifest.provider && manifest.provider.default_model]
+    .concat((manifest.cards || []).map((c) => c && c.model))
+    .filter(Boolean)
+  if (models.some((m) => /gemini-2\.|gemini-1\.5/.test(String(m)))) {
+    console.error('ERROR    Manifest still references deprecated gemini-1.5 / gemini-2.x models')
+    issues += 1
+  } else {
+    console.log('OK       Manifest models are current (no gemini-2.x / 1.5)')
+  }
+  if ((manifest.provider && manifest.provider.api) !== 'interactions') {
+    console.error('ERROR    Manifest provider.api must be interactions')
+    issues += 1
+  } else {
+    console.log('OK       Manifest uses Interactions API')
   }
 } catch (err) {
   console.error('ERROR    Failed parsing gemini-aia-pack.json: ' + err.message)
