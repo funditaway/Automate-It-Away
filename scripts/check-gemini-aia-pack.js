@@ -98,6 +98,17 @@ if (!/\/v1beta\/interactions/.test(deploySrc)) fail("deploy must call /v1beta/in
 else pass("deploy Interactions endpoint");
 if (/:generateContent/.test(deploySrc)) fail("deploy must not call generateContent");
 else pass("deploy no generateContent");
+if (!/normalizeGeminiModel/.test(deploySrc)) fail("deploy must normalize legacy Gemini models");
+else pass("deploy normalizes Gemini models");
+if (!/interactionFailed/.test(deploySrc)) fail("deploy must reject failed interaction status");
+else pass("deploy checks interaction status");
+const pluginManifest = JSON.parse(
+  fs.readFileSync(path.join(packDir, ".cursor-plugin", "plugin.json"), "utf8")
+);
+if (pluginManifest.skills !== "./skills") fail(".cursor-plugin skills must be ./skills");
+else pass("cursor-plugin skills ./skills");
+if (/\.\.\//.test(String(pluginManifest.skills || ""))) fail("skills path must not traverse parents");
+else pass("skills path no parent traversal");
 
 const ui = JSON.parse(fs.readFileSync(path.join(packDir, "queue-ui-model.json"), "utf8"));
 if (/Ready to Send/i.test(JSON.stringify(ui))) fail("UI must not say Ready to Send");

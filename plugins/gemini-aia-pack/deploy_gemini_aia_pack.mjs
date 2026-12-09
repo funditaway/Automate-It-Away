@@ -16,6 +16,28 @@ const ROOT = __dirname
 const DEFAULT_MODEL = 'gemini-4-hydrogen'
 const API_REVISION = '2026-05-20'
 
+/** Map deprecated / persisted model ids onto Interactions-ready defaults. */
+function normalizeGeminiModel(model) {
+  const raw = String(model || '').trim()
+  if (!raw) return DEFAULT_MODEL
+  if (/^gemini-1\.5/i.test(raw) || /^gemini-2\.0/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-2\.5-flash-lite/i.test(raw) || /^gemini-3\.1-flash-lite$/i.test(raw)) {
+    return 'gemini-3.5-flash-lite'
+  }
+  if (/^gemini-2\.5-pro/i.test(raw) || /^gemini-3\.1-pro/i.test(raw)) return 'gemini-4-neon'
+  if (/^gemini-2\.5-flash/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-3-flash/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-3\.[5-8]-flash(?!-lite)/i.test(raw)) return DEFAULT_MODEL
+  return raw
+}
+
+function interactionFailed(data) {
+  if (!data || typeof data !== 'object') return 'empty-interaction'
+  const status = String(data.status || '').toLowerCase()
+  if (!status || status === 'completed' || status === 'succeeded' || status === 'ok') return ''
+  return String((data.error && (data.error.message || data.error)) || 'status-' + status)
+}
+
 function readJson(rel) {
   return JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'))
 }
@@ -109,7 +131,7 @@ async function callGeminiInteraction({ model, system, user, apiKey }) {
       'Api-Revision': API_REVISION,
     },
     body: JSON.stringify({
-      model,
+      model: normalizeGeminiModel(model),
       input: user,
       system_instruction: system,
       store: false,
@@ -124,6 +146,8 @@ async function callGeminiInteraction({ model, system, user, apiKey }) {
     const msg = (data.error && data.error.message) || 'http-' + r.status
     throw new Error(String(msg))
   }
+  const failed = interactionFailed(data)
+  if (failed) throw new Error(String(failed))
   const text = interactionText(data)
   if (!text) throw new Error('empty-interaction-output')
   return text
@@ -135,7 +159,9 @@ async function callGeminiInteraction({ model, system, user, apiKey }) {
 export async function runGeminiCard(cardId, opts = {}) {
   const card = cardOf(cardId)
   const manifest = loadManifest()
-  const model = card.model || manifest.provider.default_model || DEFAULT_MODEL
+  const model = normalizeGeminiModel(
+    card.model || manifest.provider.default_model || DEFAULT_MODEL,
+  )
   const system = loadSystemPrompt()
   const focus = Array.isArray(card.prompt_focus) ? card.prompt_focus.join('\n') : ''
   const user = [

@@ -74,8 +74,13 @@ if (!grok.includes("gemini") || !/callGemini|generativelanguage\.googleapis\.com
 } else pass("Gemini draft provider");
 if (!/\/v1beta\/interactions/.test(grok)) fail("_grok.js must use Interactions API");
 else pass("Gemini Interactions API");
-if (/gemini-2\.0-flash/.test(grok)) fail("_grok.js still defaults to deprecated gemini-2.0-flash");
-else pass("Gemini default model current");
+if (/gemini-2\.0-flash/.test(grok) && !/normalizeGeminiModel/.test(grok)) {
+  fail("_grok.js still defaults to deprecated gemini-2.0-flash");
+} else pass("Gemini default model current");
+if (!/normalizeGeminiModel/.test(grok)) fail("_grok.js missing normalizeGeminiModel");
+else pass("normalizeGeminiModel present");
+if (!/interactionFailed/.test(grok)) fail("_grok.js missing interactionFailed status gate");
+else pass("interactionFailed status gate");
 
 const connections = fs.readFileSync(path.join(root, "api", "connections.js"), "utf8");
 if (!connections.includes("gemini:") && !connections.includes("gemini ")) fail("connections.js missing gemini AI provider");

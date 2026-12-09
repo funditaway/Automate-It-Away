@@ -10,6 +10,22 @@ const AI_PROVIDERS = {
 };
 
 const GEMINI_API_REVISION = "2026-05-20";
+const GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen";
+
+/** Map persisted / deprecated Gemini model ids onto Interactions-ready defaults. */
+function normalizeGeminiModel(model) {
+  const raw = String(model || "").trim();
+  if (!raw) return GEMINI_DEFAULT_MODEL;
+  if (/^gemini-1\.5/i.test(raw) || /^gemini-2\.0/i.test(raw)) return GEMINI_DEFAULT_MODEL;
+  if (/^gemini-2\.5-flash-lite/i.test(raw) || /^gemini-3\.1-flash-lite$/i.test(raw)) {
+    return "gemini-3.5-flash-lite";
+  }
+  if (/^gemini-2\.5-pro/i.test(raw) || /^gemini-3\.1-pro/i.test(raw)) return "gemini-4-neon";
+  if (/^gemini-2\.5-flash/i.test(raw)) return GEMINI_DEFAULT_MODEL;
+  if (/^gemini-3-flash/i.test(raw)) return GEMINI_DEFAULT_MODEL;
+  if (/^gemini-3\.[5-8]-flash(?!-lite)/i.test(raw)) return GEMINI_DEFAULT_MODEL;
+  return raw;
+}
 
 function interactionText(data) {
   if (!data || typeof data !== "object") return "";
@@ -25,6 +41,14 @@ function interactionText(data) {
     }
   }
   return texts.join("\n");
+}
+
+function interactionFailed(data) {
+  if (!data || typeof data !== "object") return "empty-interaction";
+  const status = String(data.status || "").toLowerCase();
+  // Missing status is treated as success when HTTP already succeeded (some payloads omit it).
+  if (!status || status === "completed" || status === "succeeded" || status === "ok") return "";
+  return clip((data.error && (data.error.message || data.error)) || ("status-" + status), 120);
 }
 function connectSecret() {
   const s = process.env.AIA_CONNECT_SECRET;
@@ -68,10 +92,13 @@ function pickDrafter(workspace) {
     const key = unwrapSecret(row.keyPacked);
     const spec = AI_PROVIDERS[row.provider] || {};
     if (key) {
+      const model = row.provider === "gemini"
+        ? normalizeGeminiModel(row.model || spec.model)
+        : (row.model || spec.model);
       return {
         provider: row.provider,
         vendor: row.vendor || spec.vendor,
-        model: row.model || spec.model,
+        model: model,
         key,
         source: "desk"
       };
@@ -237,7 +264,7 @@ async function callAnthropic(drafter, job, shop) {
 }
 
 async function callGemini(drafter, job, shop) {
-  const model = drafter.model || "gemini-4-hydrogen";
+  const model = normalizeGeminiModel(drafter.model || GEMINI_DEFAULT_MODEL);
   const url = "https://generativelanguage.googleapis.com/v1beta/interactions";
   const r = await fetch(url, {
     method: "POST",
@@ -259,7 +286,9 @@ async function callGemini(drafter, job, shop) {
     const err = clip((data.error && data.error.message) || (data.error && data.error.status), 120);
     return { ok: false, reason: "http-" + r.status, error: err };
   }
-  return { ok: true, text: interactionText(data) };
+  const failed = interactionFailed(data);
+  if (failed) return { ok: false, reason: "interaction-" + String(data.status || "failed"), error: failed };
+  return { ok: true, text: interactionText(data), model: model };
 }
 
 async function callGrok(drafter, job, shop, opts) {
@@ -360,7 +389,7 @@ async function studioDraft(brief, workspace, opts) {
       headers["x-goog-api-key"] = drafter.key;
       headers["Api-Revision"] = GEMINI_API_REVISION;
       body = {
-        model: drafter.model || "gemini-4-hydrogen",
+        model: normalizeGeminiModel(drafter.model || GEMINI_DEFAULT_MODEL),
         input: payload.messages[1].content,
         system_instruction: STUDIO_SYSTEM,
         store: false
@@ -377,6 +406,18 @@ async function studioDraft(brief, workspace, opts) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) return passRules({ ok: false, skipped: false, reason: "http-" + r.status, error: clip(data.error && data.error.message, 120), provider: drafter.provider });
+    if (drafter.provider === "gemini") {
+      const failed = interactionFailed(data);
+      if (failed) {
+        return passRules({
+          ok: false,
+          skipped: false,
+          reason: "interaction-" + String(data.status || "failed"),
+          error: failed,
+          provider: drafter.provider
+        });
+      }
+    }
     let raw = "";
     if (drafter.provider === "anthropic") {
       const block = (data.content || []).find((b) => b && b.type === "text");
@@ -406,4 +447,15 @@ async function studioDraft(brief, workspace, opts) {
   }
 }
 
-module.exports = { grokOn, grokModel, grokRecommend, applyGrok, jobBrief, pickDrafter, normalizeCites, studioDraft };
+module.exports = {
+  grokOn,
+  grokModel,
+  grokRecommend,
+  applyGrok,
+  jobBrief,
+  pickDrafter,
+  normalizeCites,
+  studioDraft,
+  normalizeGeminiModel,
+  interactionFailed
+};
