@@ -38,6 +38,19 @@ if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(manifest.name)) {
   console.error("invalid plugin name");
   failed += 1;
 }
+if (manifest.displayName !== "AIA 🤖 - Automate It Away") {
+  console.error("manifest displayName must be AIA 🤖 - Automate It Away");
+  failed += 1;
+}
+if (manifest.mcpEndpoint !== "https://automateitaway.com/mcp") {
+  console.error("manifest mcpEndpoint must be https://automateitaway.com/mcp");
+  failed += 1;
+}
+const cursor = JSON.parse(fs.readFileSync(path.join(root, ".cursor-plugin/plugin.json"), "utf8"));
+if (cursor.mcp_endpoint !== "https://automateitaway.com/mcp") {
+  console.error("cursor mcp_endpoint must be https://automateitaway.com/mcp");
+  failed += 1;
+}
 
 const mcp = JSON.parse(fs.readFileSync(path.join(root, ".mcp.json"), "utf8"));
 if (!mcp.mcpServers || !mcp.mcpServers["automate-it-away"]) {

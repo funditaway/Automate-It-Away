@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+require("./_env-guard");
+/** Static + in-process checks for the hosted Grok Bot MCP connector. */
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const root = path.join(__dirname, "..");
+let failed = 0;
+function fail(msg) {
+  console.error("FAIL", msg);
+  failed += 1;
+}
+function ok(msg) {
+  console.log("ok ", msg);
+}
+
+const mcpJs = fs.readFileSync(path.join(root, "api/mcp.js"), "utf8");
+const toolsJs = fs.readFileSync(path.join(root, "api/_mcp-tools.js"), "utf8");
+const vercel = fs.readFileSync(path.join(root, "vercel.json"), "utf8");
+const cursorPlugin = JSON.parse(
+  fs.readFileSync(path.join(root, "plugins/automate-it-away/.cursor-plugin/plugin.json"), "utf8")
+);
+const grokPlugin = JSON.parse(
+  fs.readFileSync(path.join(root, "plugins/automate-it-away/.grok-plugin/plugin.json"), "utf8")
+);
+const grokHtml = fs.readFileSync(path.join(root, "grok.html"), "utf8");
+const readme = fs.readFileSync(path.join(root, "plugins/automate-it-away/README.md"), "utf8");
+
+if (!/AIA 🤖 - Automate It Away/.test(toolsJs)) fail("tools missing connector title");
+else ok("title");
+if (!/"\/mcp"/.test(vercel) || !/api\/mcp/.test(vercel)) fail("vercel rewrite /mcp");
+else ok("vercel");
+if (cursorPlugin.mcp_endpoint !== "https://automateitaway.com/mcp") fail("cursor mcp_endpoint");
+else ok("cursor endpoint");
+if (grokPlugin.mcpEndpoint !== "https://automateitaway.com/mcp") fail("grok mcpEndpoint");
+else ok("grok endpoint");
+if (grokPlugin.displayName !== "AIA 🤖 - Automate It Away") fail("displayName");
+else ok("displayName");
+if (!grokHtml.includes("https://automateitaway.com/mcp") || !grokHtml.includes("AIA 🤖 - Automate It Away")) {
+  fail("grok.html connector section");
+} else ok("grok.html");
+if (!readme.includes("https://automateitaway.com/mcp") || !readme.includes("Add a custom connector")) {
+  fail("plugin README connector steps");
+} else ok("readme");
+
+const requiredTools = [
+  "aia_health",
+  "aia_status",
+  "aia_open_desk",
+  "aia_list_jobs",
+  "aia_capture",
+  "aia_qualify",
+  "aia_ship",
+  "aia_kill",
+  "aia_recommend",
+  "aia_execute_job",
+  "aia_run_queue",
+  "aia_list_rules",
+  "aia_list_packs",
+];
+for (const t of requiredTools) {
+  if (!toolsJs.includes('name: "' + t + '"')) fail("missing tool " + t);
+}
+if (!failed) ok("tool names");
+
+const stdio = fs.readFileSync(path.join(root, "plugins/automate-it-away/mcp/server.mjs"), "utf8");
+for (const t of requiredTools) {
+  if (!stdio.includes(t)) fail("stdio missing " + t);
+}
+if (!failed) ok("stdio parity");
+
+const store = path.join(os.tmpdir(), "aia-mcp-http-" + Date.now() + ".json");
+process.env.AIA_STORE_PATH = store;
+delete require.cache[require.resolve("../api/_lib")];
+delete require.cache[require.resolve("../api/_mcp-tools")];
+delete require.cache[require.resolve("../api/mcp")];
+
+const handler = require("../api/mcp");
+
+function mockRes() {
+  return {
+    headers: {},
+    statusCode: 200,
+    body: null,
+    ended: false,
+    setHeader(k, v) {
+      this.headers[k] = v;
+    },
+    status(c) {
+      this.statusCode = c;
+      return this;
+    },
+    json(b) {
+      this.body = b;
+      return this;
+    },
+    send(b) {
+      this.body = b;
+      return this;
+    },
+    end(b) {
+      this.ended = true;
+      if (b != null) this.body = b;
+      return this;
+    },
+  };
+}
+
+async function run() {
+  const getRes = mockRes();
+  await handler({ method: "GET", headers: {}, body: null, query: {} }, getRes);
+  if (getRes.statusCode !== 200 || !getRes.body || getRes.body.connector !== "AIA 🤖 - Automate It Away") {
+    fail("GET identity " + JSON.stringify(getRes.body));
+  } else ok("GET identity");
+
+  const initRes = mockRes();
+  await handler(
+    {
+      method: "POST",
+      headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
+      body: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "check", version: "0" },
+        },
+      },
+      query: {},
+    },
+    initRes
+  );
+  if (
+    initRes.statusCode !== 200 ||
+    !initRes.body ||
+    !initRes.body.result ||
+    initRes.body.result.serverInfo.title !== "AIA 🤖 - Automate It Away"
+  ) {
+    fail("initialize " + JSON.stringify(initRes.body));
+  } else ok("initialize");
+
+  const listRes = mockRes();
+  await handler(
+    {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      query: {},
+    },
+    listRes
+  );
+  const tools = (listRes.body && listRes.body.result && listRes.body.result.tools) || [];
+  const names = tools.map((t) => t.name);
+  for (const t of requiredTools) {
+    if (!names.includes(t)) fail("tools/list missing " + t);
+  }
+  if (!failed) ok("tools/list (" + names.length + ")");
+
+  const noteRes = mockRes();
+  await handler(
+    {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: { jsonrpc: "2.0", method: "notifications/initialized", params: {} },
+      query: {},
+    },
+    noteRes
+  );
+  if (noteRes.statusCode !== 202) fail("notification status " + noteRes.statusCode);
+  else ok("notification 202");
+
+  if (failed) {
+    console.error("check-aia-mcp-http: FAIL", failed);
+    process.exit(1);
+  }
+  console.log("check-aia-mcp-http: ok");
+}
+
+run().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
