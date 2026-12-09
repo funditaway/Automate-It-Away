@@ -29,13 +29,14 @@ function normalizeGeminiModel(model) {
   if (/flash-lite/i.test(raw) && /^gemini-(?:1\.5|2\.0|2\.5|3\.1)/i.test(raw)) {
     return 'gemini-3.5-flash-lite'
   }
-  if (/^gemini-(?:2\.5-pro|3\.1-pro)/i.test(raw)) return 'gemini-4-neon'
-  // Plain deprecated text flash models only (exact id, no specialty suffix).
-  if (/^gemini-1\.5(?:-|$)/i.test(raw)) return DEFAULT_MODEL
-  if (/^gemini-2\.0-flash$/i.test(raw)) return DEFAULT_MODEL
-  if (/^gemini-2\.5-flash$/i.test(raw)) return DEFAULT_MODEL
-  if (/^gemini-3-flash(?:-preview)?$/i.test(raw)) return DEFAULT_MODEL
-  if (/^gemini-3\.[5-8]-flash$/i.test(raw)) return DEFAULT_MODEL
+  // Deprecated pro → neon (versioned / preview / exp included).
+  if (/^gemini-(?:2\.0-pro|2\.5-pro|3\.1-pro)/i.test(raw)) return 'gemini-4-neon'
+  // Deprecated text flash families, including versioned / preview / exp / dated suffixes.
+  if (/^gemini-1\.5/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-2\.0/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-2\.5-flash/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-3-flash/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-3\.[5-8]-flash(?!-lite)/i.test(raw)) return DEFAULT_MODEL
   return raw
 }
 
