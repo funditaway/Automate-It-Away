@@ -114,6 +114,14 @@ async function run() {
     fail("GET identity " + JSON.stringify(getRes.body));
   } else ok("GET identity");
 
+  const sseGet = mockRes();
+  await handler(
+    { method: "GET", headers: { accept: "text/event-stream" }, body: null, query: {} },
+    sseGet
+  );
+  if (sseGet.statusCode !== 405) fail("GET Accept event-stream must be 405, got " + sseGet.statusCode);
+  else ok("GET SSE 405");
+
   const initRes = mockRes();
   await handler(
     {

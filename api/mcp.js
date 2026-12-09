@@ -96,7 +96,18 @@ module.exports = async function mcp(req, res) {
   }
 
   if (method === "GET") {
-    // Stateless server: no long-lived SSE listener. Advertise connector identity.
+    // Stateless: no server→client SSE stream. MCP clients that Accept
+    // text/event-stream must see 405 so they skip GET and use POST only.
+    const accept = headerOf(req, "accept").toLowerCase();
+    if (accept.includes("text/event-stream")) {
+      res.setHeader("Allow", "POST, OPTIONS, DELETE");
+      return sendJson(res, 405, {
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "SSE not supported on GET; use POST" },
+        id: null,
+      });
+    }
+    // Browser / human probe only (no event-stream Accept).
     return sendJson(res, 200, {
       ok: true,
       connector: SERVER_INFO.title,

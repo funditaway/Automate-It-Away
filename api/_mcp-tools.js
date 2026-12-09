@@ -367,11 +367,15 @@ async function callTool(name, args, ctx) {
           })
         );
       case "aia_open_desk": {
-        const body = { workspace: args.workspace };
-        if (args.pin) body.pin = args.pin;
+        // Prefer tool args, else connector headers (auth) — never wipe header desk creds.
+        const workspace = clean(args && args.workspace) || auth.workspace;
+        const pin = clean(args && args.pin) || auth.pin;
+        if (!workspace) return fail(new Error("aia_open_desk requires workspace (arg or X-Workspace)"));
+        const body = { workspace };
+        if (pin) body.pin = pin;
         if (args.name) body.name = args.name;
         if (args.action) body.action = args.action;
-        return ok(await aia("POST", "/api/auth", { ...auth, workspace: args.workspace, pin: args.pin, body }));
+        return ok(await aia("POST", "/api/auth", { ...auth, workspace, pin, body }));
       }
       case "aia_list_jobs": {
         const view = args.view || "queue";
