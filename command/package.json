@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "AIA Control Terminal — HITL signing daemon, append-only ledger, pack swarm",
+  "description": "AIA Master Control Terminal — HITL signing daemon, append-only ledger, pack swarm",
   "scripts": {
     "keygen": "node keygen.js",
     "rotate": "node rotateKey.js",
