@@ -47,12 +47,12 @@ function clean(v) {
   return s;
 }
 
-/** Only AIA live hosts + loopback. Never trust request Host / X-Forwarded-*. */
+/** AIA live hosts + loopback. Never trust request Host / X-Forwarded-*. */
 function allowedApiBase(raw) {
   const s = clean(raw);
   if (!s) return "";
   try {
-    const u = new URL(s);
+    const u = new URL(s.includes("://") ? s : "https://" + s);
     if (u.protocol !== "https:" && u.protocol !== "http:") return "";
     const host = String(u.hostname || "").toLowerCase();
     if (host === "automateitaway.com" || host === "www.automateitaway.com") return u.origin;
@@ -63,9 +63,46 @@ function allowedApiBase(raw) {
   }
 }
 
+/**
+ * Outbound API origin for the public hosted MCP.
+ * Production → live AIA. Preview → this deployment's VERCEL_URL (never live).
+ * Never uses request Host / X-Forwarded-*.
+ */
+function hostedOutboundBase(env) {
+  const e = env || process.env;
+  const pinned = allowedApiBase(e.AIA_BASE_URL);
+  if (pinned) return pinned;
+  if (String(e.VERCEL_ENV || "") === "production") return DEFAULT_BASE;
+  const vercelHost = String(e.VERCEL_URL || "")
+    .replace(/^https?:\/\//i, "")
+    .split("/")[0]
+    .trim()
+    .toLowerCase();
+  if (vercelHost && /\.vercel\.app$/i.test(vercelHost)) return "https://" + vercelHost;
+  if (vercelHost && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(vercelHost)) {
+    return "http://" + vercelHost;
+  }
+  // Local / non-Vercel: live default is fine for read smoke; previews always have VERCEL_URL.
+  return DEFAULT_BASE;
+}
+
+function previewOrigin(raw) {
+  const s = clean(raw);
+  if (!s) return "";
+  try {
+    const u = new URL(s.includes("://") ? s : "https://" + s);
+    const host = String(u.hostname || "").toLowerCase();
+    if (u.protocol === "https:" && /\.vercel\.app$/i.test(host)) return u.origin;
+    return "";
+  } catch (e) {
+    return "";
+  }
+}
+
 function baseUrl(override, opts = {}) {
   const allowEnvBase = opts.allowEnvBase !== false;
-  const fromOverride = allowedApiBase(override);
+  // Hosted path may pass a Vercel preview origin (from VERCEL_URL, not request Host).
+  const fromOverride = allowedApiBase(override) || previewOrigin(override);
   const fromEnv = allowEnvBase ? allowedApiBase(process.env.AIA_BASE_URL) : "";
   return (fromOverride || fromEnv || DEFAULT_BASE).replace(/\/+$/, "");
 }
@@ -565,5 +602,6 @@ module.exports = {
   authHeaders,
   baseUrl,
   allowedApiBase,
+  hostedOutboundBase,
   clean,
 };

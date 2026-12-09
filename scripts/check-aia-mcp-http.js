@@ -243,6 +243,18 @@ async function run() {
     fail("env credentials appeared in tool result");
   } else ok("forwarded-host ignored");
 
+  // Preview must not call production.
+  const previewBase = toolsMod.hostedOutboundBase({
+    VERCEL_ENV: "preview",
+    VERCEL_URL: "automate-it-away-git-preview.vercel.app",
+  });
+  if (previewBase !== "https://automate-it-away-git-preview.vercel.app") {
+    fail("preview outbound base " + previewBase);
+  } else ok("preview uses VERCEL_URL");
+  const prodBase = toolsMod.hostedOutboundBase({ VERCEL_ENV: "production" });
+  if (prodBase !== "https://automateitaway.com") fail("production outbound " + prodBase);
+  else ok("production uses live AIA");
+
   if (failed) {
     console.error("check-aia-mcp-http: FAIL", failed);
     process.exit(1);

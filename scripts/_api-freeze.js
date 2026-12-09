@@ -36,8 +36,8 @@ const path = require("path");
 // BASE = api/ on main for this PR. PIN = only the hosted MCP connector files added here.
 const BASE = "21a1a0864ef99d9ea2945b674ba16e3c5cef59cc";
 const PIN = {
-  "api/_mcp-tools.js": "f49304ec1d74fcb742b8e8d11b3aa3476f29ebf5",
-  "api/mcp.js": "5289041dce255ba2e2f60eceeda2206005e0e655"
+  "api/_mcp-tools.js": "196e0ac56ea8045ea0c86f867a1088de14a0e526",
+  "api/mcp.js": "91b00d4c480ea7663bc5a3798c09213dcaff6a77"
 };
 
 function lines(text) {

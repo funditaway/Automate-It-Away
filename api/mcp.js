@@ -20,7 +20,7 @@ const {
   handleJsonRpc,
   clean,
   DEFAULT_BASE,
-  allowedApiBase,
+  hostedOutboundBase,
 } = require("./_mcp-tools");
 
 function mcpCors(res) {
@@ -49,8 +49,9 @@ function authFromReq(req) {
     session = clean(auth.replace(/^Bearer\s+/i, ""));
   }
   // Public MCP: never derive fetch origin from Host / X-Forwarded-*.
+  // Preview uses VERCEL_URL (same deploy); production uses live AIA.
   // Never inherit deploy-env desk credentials (allowEnv:false).
-  const base = allowedApiBase(process.env.AIA_BASE_URL) || DEFAULT_BASE;
+  const base = hostedOutboundBase(process.env);
   return { workspace, pin, session, base, allowEnv: false };
 }
 
