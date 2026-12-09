@@ -5,8 +5,10 @@
   if (!view) return;
 
   let FILTER = "";
+  let USE_FILTER = "";
   let LAST = [];
   let QUERY = "";
+  let USE_TAXONOMY = null;
 
   function headers() {
     const h = { "Content-Type": "application/json" };
@@ -64,13 +66,19 @@
     const holdNote = p.pipeMissing
       ? "<p class=\"aia-line off\">Ask is listed. No money pipe. Collect stays HOLD. Orange until Square or a live webhook is connected.</p>"
       : (p.priced ? "<p class=\"hint\">Ask listed. Collect stays HOLD until Yes.</p>" : "");
+    const cats = (p.useCategories || []).slice(0, 3).map(function (c) {
+      const label = typeof c === "string" ? c : (c && c.label) || "";
+      const id = typeof c === "string" ? "" : (c && c.id) || "";
+      if (!label) return "";
+      return "<button type=\"button\" class=\"feat\" data-use-cat=\"" + esc(id || label) + "\">" + esc(label) + "</button>";
+    }).join("");
     return "<article class=\"card shop\">" +
       "<b>" + esc(p.name) + "</b>" +
       "<p class=\"tag\">" + esc(p.family || "") + " · " + esc(priceOf(p)) + "</p>" +
       "<p class=\"hint\" style=\"margin:0\">" + esc(p.does || p.dropHint || "") + "</p>" +
       ((p.aiRows && p.aiRows.length) ? "<p class=\"tag\">Desk AI · " + esc(p.aiRows.map(function (a) { return a.aia ? (a.name + " · " + a.aia) : a.name; }).join(", ")) + "</p>" : "") +
       (p.aia ? "<p class=\"tag\">AIA Internet · " + esc(p.aia) + "</p>" : "") +
-      "<div class=\"pills\">" + featurePills(p) + "</div>" +
+      "<div class=\"pills\">" + featurePills(p) + cats + "</div>" +
       "<p class=\"tag\">" + (p.official ? "Official AIA" : esc(p.creator || p.family || "Listed creator")) +
         (p.rules ? " · " + p.rules + " rule" + (p.rules === 1 ? "" : "s") : "") +
         (p.priced ? " · Collect HOLD" : "") + "</p>" +
@@ -83,8 +91,24 @@
         (creatorId ? "<a class=\"use ghost\" href=\"/market?creator=" + encodeURIComponent(creatorId) + "\">Creator</a>" : "") +
       "</div></article>";
   }
+  function catIdOf(c) {
+    if (!c) return "";
+    if (typeof c === "string") return c.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    return String(c.id || c.label || "").toLowerCase();
+  }
+  function packMatchesUse(p, want) {
+    if (!want) return true;
+    const target = String(want).toLowerCase();
+    return (p.useCategories || []).some(function (c) {
+      const id = catIdOf(c);
+      const label = String((typeof c === "string" ? c : (c && c.label)) || "").toLowerCase();
+      const group = String((c && (c.groupId || c.groupLabel)) || "").toLowerCase();
+      return id === target || label === target || group === target || id.indexOf(target) >= 0 || label.indexOf(target) >= 0;
+    });
+  }
   function filtered(packs) {
     return (packs || []).filter(function (p) {
+      if (USE_FILTER && !packMatchesUse(p, USE_FILTER)) return false;
       if (FILTER === "official") return !!p.official;
       if (FILTER === "listed") return !p.official && !p.priced;
       if (FILTER === "market") return !!p.priced;
@@ -102,14 +126,41 @@
   function shopMarkup(packs) {
     const list = filtered(packs);
     if (!list.length) {
-      return "<div class=\"card\"><p class=\"hint\">No pack matches that aisle. Official AIA packs stay free. Make a niche pack in Creators Studio and list it here.</p>" +
+      return "<div class=\"card\"><p class=\"hint\">No pack matches that aisle or use category. Official AIA packs stay free. Make a niche pack in Creators Studio and list it here.</p>" +
         "<div class=\"cta\"><a class=\"use\" href=\"/dev\">Creators Studio</a><a class=\"use ghost\" href=\"/create\">Create instead</a></div></div>";
     }
     return "<div class=\"grid\">" + list.map(shopCard).join("") + "</div>";
   }
+  function useCategorySelect() {
+    const tax = USE_TAXONOMY;
+    if (!tax || !tax.groups || !tax.groups.length) {
+      return "<label>AIA use category</label><select id=\"use-cat\" name=\"useCategory\"><option value=\"\">All use categories</option></select>";
+    }
+    let html = "<label>AIA use category</label><select id=\"use-cat\" name=\"useCategory\">" +
+      "<option value=\"\"" + (USE_FILTER ? "" : " selected") + ">All use categories</option>";
+    tax.groups.forEach(function (g) {
+      html += "<optgroup label=\"" + esc(g.label) + "\">";
+      (g.categories || []).forEach(function (c) {
+        const id = c.id || catIdOf(c.label || c);
+        const label = c.label || c;
+        html += "<option value=\"" + esc(id) + "\"" + (USE_FILTER === id ? " selected" : "") + ">" + esc(label) + "</option>";
+      });
+      html += "</optgroup>";
+    });
+    html += "</select>";
+    return html;
+  }
+  function marketQuery(extra) {
+    const bits = [];
+    if (QUERY) bits.push("q=" + encodeURIComponent(QUERY));
+    if (FILTER) bits.push("filter=" + encodeURIComponent(FILTER));
+    if (USE_FILTER) bits.push("useCategory=" + encodeURIComponent(USE_FILTER));
+    if (extra) bits.push(extra);
+    return bits.length ? ("?" + bits.join("&")) : "";
+  }
   function featuredRow(packs) {
     const official = (packs || []).filter(function (p) { return p.official; });
-    if (!official.length || FILTER) return "";
+    if (!official.length || FILTER || USE_FILTER) return "";
     return "<h2>Official AIA aisle</h2><div class=\"grid\">" + official.map(shopCard).join("") + "</div>";
   }
   function deskBanner() {
@@ -128,7 +179,7 @@
       "<p class=\"aia-line off\">ai.aia is the brand. .aia names on this desk now. Wallet / registry connect later as a Pipe HOLD. No on-chain claim.</p>" +
       deskBanner() +
       "<div class=\"strip\">" +
-        "<div><b>1. Find</b><span>Search a niche or tap an aisle.</span></div>" +
+        "<div><b>1. Find</b><span>Search a niche, aisle, or use category.</span></div>" +
         "<div><b>2. Open</b><span>See fields, kinds, and rules.</span></div>" +
         "<div><b>3. Use</b><span>Copy it onto your desk.</span></div>" +
         "<div><b>4. Drop</b><span>Stamp one card and work it.</span></div>" +
@@ -139,7 +190,8 @@
       "</div>" +
       "<form class=\"card\" id=\"find\">" +
         "<label>Search packs</label>" +
-        "<input name=\"q\" value=\"" + esc(QUERY) + "\" placeholder=\"lawn · flood · oil change · insurance\" autocomplete=\"off\">" +
+        "<input name=\"q\" value=\"" + esc(QUERY) + "\" placeholder=\"lawn · flood · oil change · insurance · retail\" autocomplete=\"off\">" +
+        useCategorySelect() +
         "<div class=\"pills\" id=\"pills\">" +
           pill("", "All") + pill("official", "AIA") + pill("free", "Free") + pill("listed", "Listed") + pill("market", "Ask") +
           pill("home", "Home") + pill("consign", "Consign") + pill("insurance", "Insurance") + pill("fund", "Fund") + pill("land", "Land") + pill("aia", "Try it") +
@@ -147,7 +199,7 @@
         "<button class=\"go\" type=\"submit\" style=\"width:100%;margin-top:10px\">Find packs</button>" +
       "</form>" +
       featuredRow(LAST) +
-      "<h2>" + (FILTER ? "That aisle" : "All listed packs") + "</h2>" +
+      "<h2>" + (USE_FILTER ? "That use category" : (FILTER ? "That aisle" : "All listed packs")) + "</h2>" +
       "<div id=\"rows\">" + shopMarkup(LAST) + "</div>" +
       "<div class=\"card\">" +
         "<b>List a pack on AIA Internet</b>" +
@@ -181,6 +233,12 @@
     const features = (p.features || []).map(function (f) { return "<span class=\"feat\">" + esc(f) + "</span>"; }).join("");
     const fields = (p.fields || []).map(fieldChip).join("") || "<span class=\"feat\">title · text</span><span class=\"feat\">notes · text</span>";
     const kinds = (p.kinds || []).map(function (k) { return "<span class=\"feat\">" + esc(k) + "</span>"; }).join("");
+    const useCats = (p.useCategories || []).map(function (c) {
+      const label = typeof c === "string" ? c : (c && c.label) || "";
+      const id = typeof c === "string" ? "" : (c && c.id) || "";
+      if (!label) return "";
+      return "<button type=\"button\" class=\"feat\" data-use-cat=\"" + esc(id || label) + "\">" + esc(label) + "</button>";
+    }).join("");
     const creator = p.creatorProfile || { name: p.creator || p.family || "A desk", family: p.family || "", does: "", href: "/market?creator=" + encodeURIComponent(p.creatorId || p.family || p.id || "") };
     const others = (p.otherPacks || []).map(shopCard).join("");
     const related = (p.relatedOfficial || []).map(shopCard).join("");
@@ -209,6 +267,7 @@
       "<h2>Field types on a card</h2>" +
       "<div class=\"pills\">" + fields + "</div>" +
       (kinds ? "<h2>Kinds this pack knows</h2><div class=\"pills\">" + kinds + "</div>" : "") +
+      (useCats ? "<h2>AIA use categories</h2><div class=\"pills\">" + useCats + "</div>" : "") +
       "<h2>Features</h2>" +
       "<div class=\"pills\">" + (features || "<p class=\"hint\">Same five steps. You send the draft.</p>") + "</div>" +
       "<h2>What’s included</h2>" +
@@ -265,8 +324,11 @@
   async function loadShop(q) {
     QUERY = String(q || "").replace(/^find\s+/i, "").trim();
     try {
-      const r = await fetch("/api/desks?packs=1&q=" + encodeURIComponent(QUERY));
+      let url = "/api/desks?packs=1&q=" + encodeURIComponent(QUERY);
+      if (USE_FILTER) url += "&useCategory=" + encodeURIComponent(USE_FILTER);
+      const r = await fetch(url);
       const data = await r.json().catch(function () { return {}; });
+      if (data && data.useCategories) USE_TAXONOMY = data.useCategories;
       shopPage((data && data.packs) || []);
     } catch (e) {
       shopPage([]);
@@ -332,12 +394,34 @@
     const form = e.target.closest("#find");
     if (!form) return;
     e.preventDefault();
-    const q = new FormData(form).get("q") || "";
-    const next = "/market?q=" + encodeURIComponent(q) + (FILTER ? "&filter=" + encodeURIComponent(FILTER) : "");
-    history.replaceState({}, "", next);
+    const fd = new FormData(form);
+    const q = fd.get("q") || "";
+    USE_FILTER = String(fd.get("useCategory") || "").trim();
+    history.replaceState({}, "", "/market" + marketQuery());
     loadShop(q);
   });
+  document.getElementById("main").addEventListener("change", function (e) {
+    const sel = e.target.closest("#use-cat");
+    if (!sel) return;
+    USE_FILTER = String(sel.value || "").trim();
+    history.replaceState({}, "", "/market" + marketQuery());
+    const rows = document.getElementById("rows");
+    if (rows) rows.innerHTML = shopMarkup(LAST);
+    const heading = view.querySelector("h2");
+    if (heading && /use category|aisle|All listed packs/i.test(heading.textContent || "")) {
+      heading.textContent = USE_FILTER ? "That use category" : (FILTER ? "That aisle" : "All listed packs");
+    }
+  });
   document.getElementById("main").addEventListener("click", function (e) {
+    const useCat = e.target.closest("[data-use-cat]");
+    if (useCat) {
+      e.preventDefault();
+      USE_FILTER = useCat.getAttribute("data-use-cat") || "";
+      FILTER = "";
+      history.replaceState({}, "", "/market" + marketQuery());
+      loadShop(QUERY);
+      return;
+    }
     const pill = e.target.closest("#pills [data-filter]");
     if (pill) {
       FILTER = pill.getAttribute("data-filter") || "";
@@ -346,8 +430,7 @@
       Array.prototype.forEach.call(document.querySelectorAll("#pills button"), function (b) {
         b.classList.toggle("on", b.getAttribute("data-filter") === FILTER);
       });
-      const next = "/market?q=" + encodeURIComponent(QUERY) + (FILTER ? "&filter=" + encodeURIComponent(FILTER) : "");
-      history.replaceState({}, "", next);
+      history.replaceState({}, "", "/market" + marketQuery());
       return;
     }
     const buy = e.target.closest("[data-buy]");
@@ -391,6 +474,7 @@
     const pack = q.get("pack") || q.get("id");
     const creator = q.get("creator");
     FILTER = q.get("filter") || "";
+    USE_FILTER = q.get("useCategory") || q.get("category") || q.get("use") || "";
     QUERY = q.get("q") || "";
     if (creator) return loadCreator(creator);
     if (pack) return loadListing(pack);

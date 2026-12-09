@@ -1,0 +1,106 @@
+{
+  "title": "AIA USE CATEGORIES",
+  "version": 1,
+  "note": "Canonical taxonomy for classifying packs, desks, and listed .aia work. Aisle stays short for market chips. Use categories name the industry, feature craft, mobile craft, newsletter lane, or responsible-tech lane.",
+  "groups": [
+    {
+      "id": "general-desktop-mobile-sites",
+      "label": "General Desktop & Mobile Sites",
+      "categories": [
+        "Activism",
+        "Architecture, Art & Design",
+        "Belonging & Inclusion",
+        "Business Blog/Website",
+        "Charitable & Non-Profit: Local & Community Organizations",
+        "Charitable & Non-Profit: National & Global Organizations",
+        "Community",
+        "Corporate Communications",
+        "Corporate Social Responsibility",
+        "Cultural Blog/Website",
+        "Cultural Institutions",
+        "Education",
+        "Employment & Career Services",
+        "Entertainment",
+        "Events",
+        "Fashion, Style & Beauty",
+        "Financial Services & Banking",
+        "Food & Drink",
+        "Government & Associations",
+        "Health & Wellness",
+        "Law",
+        "Magazine or Publication",
+        "Music",
+        "NetArt",
+        "News & Politics",
+        "Personal Blog/Website",
+        "Professional Services & Self-Promotion",
+        "Real Estate",
+        "School/University",
+        "Science",
+        "Shopping & Retail",
+        "Sports",
+        "Sustainability & Environment",
+        "Television, Film & Streaming",
+        "Travel & Lifestyle",
+        "Web Services & Applications",
+        "Weird"
+      ]
+    },
+    {
+      "id": "features-design",
+      "label": "Features & Design",
+      "categories": [
+        "Best Data Visualization",
+        "Best Digital Storytelling",
+        "Best Home Page",
+        "Best Individual Editorial Feature - Ind/Brand/Org",
+        "Best Individual Editorial Feature - Media Company",
+        "Best Navigation/Structure",
+        "Best Practices",
+        "Best Trend, Insights or Impact Report",
+        "Best Use of AI",
+        "Best Use of Animation or Motion Graphics",
+        "Best Use of Photography",
+        "Best Use of Video or Moving Image",
+        "Best User Experience",
+        "Best User Interface",
+        "Best Visual Design - Aesthetic",
+        "Best Visual Design - Function",
+        "Best Visual Design - Innovation",
+        "Best Writing (Editorial)",
+        "Technical Achievement"
+      ]
+    },
+    {
+      "id": "mobile-features-design",
+      "label": "Mobile Features & Design",
+      "categories": [
+        "Best Mobile User Experience",
+        "Best Mobile Visual Design - Aesthetic",
+        "Best Mobile Visual Design - Function",
+        "Best Responsive/Adaptive Design for Mobile",
+        "Mobile Innovation & Emerging Tech"
+      ]
+    },
+    {
+      "id": "email-newsletters",
+      "label": "Email Newsletters",
+      "categories": [
+        "Business, News & Technology",
+        "Entertainment & Culture",
+        "Health, Wellness & Lifestyle",
+        "Independent Publishers"
+      ]
+    },
+    {
+      "id": "responsible-technology",
+      "label": "Responsible Technology",
+      "categories": [
+        "Accessible Technology",
+        "Responsible AI",
+        "Responsible Information",
+        "Responsible Innovation"
+      ]
+    }
+  ]
+}
