@@ -9,7 +9,11 @@
 import { createInterface } from "node:readline";
 
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "automate-it-away", version: "1.1.0" };
+const SERVER_INFO = {
+  name: "automate-it-away",
+  title: "AIA 🤖 - Automate It Away",
+  version: "1.2.0",
+};
 const DEFAULT_BASE = "https://automateitaway.com";
 
 /** Grok-friendly one-job card — short local English, no dashboard dump. */

@@ -25,7 +25,7 @@ Source: https://github.com/funditaway/Automate-It-Away
 
 1. Parse the user payload for desk slug, pack, and task parameters.
 2. Authenticate with `X-Workspace` / `X-Pin` (env `AIA_WORKSPACE` / `AIA_PIN`) or `aia_open_desk`.
-3. Prefer the bundled stdio MCP tools (`aia_*`). Hosted MCP target: `https://api.automateitaway.com/mcp`.
+3. Prefer the bundled stdio MCP tools (`aia_*`). Hosted Grok Bot connector: `https://automateitaway.com/mcp` (display name **AIA 🤖 - Automate It Away**).
 4. Stream status back in chat. Never ship or kill without an explicit owner decision.
 
 ## Core loop

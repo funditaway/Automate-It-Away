@@ -2,8 +2,10 @@
 
 Validated against `xai-org/plugin-marketplace` main.
 
-Pinned SHA: `ecdd5f6e3966365c6d3d2688bfffa19f2ca71458`  
+Pinned SHA: retarget to the commit that ships `plugins/automate-it-away` v1.2.0 + hosted `/mcp`  
 Path: `plugins/automate-it-away`  
+Display name: `AIA 🤖 - Automate It Away`  
+Hosted connector: `https://automateitaway.com/mcp`  
 Issue: https://github.com/xai-org/plugin-marketplace/issues/704
 
 ## One-shot PR (recommended)

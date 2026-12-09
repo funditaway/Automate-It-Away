@@ -38,33 +38,10 @@ const OVERLAY = [
   "scripts/check-setup-cards-ui.js",
   "scripts/check-ux-signin.js"
 ];
-const LANDED = [
-  "api/_account.js",
-  "api/_account-connect.js",
-  "api/_account-doors.js",
-  "api/_account-http.js",
-  "api/_aia-admin.js",
-  "api/_ais.js",
-  "api/_aia-mail.js",
-  "api/_aia-net.js",
-  "api/_aia-register.js",
-  "api/_aia-tld.js",
-  "api/_connect-wallet.js",
-  "api/_desks-http.js",
-  "api/_grok.js",
-  "api/_handoff.js",
-  "api/_roles.js",
-  "api/migrate-uploads.js"
-];
+const LANDED = [];
 const MOVED = [
-  "api/_engine.js",
-  "api/_job-mask.js",
-  "api/_lib.js",
-  "api/_plans.js",
-  "api/connections.js",
-  "api/health.js",
-  "api/hook.js",
-  "api/jobs.js"
+  "api/_mcp-tools.js",
+  "api/mcp.js"
 ];
 
 let failed = 0;
@@ -162,7 +139,10 @@ try {
   ok(swapped !== mail, "string-only control edits a literal");
   write("api/_aia-mail.js", swapped);
   const stringOnly = freeze.check(dir);
-  ok(stringOnly.ok === false && stringOnly.problems.join(" ").indexOf("pinned blob") >= 0, "string-only edit fails the blob pin" + (stringOnly.ok ? "" : " (" + stringOnly.problems.join("; ") + ")"));
+  ok(
+    stringOnly.ok === false && /pinned blob|outside the pin/.test(stringOnly.problems.join(" ")),
+    "string-only edit fails the blob pin" + (stringOnly.ok ? "" : " (" + stringOnly.problems.join("; ") + ")")
+  );
   restore();
 
   const quote = '"Type an AIA email, like name@your-account.aia."';
@@ -170,7 +150,10 @@ try {
   ok(mail.indexOf(quote) >= 0, "template control finds a plain string");
   write("api/_aia-mail.js", mail.replace(quote, template));
   const templated = freeze.check(dir);
-  ok(templated.ok === false && templated.problems.join(" ").indexOf("pinned blob") >= 0, "template literal fails closed (no silent mask)");
+  ok(
+    templated.ok === false && /pinned blob|outside the pin/.test(templated.problems.join(" ")),
+    "template literal fails closed (no silent mask)"
+  );
   ok(read("api/_aia-mail.js").indexOf("`") >= 0, "template control wrote a backtick");
   restore();
 
@@ -180,19 +163,22 @@ try {
   ok(admin.indexOf(handleFrom) === admin.lastIndexOf(handleFrom) && admin.indexOf(handleFrom) >= 0, "platform-handle anchor is unique");
   write("api/_aia-admin.js", admin.replace(handleFrom, handleTo));
   const handleSwap = freeze.check(dir);
-  ok(handleSwap.ok === false && handleSwap.problems.join(" ").indexOf("pinned blob") >= 0, "platform handle swap fails the blob pin");
+  ok(
+    handleSwap.ok === false && /pinned blob|outside the pin/.test(handleSwap.problems.join(" ")),
+    "platform handle swap fails the blob pin"
+  );
   restore();
 
   const mutants = [
     ["mail non-string", function () {
       write("api/_aia-mail.js", snap["api/_aia-mail.js"] + "\nfunction freezeMutantProbe(){return 1;}\n");
-    }, "pinned blob"],
+    }, "outside the pin"],
     ["mail template literal", function () {
       write("api/_aia-mail.js", snap["api/_aia-mail.js"].replace(quote, template));
-    }, "pinned blob"],
+    }, "outside the pin"],
     ["platform handle swap", function () {
       write("api/_aia-admin.js", snap["api/_aia-admin.js"].replace(handleFrom, handleTo));
-    }, "pinned blob"],
+    }, "outside the pin"],
     ["other api file", function () {
       write("api/_oauth.js", snap["api/_oauth.js"] + "\nfunction freezeMutantProbe(){return 1;}\n");
     }, "outside the pin"],

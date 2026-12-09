@@ -75,6 +75,8 @@
     { "source": "/api/account", "destination": "/api/auth?via=account" },
     { "source": "/api/intake", "destination": "/api/intake" },
     { "source": "/api/hook", "destination": "/api/hook" },
-    { "source": "/api/rules", "destination": "/api/rules" }
+    { "source": "/api/rules", "destination": "/api/rules" },
+    { "source": "/mcp", "destination": "/api/mcp" },
+    { "source": "/api/mcp", "destination": "/api/mcp" }
   ]
 }

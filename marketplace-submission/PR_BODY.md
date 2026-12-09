@@ -6,7 +6,9 @@
 - Path: `plugins/automate-it-away`
 - Homepage: https://automateitaway.com
 
-Adds Automate It Away to the official Grok plugin marketplace so global Grok users can install AIA desks, packs, and MCP tools.
+Adds **AIA 🤖 - Automate It Away** to the official Grok plugin marketplace so Grok Bot / Grok Build users can install AIA desks, packs, and MCP tools.
+
+Hosted connector URL: `https://automateitaway.com/mcp` (custom connector works before catalog search indexes the name).
 
 Related: https://github.com/xai-org/plugin-marketplace/issues/704
 
