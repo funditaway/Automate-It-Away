@@ -52,7 +52,7 @@ function authFromReq(req) {
   // Preview uses VERCEL_URL (same deploy); production uses live AIA.
   // Never inherit deploy-env desk credentials (allowEnv:false).
   const base = hostedOutboundBase(process.env);
-  return { workspace, pin, session, base, allowEnv: false };
+  return { workspace, pin, session, base, allowEnv: false, hosted: true };
 }
 
 function wantsSse(req) {

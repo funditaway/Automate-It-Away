@@ -162,10 +162,14 @@ async function run() {
   );
   const tools = (listRes.body && listRes.body.result && listRes.body.result.tools) || [];
   const names = tools.map((t) => t.name);
-  for (const t of requiredTools) {
+  const hostedAllowed = requiredTools.filter((t) => t !== "aia_ship" && t !== "aia_kill");
+  for (const t of hostedAllowed) {
     if (!names.includes(t)) fail("tools/list missing " + t);
   }
-  if (!failed) ok("tools/list (" + names.length + ")");
+  if (names.includes("aia_ship") || names.includes("aia_kill")) {
+    fail("hosted tools/list must omit aia_ship and aia_kill");
+  }
+  if (!failed) ok("tools/list (" + names.length + ", no ship/kill)");
 
   const noteRes = mockRes();
   await handler(
@@ -251,9 +255,26 @@ async function run() {
   if (previewBase !== "https://automate-it-away-git-preview.vercel.app") {
     fail("preview outbound base " + previewBase);
   } else ok("preview uses VERCEL_URL");
+  const previewPinnedLive = toolsMod.hostedOutboundBase({
+    VERCEL_ENV: "preview",
+    VERCEL_URL: "automate-it-away-git-preview.vercel.app",
+    AIA_BASE_URL: "https://automateitaway.com",
+  });
+  if (previewPinnedLive !== "https://automate-it-away-git-preview.vercel.app") {
+    fail("preview must ignore live AIA_BASE_URL, got " + previewPinnedLive);
+  } else ok("preview ignores live AIA_BASE_URL");
   const prodBase = toolsMod.hostedOutboundBase({ VERCEL_ENV: "production" });
   if (prodBase !== "https://automateitaway.com") fail("production outbound " + prodBase);
   else ok("production uses live AIA");
+
+  const blocked = await toolsMod.callTool(
+    "aia_ship",
+    { id: "job_x" },
+    { hosted: true, allowEnv: false, workspace: "demo" }
+  );
+  if (!blocked.isError || !/blocked on the hosted/i.test(JSON.stringify(blocked))) {
+    fail("hosted aia_ship must be blocked");
+  } else ok("hosted ship blocked");
 
   if (failed) {
     console.error("check-aia-mcp-http: FAIL", failed);

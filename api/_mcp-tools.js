@@ -63,27 +63,43 @@ function allowedApiBase(raw) {
   }
 }
 
+function isLiveOrigin(origin) {
+  const o = String(origin || "").replace(/\/+$/, "");
+  return o === DEFAULT_BASE || o === "https://www.automateitaway.com";
+}
+
 /**
  * Outbound API origin for the public hosted MCP.
  * Production → live AIA. Preview → this deployment's VERCEL_URL (never live).
- * Never uses request Host / X-Forwarded-*.
+ * Never uses request Host / X-Forwarded-*. Preview ignores AIA_BASE_URL when it
+ * points at production so isolation cannot be bypassed by a pinned env var.
  */
 function hostedOutboundBase(env) {
   const e = env || process.env;
+  const isProd = String(e.VERCEL_ENV || "") === "production";
   const pinned = allowedApiBase(e.AIA_BASE_URL);
-  if (pinned) return pinned;
-  if (String(e.VERCEL_ENV || "") === "production") return DEFAULT_BASE;
+  if (isProd) return pinned || DEFAULT_BASE;
+
   const vercelHost = String(e.VERCEL_URL || "")
     .replace(/^https?:\/\//i, "")
     .split("/")[0]
     .trim()
     .toLowerCase();
-  if (vercelHost && /\.vercel\.app$/i.test(vercelHost)) return "https://" + vercelHost;
-  if (vercelHost && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(vercelHost)) {
-    return "http://" + vercelHost;
+  const selfPreview =
+    vercelHost && /\.vercel\.app$/i.test(vercelHost) ? "https://" + vercelHost : "";
+  const selfLocal =
+    vercelHost && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(vercelHost)
+      ? "http://" + vercelHost
+      : "";
+  const self = selfPreview || selfLocal;
+
+  // Off production: only honor AIA_BASE_URL when it is this preview or loopback.
+  if (pinned && !isLiveOrigin(pinned) && (pinned === self || /localhost|127\.0\.0\.1/.test(pinned))) {
+    return pinned;
   }
-  // Local / non-Vercel: live default is fine for read smoke; previews always have VERCEL_URL.
-  return DEFAULT_BASE;
+  if (self) return self;
+  // Local / non-Vercel smoke without VERCEL_URL.
+  return pinned && !isLiveOrigin(pinned) ? pinned : DEFAULT_BASE;
 }
 
 function previewOrigin(raw) {
@@ -126,6 +142,9 @@ function authHeaders(extra = {}, opts = {}) {
 
 async function aia(method, path, { workspace, pin, session, body, query, base, allowEnv } = {}) {
   const { headers } = authHeaders({ workspace, pin, session }, { allowEnv: allowEnv === true });
+  // Preview self-fetch: Standard Protection needs the automation bypass secret.
+  const bypass = clean(process.env.VERCEL_AUTOMATION_BYPASS_SECRET);
+  if (bypass) headers["x-vercel-protection-bypass"] = bypass;
   const url = new URL(baseUrl(base, { allowEnvBase: allowEnv === true }) + path);
   if (query && typeof query === "object") {
     for (const [k, v] of Object.entries(query)) {
@@ -264,7 +283,8 @@ const TOOLS = [
   },
   {
     name: "aia_ship",
-    description: "Owner-ship a card (POST /api/jobs action=ship). Confirm with the owner first.",
+    description:
+      "Owner-ship a card (POST /api/jobs action=ship). Local stdio only. Hosted Grok Bot connector refuses this — tap Yes on the desk.",
     inputSchema: {
       type: "object",
       properties: {
@@ -280,7 +300,8 @@ const TOOLS = [
   },
   {
     name: "aia_kill",
-    description: "Kill a card. Requires confirm=true after explicit owner approval.",
+    description:
+      "Kill a card. Local stdio only (confirm=true). Hosted Grok Bot connector refuses this — tap Kill on the desk.",
     inputSchema: {
       type: "object",
       properties: {
@@ -387,12 +408,29 @@ function mergeAuth(args, ctx) {
     base: clean(ctx && ctx.base),
     // Hosted MCP must set allowEnv:false. Default false so public callers never inherit deploy env.
     allowEnv: !!(ctx && ctx.allowEnv === true),
+    hosted: !!(ctx && ctx.hosted === true),
   };
+}
+
+function toolsFor(ctx) {
+  // Hosted Grok Bot: draft/capture/qualify only. Ship/Kill stay on the desk UI.
+  if (ctx && ctx.hosted === true) {
+    return TOOLS.filter((t) => t.name !== "aia_ship" && t.name !== "aia_kill");
+  }
+  return TOOLS;
 }
 
 async function callTool(name, args, ctx) {
   const auth = mergeAuth(args || {}, ctx || {});
   try {
+    if (auth.hosted && (name === "aia_ship" || name === "aia_kill")) {
+      return fail(
+        new Error(
+          name +
+            " is blocked on the hosted Grok Bot connector. Tap Yes / Kill on the desk. Collect stays HOLD."
+        )
+      );
+    }
     switch (name) {
       case "aia_health":
         return ok(await aia("GET", "/api/health", auth));
@@ -495,7 +533,7 @@ async function callTool(name, args, ctx) {
           ok: true,
           mode: args.mode || "execute",
           status: "needs_review",
-          note: "DRAFT READY. Human Yes still required. Collect stays HOLD. Ship only via desk Yes / aia_ship.",
+          note: "DRAFT READY. Human Yes still required on the desk. Collect stays HOLD. Hosted connector never ships.",
           pack: "grok",
           aia: "grok.aia",
           job,
@@ -580,7 +618,7 @@ async function handleJsonRpc(msg, ctx) {
       };
     }
     if (method === "ping") return { id, result: {} };
-    if (method === "tools/list") return { id, result: { tools: TOOLS } };
+    if (method === "tools/list") return { id, result: { tools: toolsFor(ctx) } };
     if (method === "tools/call") {
       const result = await callTool(params && params.name, (params && params.arguments) || {}, ctx);
       return { id, result };
