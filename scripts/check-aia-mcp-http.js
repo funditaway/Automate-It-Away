@@ -276,6 +276,20 @@ async function run() {
     fail("hosted aia_ship must be blocked");
   } else ok("hosted ship blocked");
 
+  const adminBlocked = await toolsMod.callTool(
+    "aia_open_desk",
+    { workspace: "demo", action: "invite" },
+    { hosted: true, allowEnv: false, workspace: "demo", pin: "1234" }
+  );
+  if (!adminBlocked.isError || !/blocked on the hosted/i.test(JSON.stringify(adminBlocked))) {
+    fail("hosted aia_open_desk admin action must be blocked");
+  } else ok("hosted open_desk admin blocked");
+
+  const hostedOpen = toolsMod.toolsFor({ hosted: true }).find((t) => t.name === "aia_open_desk");
+  if (!hostedOpen || (hostedOpen.inputSchema.properties && hostedOpen.inputSchema.properties.action)) {
+    fail("hosted tools/list aia_open_desk must omit action");
+  } else ok("hosted open_desk schema omits action");
+
   if (failed) {
     console.error("check-aia-mcp-http: FAIL", failed);
     process.exit(1);

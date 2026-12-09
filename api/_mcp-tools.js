@@ -215,14 +215,15 @@ const TOOLS = [
   },
   {
     name: "aia_open_desk",
-    description: "Open or create a desk session (POST /api/auth).",
+    description:
+      "Open a desk session (POST /api/auth). Hosted Grok Bot allows only open/login — never invite/remove/password/approve/create or other owner admin actions.",
     inputSchema: {
       type: "object",
       properties: {
         workspace: { type: "string" },
         pin: { type: "string" },
         name: { type: "string" },
-        action: { type: "string" },
+        action: { type: "string", description: "Local stdio may pass auth actions. Hosted connector only accepts open or login." },
       },
       required: ["workspace"],
       additionalProperties: false,
@@ -412,10 +413,22 @@ function mergeAuth(args, ctx) {
   };
 }
 
+const HOSTED_OPEN_DESK_ACTIONS = new Set(["", "open", "login"]);
+
 function toolsFor(ctx) {
   // Hosted Grok Bot: draft/capture/qualify only. Ship/Kill stay on the desk UI.
   if (ctx && ctx.hosted === true) {
-    return TOOLS.filter((t) => t.name !== "aia_ship" && t.name !== "aia_kill");
+    return TOOLS.filter((t) => t.name !== "aia_ship" && t.name !== "aia_kill").map((t) => {
+      if (t.name !== "aia_open_desk") return t;
+      const properties = { ...t.inputSchema.properties };
+      delete properties.action;
+      return {
+        ...t,
+        description:
+          "Open a desk session (POST /api/auth action=open). Hosted connector never runs owner admin auth actions.",
+        inputSchema: { ...t.inputSchema, properties },
+      };
+    });
   }
   return TOOLS;
 }
@@ -446,10 +459,24 @@ async function callTool(name, args, ctx) {
         const workspace = clean(args && args.workspace) || auth.workspace;
         const pin = clean(args && args.pin) || auth.pin;
         if (!workspace) return fail(new Error("aia_open_desk requires workspace (arg or X-Workspace)"));
+        const requested = clean(args && args.action).toLowerCase();
+        if (auth.hosted) {
+          // Owner admin switches (invite/remove/password/…) stay on the desk /admin UI.
+          if (requested && !HOSTED_OPEN_DESK_ACTIONS.has(requested)) {
+            return fail(
+              new Error(
+                "aia_open_desk action='" +
+                  requested +
+                  "' is blocked on the hosted Grok Bot connector. Use the desk UI for owner admin."
+              )
+            );
+          }
+        }
         const body = { workspace };
         if (pin) body.pin = pin;
-        if (args.name) body.name = args.name;
-        if (args.action) body.action = args.action;
+        if (args.name) body.name = String(args.name).trim().slice(0, 80);
+        if (auth.hosted) body.action = requested === "login" ? "login" : "open";
+        else if (requested) body.action = requested;
         return ok(await aia("POST", "/api/auth", { ...auth, workspace, pin, body }));
       }
       case "aia_list_jobs": {
@@ -636,6 +663,7 @@ module.exports = {
   DEFAULT_BASE,
   compactJob,
   callTool,
+  toolsFor,
   handleJsonRpc,
   authHeaders,
   baseUrl,
