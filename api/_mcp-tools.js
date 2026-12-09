@@ -425,7 +425,7 @@ function toolsFor(ctx) {
       return {
         ...t,
         description:
-          "Open a desk session (POST /api/auth action=open). Hosted connector never runs owner admin auth actions.",
+          "Open a desk session (POST /api/auth action=login with workspace + pin). Hosted connector never runs owner admin auth actions.",
         inputSchema: { ...t.inputSchema, properties },
       };
     });
@@ -475,8 +475,11 @@ async function callTool(name, args, ctx) {
         const body = { workspace };
         if (pin) body.pin = pin;
         if (args.name) body.name = String(args.name).trim().slice(0, 80);
-        if (auth.hosted) body.action = requested === "login" ? "login" : "open";
+        // /api/auth "open" reads slug|biz|name (create-or-sign-in), not workspace.
+        // Always use "login" so required workspace + pin actually open that desk.
+        if (auth.hosted) body.action = "login";
         else if (requested) body.action = requested;
+        else body.action = "login";
         return ok(await aia("POST", "/api/auth", { ...auth, workspace, pin, body }));
       }
       case "aia_list_jobs": {
