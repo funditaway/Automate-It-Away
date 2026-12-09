@@ -551,12 +551,12 @@
     },
     {
       "name": "automate-it-away",
-      "description": "AIA 🤖 - Automate It Away desks for Grok Bot / Grok Build: run queue jobs to Draft Ready (one job per reply), capture exceptions, qualify work, and prepare owner Yes/Stop via MCP + skills. Hosted connector https://automateitaway.com/mcp. Desk AIs draft only; Collect stays HOLD.",
+      "description": "AIA \ud83e\udd16 - Automate It Away desks for Grok Bot / Grok Build: run queue jobs to Draft Ready (one job per reply), capture exceptions, qualify work, and prepare owner Yes/Stop via MCP + skills. Hosted connector https://automateitaway.com/mcp. Desk AIs draft only; Collect stays HOLD.",
       "category": "productivity",
       "source": {
         "source": "url",
         "url": "https://github.com/funditaway/Automate-It-Away.git",
-        "sha": "21a1a0864ef99d9ea2945b674ba16e3c5cef59cc",
+        "sha": "f5412c01df47220e8c9a325a5155c0a1bcabfd83",
         "path": "plugins/automate-it-away"
       },
       "homepage": "https://automateitaway.com",
