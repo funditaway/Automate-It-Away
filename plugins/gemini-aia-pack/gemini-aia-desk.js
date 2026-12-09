@@ -78,7 +78,7 @@ const INITIAL_CARDS = [
     ),
     auditLog: [
       { ts: "13:10:00", event: "INGESTED_FROM_BATCH" },
-      { ts: "13:10:04", event: "GEMINI_EXECUTED (gemini-2.5-flash)" },
+      { ts: "13:10:04", event: "GEMINI_EXECUTED (gemini-4-hydrogen)" },
       { ts: "13:12:30", event: "HUMAN_MARKED_DRAFT_READY" },
     ],
   },
@@ -359,7 +359,7 @@ function simulateExecute(card) {
 
   const simulatedResponse = {
     cardId: card.id,
-    model: "gemini-2.5-flash",
+    model: "gemini-4-hydrogen",
     processedAt: new Date().toISOString(),
     normalizedIntent: card.cardType,
     requiresHumanGate: card.priority === "CRITICAL" || card.priority === "HIGH",

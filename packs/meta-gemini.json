@@ -7,27 +7,73 @@
   "aia": "meta-gemini.aia",
   "file": "meta-gemini.aia",
   "price": 0,
-  "version": "1.1.0-Official-Gemini-Included",
+  "version": "1.1.1-Official-Gemini-Included",
   "gemini_included": true,
   "plugin_pack": "plugins/gemini-aia-pack",
-  "blurb": "Gemini desk AIs draft beside Meta on the same cards. Human picks the draft. Collect stays HOLD. Modular runner lives in plugins/gemini-aia-pack.",
+  "blurb": "Gemini desk AIs draft beside Meta on the same cards (Interactions API, gemini-4-hydrogen). Human picks the draft. Collect stays HOLD. Modular runner + Gemini skills live in plugins/gemini-aia-pack.",
   "face": {
-    "who": { "key": "contactName", "label": "Who it is for" },
-    "what": { "key": "need", "label": "What the work is" },
-    "when": { "key": "timing", "label": "When" },
-    "where": { "key": "deskName", "label": "Which desk" },
+    "who": {
+      "key": "contactName",
+      "label": "Who it is for"
+    },
+    "what": {
+      "key": "need",
+      "label": "What the work is"
+    },
+    "when": {
+      "key": "timing",
+      "label": "When"
+    },
+    "where": {
+      "key": "deskName",
+      "label": "Which desk"
+    },
     "how": "Meta + Gemini draft side-by-side. You pick. Yes / Stop / Kill stay human."
   },
-  "capture": ["drop", "call", "hook", "email"],
-  "qualify": ["fit", "which draft"],
-  "do": ["meta draft", "gemini draft"],
-  "collect": ["Collect stays HOLD"],
-  "follow": ["one nudge", "then stop"],
-  "taps": ["copy", "text", "email", "hand", "cap"],
-  "kill": ["not a fit", "duplicate", "spam"],
-  "pipes": ["webhook"],
-  "artifacts": ["dual draft card"],
-  "kinds": ["lead", "support", "content"],
+  "capture": [
+    "drop",
+    "call",
+    "hook",
+    "email"
+  ],
+  "qualify": [
+    "fit",
+    "which draft"
+  ],
+  "do": [
+    "meta draft",
+    "gemini draft"
+  ],
+  "collect": [
+    "Collect stays HOLD"
+  ],
+  "follow": [
+    "one nudge",
+    "then stop"
+  ],
+  "taps": [
+    "copy",
+    "text",
+    "email",
+    "hand",
+    "cap"
+  ],
+  "kill": [
+    "not a fit",
+    "duplicate",
+    "spam"
+  ],
+  "pipes": [
+    "webhook"
+  ],
+  "artifacts": [
+    "dual draft card"
+  ],
+  "kinds": [
+    "lead",
+    "support",
+    "content"
+  ],
   "rails": [
     "Gemini included drafts only. Never Yes / Stop / pay / send.",
     "Human picks Meta or Gemini draft on the card.",
@@ -35,9 +81,24 @@
     "Collect stays HOLD until Yes + a real money pipe."
   ],
   "rules": [
-    { "text": "Draft on new work.", "when": "drop", "then": "draft", "contains": "lead" },
-    { "text": "Cap spam.", "when": "qualify", "then": "cap", "contains": "spam" },
-    { "text": "One nudge then stop.", "when": "follow", "then": "note", "contains": "nudge" }
+    {
+      "text": "Draft on new work.",
+      "when": "drop",
+      "then": "draft",
+      "contains": "lead"
+    },
+    {
+      "text": "Cap spam.",
+      "when": "qualify",
+      "then": "cap",
+      "contains": "spam"
+    },
+    {
+      "text": "One nudge then stop.",
+      "when": "follow",
+      "then": "note",
+      "contains": "nudge"
+    }
   ],
   "ais": [
     {
@@ -49,8 +110,18 @@
       "role": "Catcher",
       "does": "Fast multimodal catch reasoning. Draft only.",
       "prompt": "Gemini draft ready. I cannot send, pay, or bind.",
-      "steps": ["qualify", "do"],
-      "deny": ["send", "stop", "money", "mail", "yes", "kill"]
+      "steps": [
+        "qualify",
+        "do"
+      ],
+      "deny": [
+        "send",
+        "stop",
+        "money",
+        "mail",
+        "yes",
+        "kill"
+      ]
     },
     {
       "id": "gemini_words",
@@ -61,8 +132,18 @@
       "role": "Writer",
       "does": "Clear words draft beside Meta. DRAFT READY.",
       "prompt": "Gemini draft ready. Words only. I cannot send.",
-      "steps": ["do", "follow"],
-      "deny": ["send", "stop", "money", "mail", "yes", "kill"]
+      "steps": [
+        "do",
+        "follow"
+      ],
+      "deny": [
+        "send",
+        "stop",
+        "money",
+        "mail",
+        "yes",
+        "kill"
+      ]
     },
     {
       "id": "gemini_collect_guard",
@@ -73,17 +154,42 @@
       "role": "Rail",
       "does": "Collect HOLD reminder. Never charges.",
       "prompt": "Collect stays HOLD until Yes + a real money pipe.",
-      "steps": ["collect", "do"],
-      "deny": ["send", "stop", "money", "mail", "yes", "kill", "pay"]
+      "steps": [
+        "collect",
+        "do"
+      ],
+      "deny": [
+        "send",
+        "stop",
+        "money",
+        "mail",
+        "yes",
+        "kill",
+        "pay"
+      ]
     }
   ],
   "queue": {
     "badge": "Gemini",
     "family": "Meta.aia",
     "empty": "Meta + Gemini draft on the same cards. You pick. Collect stays HOLD.",
-    "chips": ["lead", "support", "content"],
-    "taps": ["copy", "text", "email", "hand", "cap"],
-    "never": ["send", "stop", "pay"]
+    "chips": [
+      "lead",
+      "support",
+      "content"
+    ],
+    "taps": [
+      "copy",
+      "text",
+      "email",
+      "hand",
+      "cap"
+    ],
+    "never": [
+      "send",
+      "stop",
+      "pay"
+    ]
   },
   "dropHint": "Drop work for Meta + Gemini side-by-side drafts. You pick.",
   "how": {

@@ -72,6 +72,22 @@ const grok = fs.readFileSync(path.join(root, "api", "_grok.js"), "utf8");
 if (!grok.includes("gemini") || !/callGemini|generativelanguage\.googleapis\.com/.test(grok)) {
   fail("_grok.js missing Gemini draft provider");
 } else pass("Gemini draft provider");
+if (!/\/v1beta\/interactions/.test(grok)) fail("_grok.js must use Interactions API");
+else pass("Gemini Interactions API");
+const grokCompact = grok.replace(/\s+/g, " ");
+if (!/gemini:\s*\{\s*vendor:\s*"Google",\s*model:\s*"gemini-4-hydrogen"\s*\}/.test(grokCompact)) {
+  fail("_grok.js AI_PROVIDERS.gemini must default to gemini-4-hydrogen");
+} else pass("Gemini default model current");
+if (/gemini:\s*\{[^}]*model:\s*"gemini-2\.0-flash"/.test(grokCompact)) {
+  fail("_grok.js AI_PROVIDERS.gemini must not default to gemini-2.0-flash");
+} else pass("AI_PROVIDERS.gemini not gemini-2.0-flash");
+if (!/normalizeGeminiModel/.test(grok)) fail("_grok.js missing normalizeGeminiModel");
+else pass("normalizeGeminiModel present");
+if (!/interactionFailed/.test(grok)) fail("_grok.js missing interactionFailed status gate");
+else pass("interactionFailed status gate");
+if (!/-tts/.test(grok) || !/flash-lite/i.test(grok)) {
+  fail("_grok.js normalizeGeminiModel must preserve TTS / map flash-lite");
+} else pass("normalizeGeminiModel handles TTS and flash-lite");
 
 const connections = fs.readFileSync(path.join(root, "api", "connections.js"), "utf8");
 if (!connections.includes("gemini:") && !connections.includes("gemini ")) fail("connections.js missing gemini AI provider");

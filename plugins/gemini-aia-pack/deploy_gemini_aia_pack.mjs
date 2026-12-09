@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 /**
  * Gemini AIA Pack card runner.
- * Uses Generative Language API via fetch. Optional @google/genai if installed.
+ * Interactions API via fetch (POST /v1beta/interactions). Dry-run without a key.
  * Desk AIs draft only. Never Yes / Stop / pay / send.
+ *
+ * Models follow google-gemini/gemini-skills (vendored under ./skills).
+ * Deprecated generateContent / gemini-2.x are not used for new calls.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,6 +13,39 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = __dirname
+const DEFAULT_MODEL = 'gemini-4-hydrogen'
+const API_REVISION = '2026-05-20'
+
+/** Map deprecated / persisted model ids onto Interactions-ready defaults. */
+function normalizeGeminiModel(model) {
+  const raw = String(model || '').trim()
+  if (!raw) return DEFAULT_MODEL
+  // Keep specialty / current non-text models untouched (TTS, Live, Omni, image, etc.).
+  if (/-tts|-live|-image|omni|nano-banana|embedding|decision|genie|transcribe|lyria/i.test(raw)) {
+    return raw
+  }
+  if (/^gemini-4-/i.test(raw) || /^gemini-3\.5-flash-lite$/i.test(raw)) return raw
+  // Deprecated lite → latest flash-lite (including gemini-2.0-flash-lite).
+  if (/flash-lite/i.test(raw) && /^gemini-(?:1\.5|2\.0|2\.5|3\.1)/i.test(raw)) {
+    return 'gemini-3.5-flash-lite'
+  }
+  // Deprecated pro → neon (versioned / preview / exp included).
+  if (/^gemini-(?:2\.0-pro|2\.5-pro|3\.1-pro)/i.test(raw)) return 'gemini-4-neon'
+  // Deprecated text flash families, including versioned / preview / exp / dated suffixes.
+  if (/^gemini-1\.5/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-2\.0/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-2\.5-flash/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-3-flash/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-3\.[5-8]-flash(?!-lite)/i.test(raw)) return DEFAULT_MODEL
+  return raw
+}
+
+function interactionFailed(data) {
+  if (!data || typeof data !== 'object') return 'empty-interaction'
+  const status = String(data.status || '').toLowerCase()
+  if (!status || status === 'completed' || status === 'succeeded' || status === 'ok') return ''
+  return String((data.error && (data.error.message || data.error)) || 'status-' + status)
+}
 
 function readJson(rel) {
   return JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'))
@@ -79,22 +115,35 @@ function dryRunOutput(cardId, input) {
   ].join('\n')
 }
 
-async function callGeminiGenerate({ model, system, user, temperature, apiKey }) {
-  const url =
-    'https://generativelanguage.googleapis.com/v1beta/models/' +
-    encodeURIComponent(model) +
-    ':generateContent?key=' +
-    encodeURIComponent(apiKey)
+/** Extract final text from an Interactions API resource. */
+function interactionText(data) {
+  if (!data || typeof data !== 'object') return ''
+  if (typeof data.output_text === 'string' && data.output_text) return data.output_text
+  const steps = Array.isArray(data.steps) ? data.steps : []
+  const texts = []
+  for (const step of steps) {
+    if (!step || step.type !== 'model_output' || !Array.isArray(step.content)) continue
+    for (const part of step.content) {
+      if (part && part.type === 'text' && part.text) texts.push(part.text)
+    }
+  }
+  return texts.join('\n')
+}
+
+async function callGeminiInteraction({ model, system, user, apiKey }) {
+  const url = 'https://generativelanguage.googleapis.com/v1beta/interactions'
   const r = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+      'Api-Revision': API_REVISION,
+    },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts: [{ text: user }] }],
-      generationConfig: {
-        temperature: temperature ?? 0.2,
-        maxOutputTokens: 700,
-      },
+      model: normalizeGeminiModel(model),
+      input: user,
+      system_instruction: system,
+      store: false,
     }),
     signal:
       typeof AbortSignal !== 'undefined' && AbortSignal.timeout
@@ -106,14 +155,10 @@ async function callGeminiGenerate({ model, system, user, temperature, apiKey }) 
     const msg = (data.error && data.error.message) || 'http-' + r.status
     throw new Error(String(msg))
   }
-  const parts =
-    data.candidates &&
-    data.candidates[0] &&
-    data.candidates[0].content &&
-    data.candidates[0].content.parts
-  const text = Array.isArray(parts)
-    ? parts.map((p) => p && p.text).filter(Boolean).join('\n')
-    : ''
+  const failed = interactionFailed(data)
+  if (failed) throw new Error(String(failed))
+  const text = interactionText(data)
+  if (!text) throw new Error('empty-interaction-output')
   return text
 }
 
@@ -123,7 +168,9 @@ async function callGeminiGenerate({ model, system, user, temperature, apiKey }) 
 export async function runGeminiCard(cardId, opts = {}) {
   const card = cardOf(cardId)
   const manifest = loadManifest()
-  const model = card.model || manifest.provider.default_model || 'gemini-2.0-flash'
+  const model = normalizeGeminiModel(
+    card.model || manifest.provider.default_model || DEFAULT_MODEL,
+  )
   const system = loadSystemPrompt()
   const focus = Array.isArray(card.prompt_focus) ? card.prompt_focus.join('\n') : ''
   const user = [
@@ -146,18 +193,18 @@ export async function runGeminiCard(cardId, opts = {}) {
       output: dryRunOutput(cardId, opts),
       model_used: model,
       dry_run: true,
+      api: 'interactions',
       note: apiKey ? 'dry_run forced' : 'missing ' + envName + '; dry-run fixture used',
     }
   }
 
-  const output = await callGeminiGenerate({
+  const output = await callGeminiInteraction({
     model,
     system,
     user,
-    temperature: card.temperature,
     apiKey,
   })
-  return { ok: true, output, model_used: model, dry_run: false }
+  return { ok: true, output, model_used: model, dry_run: false, api: 'interactions' }
 }
 
 async function smoke() {
