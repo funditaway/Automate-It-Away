@@ -20,14 +20,22 @@ const API_REVISION = '2026-05-20'
 function normalizeGeminiModel(model) {
   const raw = String(model || '').trim()
   if (!raw) return DEFAULT_MODEL
-  if (/^gemini-1\.5/i.test(raw) || /^gemini-2\.0/i.test(raw)) return DEFAULT_MODEL
-  if (/^gemini-2\.5-flash-lite/i.test(raw) || /^gemini-3\.1-flash-lite$/i.test(raw)) {
+  // Keep specialty / current non-text models untouched (TTS, Live, Omni, image, etc.).
+  if (/-tts|-live|-image|omni|nano-banana|embedding|decision|genie|transcribe|lyria/i.test(raw)) {
+    return raw
+  }
+  if (/^gemini-4-/i.test(raw) || /^gemini-3\.5-flash-lite$/i.test(raw)) return raw
+  // Deprecated lite → latest flash-lite (including gemini-2.0-flash-lite).
+  if (/flash-lite/i.test(raw) && /^gemini-(?:1\.5|2\.0|2\.5|3\.1)/i.test(raw)) {
     return 'gemini-3.5-flash-lite'
   }
-  if (/^gemini-2\.5-pro/i.test(raw) || /^gemini-3\.1-pro/i.test(raw)) return 'gemini-4-neon'
-  if (/^gemini-2\.5-flash/i.test(raw)) return DEFAULT_MODEL
-  if (/^gemini-3-flash/i.test(raw)) return DEFAULT_MODEL
-  if (/^gemini-3\.[5-8]-flash(?!-lite)/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-(?:2\.5-pro|3\.1-pro)/i.test(raw)) return 'gemini-4-neon'
+  // Plain deprecated text flash models only (exact id, no specialty suffix).
+  if (/^gemini-1\.5(?:-|$)/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-2\.0-flash$/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-2\.5-flash$/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-3-flash(?:-preview)?$/i.test(raw)) return DEFAULT_MODEL
+  if (/^gemini-3\.[5-8]-flash$/i.test(raw)) return DEFAULT_MODEL
   return raw
 }
 
