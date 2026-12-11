@@ -12,6 +12,9 @@ const { execSync } = require("child_process");
 
 const root = path.join(__dirname, "..");
 const main = require("./_api-freeze").BASE; // on main; survives squash-land
+// Freeze runs this check once per api mutant. --no-mutants keeps the behavior suite and skips the
+// named self-mutants and drops, which are only needed on a direct run.
+const NQ_NO_MUTANTS = process.argv.indexOf("--no-mutants") >= 0;
 let bad = 0;
 let okN = 0;
 function fail(msg) { bad += 1; console.error("FAIL " + msg); }
@@ -130,7 +133,12 @@ else ok("npm test runs check-queue-login-ui");
 
 const apiFreeze = require("./_api-freeze").check(root);
 if (apiFreeze.ok) ok("api/ frozen vs " + apiFreeze.base.slice(0, 7) + " (blob pin)");
-else apiFreeze.problems.forEach(function (p) { fail(p); });
+else {
+  apiFreeze.problems.forEach(function (p) { fail(p); });
+  // A broken api pin is already a failure. Do not walk the Queue pages for every freeze mutant.
+  console.error("check-queue-login-ui: " + okN + " ok, " + bad + " failed");
+  process.exit(1);
+}
 
 let before = [];
 try {
@@ -1903,7 +1911,7 @@ const NQ_SOURCE_TOKENS_615 = [
 function nqUnlistedLiterals(src) {
   // Round 8: NQ_RENDER_JOINS are the approved joins; NQ_SAY_STRUCT are the two structural keys of the
   // say() table (the empty text and the bare data slot "{}").
-  const ok = new Set(NQ_VISIBLE.concat(NQ_MAIN_SHOWN, NQ_SOURCE_SHOWN, NQ_SOURCE_TOKENS, NQ_SOURCE_TOKENS_615, NQ_RENDER_JOINS, ["", "{}"]));
+  const ok = new Set(NQ_VISIBLE.concat(NQ_MAIN_SHOWN, NQ_SOURCE_SHOWN, NQ_SOURCE_TOKENS, NQ_SOURCE_TOKENS_615, NQ_RENDER_JOINS, ["", "{}", "1e-7"]));
   const out = [];
   nqLiterals(src).forEach(function (l) { if (/[A-Za-z]/.test(l.text) && !ok.has(l.text) && out.indexOf(l.text) < 0) out.push(l.text); });
   return out;
@@ -2390,11 +2398,16 @@ function nqStyleDecls(block) {
   });
   return map;
 }
-// One CSS number: ".0", "-1", "0.001", "0%", "0px", "-9999px". Null when it is not a single number.
-function nqCssNumber(raw) {
+function nqUnwrapCalc(raw) {
   const s = String(raw == null ? "" : raw).trim().toLowerCase();
+  const m = s.match(/^calc\(\s*([^)]*)\s*\)$/);
+  return m ? m[1].trim() : s;
+}
+// One CSS number, including scientific notation and calc(0): "1e-7", "0e0", ".0", "0.01px", "calc(0)".
+function nqCssNumber(raw) {
+  const s = nqUnwrapCalc(raw);
   if (!s) return null;
-  const m = s.match(/^([+-]?(?:\d+\.?\d*|\.\d+))([a-z%]*)$/);
+  const m = s.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|em|rem|%|pt|vh|vw|ex|ch|cm|mm|in|pc)?$/);
   if (!m) return null;
   const n = Number(m[1]);
   if (!isFinite(n)) return null;
@@ -2409,6 +2422,26 @@ function nqOpacityHides(raw) {
 function nqLengthZero(raw) {
   const p = nqCssNumber(raw);
   return !!(p && p.n === 0);
+}
+// A font size under 1px (0, 0px, 0.01px, 0em, calc(0)) cannot be read.
+function nqFontTiny(raw) {
+  const p = nqCssNumber(raw);
+  if (!p) return false;
+  const n = Math.abs(p.n);
+  if (p.unit === "px" || p.unit === "") return n < 1;
+  if (p.unit === "em" || p.unit === "rem") return n < 0.0625;
+  if (p.unit === "%") return n < 6;
+  return n === 0;
+}
+function nqScalePartsHide(raw) {
+  const parts = nqUnwrapCalc(raw).split(/[\s,]+/).filter(Boolean);
+  if (!parts.length) return false;
+  return parts.some(function (part) {
+    const p = nqCssNumber(part);
+    if (!p || (p.unit && p.unit !== "%")) return false;
+    const n = p.unit === "%" ? p.n / 100 : p.n;
+    return Math.abs(n) < 0.5;
+  });
 }
 function nqOffscreen(raw) {
   const p = nqCssNumber(raw);
@@ -2460,6 +2493,11 @@ function nqTransformHides(raw) {
     const parts = m[1].split(",");
     for (let i = 0; i < parts.length; i++) if (nqOffscreen(parts[i])) return true;
   }
+  const matrix = /matrix\(\s*([^)]*)\)/g;
+  while ((m = matrix.exec(s))) {
+    const parts = m[1].split(",").map(nqCssNumber);
+    if (parts.length >= 4 && parts[0] && parts[3] && Math.abs(parts[0].n) < 0.05 && Math.abs(parts[3].n) < 0.05) return true;
+  }
   return false;
 }
 function nqClipHides(raw) {
@@ -2488,14 +2526,19 @@ function nqHideReasonFromDecls(map) {
   if (map.visibility === "hidden" || map.visibility === "collapse") return "visibility:" + map.visibility;
   if (map["content-visibility"] === "hidden") return "content-visibility:hidden";
   if (map.opacity != null && map.opacity !== "" && nqOpacityHides(map.opacity)) return "opacity:" + map.opacity;
+  if (map.zoom != null && map.zoom !== "" && map.zoom !== "normal" && nqOpacityHides(map.zoom)) return "zoom:" + map.zoom;
+  if (map.scale != null && map.scale !== "" && map.scale !== "none" && nqScalePartsHide(map.scale)) return "scale:" + map.scale;
   if (map.filter && nqFilterHides(map.filter)) return "filter:opacity(0)";
   if (map.color && nqColorHides(map.color)) return "color:transparent";
-  if (map["font-size"] && nqLengthZero(map["font-size"])) return "font-size:0";
+  const fill = map["-webkit-text-fill-color"] || map["webkit-text-fill-color"];
+  if (fill && nqColorHides(fill)) return "webkit-text-fill-color";
+  if (map["font-size"] && nqFontTiny(map["font-size"])) return "font-size:0";
   if (nqBoxClipped(map)) return "clipped box";
   if (map.transform && nqTransformHides(map.transform)) return "transform";
+  if (map.translate && map.translate !== "none" && String(map.translate).trim().toLowerCase().split(/[\s,]+/).some(nqOffscreen)) return "translate";
   if (map["clip-path"] && nqClipHides(map["clip-path"])) return "clip-path";
   if (map.clip && nqClipHides(map.clip)) return "clip";
-  if (nqOffscreen(map.left) || nqOffscreen(map.top) || nqOffscreen(map["text-indent"])) return "off-screen";
+  if (nqOffscreen(map.left) || nqOffscreen(map.top) || nqOffscreen(map["text-indent"]) || nqOffscreen(map["margin-left"]) || nqOffscreen(map["margin-top"])) return "off-screen";
   return "";
 }
 function nqElInlineMap(el) {
@@ -4442,6 +4485,10 @@ const NQ_MUTANTS = [
   ["V41 rgb slash alpha 0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.color = \"rgb(0 0 0 / 0)\";\n    row.replaceChildren();\n"],
   ["V42 shown error font-size 0", "queue-login.js", "      err.hidden = false;\n", "      err.hidden = false;\n      err.style.fontSize = \"0\";\n"],
   ["V43 name form opacity .0", "queue-login.js", "    wrap.id = \"queue-named-sheet\";\n", "    wrap.id = \"queue-named-sheet\";\n    wrap.style.opacity = \".0\";\n"],
+  ["V44 scale property 0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.scale = \"0\";\n    row.replaceChildren();\n"],
+  ["V45 opacity 1e-7", "queue-login.js", "    row.replaceChildren();\n", "    row.style.opacity = \"1e-7\";\n    row.replaceChildren();\n"],
+  ["V46 webkit text fill #0000", "queue-login.js", "    row.replaceChildren();\n", "    row.style.webkitTextFillColor = \"#0000\";\n    row.replaceChildren();\n"],
+  ["V47 zoom .01", "queue-login.js", "    row.replaceChildren();\n", "    row.style.zoom = \".01\";\n    row.replaceChildren();\n"],
   ["AM3 phone row cleared before the save answers", "queue-login.js", "      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });\n", "      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}\n      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });\n"],
   ["AM4 a 200 without ok:true counts as saved", "queue-login.js", "      return { ok: !!(r.ok && data && data.ok === true), status: r.status, data: data };", "      return { ok: !!(r.ok && data), status: r.status, data: data || {} };"],
   ["AM5 ok:\"true\" counts as saved", "queue-login.js", "      return { ok: !!(r.ok && data && data.ok === true), status: r.status, data: data };", "      return { ok: !!(r.ok && data && data.ok), status: r.status, data: data };"],
@@ -4714,6 +4761,20 @@ function nqHideSamples() {
   want({ opacity: "-0" }, "opacity");
   want({ opacity: "0.001" }, "opacity");
   want({ opacity: "0%" }, "opacity");
+  want({ opacity: "1e-7" }, "opacity");
+  want({ opacity: "0.0000001" }, "opacity");
+  want({ opacity: "0e0" }, "opacity");
+  want({ opacity: "calc(0)" }, "opacity");
+  want({ scale: "0" }, "scale");
+  want({ scale: "0 1" }, "scale");
+  want({ zoom: ".01" }, "zoom");
+  want({ "-webkit-text-fill-color": "#0000" }, "webkit-text-fill-color");
+  want({ translate: "-9999px" }, "translate");
+  want({ "margin-left": "-9999px" }, "off-screen");
+  want({ "margin-top": "-9999px" }, "off-screen");
+  want({ transform: "matrix(0,0,0,0,0,0)" }, "transform");
+  want({ "font-size": "0.01px" }, "font-size");
+  want({ "font-size": "calc(0)" }, "font-size");
   want({ filter: "opacity(.0)" }, "filter");
   want({ filter: "opacity(0)" }, "filter");
   want({ color: "#0000" }, "color");
@@ -4746,6 +4807,10 @@ function nqHideSamples() {
   want({ "clip-path": "circle(.0)" }, "clip");
   want({ "clip-path": "inset(100%)" }, "clip");
   keep({ opacity: "1" });
+  keep({ opacity: "1e0" });
+  keep({ scale: "1" });
+  keep({ zoom: "1" });
+  keep({ transform: "matrix(1,0,0,1,0,0)" });
   keep({ opacity: "0.5" });
   keep({ color: "#fff" });
   keep({ color: "#0d6b6b" });
@@ -4810,6 +4875,10 @@ async function namedQueues() {
     if (want) { if (!e.ran.has(want)) merge(await nqGroups(m.srcs, { only: [want] })); }
     else if (!Object.keys(e.G).some(function (k) { return e.G[k].length; })) merge(await nqGroups(m.srcs, { stop: true }));
     return e.G;
+  }
+  if (NQ_NO_MUTANTS) {
+    ok("named mutants and drops skipped (--no-mutants)");
+    return;
   }
   let killed = 0;
   for (const row of NQ_MUTANTS) {
