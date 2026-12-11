@@ -1908,6 +1908,43 @@ function nqUnlistedLiterals(src) {
   nqLiterals(src).forEach(function (l) { if (/[A-Za-z]/.test(l.text) && !ok.has(l.text) && out.indexOf(l.text) < 0) out.push(l.text); });
   return out;
 }
+// idFrom stores the From line and idFromSay paints it. The two must stay the same choice, or a change
+// to only the stored line would leave the words on screen untouched.
+function nqGrabFn(src, name) {
+  const key = "function " + name + "(";
+  const i = src.indexOf(key);
+  if (i < 0) return null;
+  const b = src.indexOf("{", i);
+  if (b < 0) return null;
+  let depth = 0;
+  for (let k = b; k < src.length; k++) {
+    if (src[k] === "{") depth++;
+    else if (src[k] === "}") { depth--; if (!depth) return src.slice(b + 1, k); }
+  }
+  return null;
+}
+function nqCanonSayReturns(body) {
+  return body
+    .replace(/return sayKey\("From \{\}", \[name\]\);/g, 'return "From " + name;')
+    .replace(/return sayKey\("((?:\\.|[^"\\])*)"\);/g, 'return "$1";');
+}
+function nqLinePairFaults(src) {
+  const f = [];
+  const a = nqGrabFn(src, "idFrom");
+  const b = nqGrabFn(src, "idFromSay");
+  if (a == null || b == null) f.push("queue-login.js: From line pair: idFrom and idFromSay must both exist");
+  else if (a.replace(/\s+/g, " ").trim() !== nqCanonSayReturns(b).replace(/\s+/g, " ").trim()) f.push("queue-login.js: From line pair: the stored From line and the say() From line disagree");
+  if (src.indexOf("say(from, p.fromSay.k, p.fromSay.s);") < 0) f.push("queue-login.js: From line pair: the From line is not painted through say()");
+  if (src.indexOf("say(desk, p.deskSay.k, p.deskSay.s);") < 0) f.push("queue-login.js: desk line pair: the desk line is not painted through say()");
+  const desk = nqGrabFn(src, "deskLabelText");
+  const deskSay = nqGrabFn(src, "deskLabelSay");
+  if (!desk || !deskSay) f.push("queue-login.js: desk line pair: deskLabelText and deskLabelSay must both exist");
+  else {
+    if ((desk.match(/"Desk"/g) || []).length !== 1 || (deskSay.match(/sayKey\("Desk"\)/g) || []).length !== 1) f.push("queue-login.js: desk line pair: Desk must be the same fallback on both paths");
+    if (desk.indexOf("known.name") < 0 || deskSay.indexOf("known.name") < 0) f.push("queue-login.js: desk line pair: both paths must use the desk's name");
+  }
+  return f;
+}
 // The source-only part of N10 (no page needed): unlisted literals and the lower-case/template scan.
 function nqSourceFaults(srcs) {
   const f = [];
@@ -1917,6 +1954,7 @@ function nqSourceFaults(srcs) {
     const low = nqLowerStrings(x[1]).filter(function (t) { return NQ_SOURCE_LOWER.indexOf(t) < 0; });
     if (low.length) f.push(x[0] + " has lower-case, template or CSS-content words " + JSON.stringify(low));
   });
+  f.push.apply(f, nqLinePairFaults(srcs["queue-login.js"]));
   f.push.apply(f, nqSayScan(srcs, nqSayApproved));
   return f;
 }

@@ -445,7 +445,8 @@ function noAction(card) {
 async function suite(src, liveSyncText, timelineSrc) {
   // ---------- 1. words and allowlist ----------
   const m = src.match(/^\s*var RUNNING_STOP = "([^"]*)";$/m);
-  ok(m && m[1] === RUN_LINE, "[words] the Running Stop line is exactly \"{title}" + RUN_LINE + "\"");
+  const sheetSay = 'say(p, queueState(j) === STATE_RUNNING ? "{}. Stop closes this card. It can\'t take back anything already sent." : "{}. Nothing goes out.", [j.title || ""]);';
+  ok(m && m[1] === RUN_LINE && src.indexOf(sheetSay) >= 0 && ("{}" + m[1]) === "{}. Stop closes this card. It can't take back anything already sent.", "[words] the Stop sheet say() line is the Running line, and a Needs-you card keeps Nothing goes out");
   ok(/^\s*var PART_ACTION = "Action";$/m.test(src), "[words] the Action label is exactly \"Action\"");
   ok(src.indexOf('say(h, "Stop?");') >= 0 && src.indexOf('say(keep, "Keep the card");') >= 0 && src.indexOf('var NOTHING_CHANGED = "Nothing changed.";') >= 0, "[words] Stop?, Keep the card and Nothing changed. are reused as they are");
   const blk = allowBlock(liveSyncText);
@@ -572,8 +573,8 @@ const MUTANTS = [
   ["role check dropped", "drop", [[Q, "return !!(row && row.own === true);", "return true;"]]],
   ["Running Stop dropped", "drop", [[Q, RB, 'return { yes: false, stop: false, kill: false };']]],
   ["Running gate reaches Needs-you cards", "mutant", [[Q, "!!cardDesk(j) && queueState(j) === STATE_RUNNING) {", "!!cardDesk(j) && (queueState(j) === STATE_RUNNING || queueState(j) === STATE_NEEDS)) {"]]],
-  ["Running sheet says Nothing goes out.", "mutant", [[Q, '(queueState(j) === STATE_RUNNING ? RUNNING_STOP : ". Nothing goes out.")', '". Nothing goes out."']]],
-  ["Needs-you sheet uses the Running line", "mutant", [[Q, '(queueState(j) === STATE_RUNNING ? RUNNING_STOP : ". Nothing goes out.")', "RUNNING_STOP"]]],
+  ["Running sheet says Nothing goes out.", "mutant", [[Q, 'say(p, queueState(j) === STATE_RUNNING ? "{}. Stop closes this card. It can\'t take back anything already sent." : "{}. Nothing goes out.", [j.title || ""]);', 'say(p, "{}. Nothing goes out.", [j.title || ""]);']]],
+  ["Needs-you sheet uses the Running line", "mutant", [[Q, 'say(p, queueState(j) === STATE_RUNNING ? "{}. Stop closes this card. It can\'t take back anything already sent." : "{}. Nothing goes out.", [j.title || ""]);', 'say(p, "{}. Stop closes this card. It can\'t take back anything already sent.", [j.title || ""]);']]],
   ["Running line words changed", "mutant", [[Q, "var RUNNING_STOP = \". Stop closes this card. It can't take back anything already sent.\";", "var RUNNING_STOP = \". Stop closes this card.\";"]]],
   ["Stop fires kill on one tap", "mutant", [[Q, 'if (stopBtn) { queueStopAsk(stopBtn, "data-queue-stop"); return; }', 'if (stopBtn) { queueStopConfirm(safeCardId(stopBtn.getAttribute("data-queue-stop")), stopBtn.getAttribute("data-queue-on")); return; }']]],
   ["kill body gains a key", "mutant", [[Q, '{ action: "kill", id: id, confirm: true, whoTapped: tapName("owner") }', '{ action: "kill", id: id, confirm: true, whoTapped: tapName("owner"), reason: "Running" }']]],

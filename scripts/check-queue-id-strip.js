@@ -378,6 +378,22 @@ function strip(card) {
     texts: leafTexts(f), tags: tagsIn(f)
   };
 }
+// The screen paints the letter, kind word, From line and desk through say(). The strip signature
+// still stores the same four from idParts. If only one of those two paths changes, the words on
+// screen and the stored line disagree, and this fails.
+function stripAgrees(card, label) {
+  const s = strip(card);
+  let parts = null;
+  try { parts = JSON.parse(s && s.el ? s.el.getAttribute("data-queue-idface") : "null"); } catch (e) { parts = null; }
+  const shown = {
+    letter: s && s.letter ? s.letter : "",
+    word: s && s.word ? s.word : "",
+    from: s && s.from ? s.from : "",
+    desk: s && s.desk ? s.desk : ""
+  };
+  const sig = parts && parts.length >= 6 ? { letter: parts[2] || "", word: parts[3] || "", from: parts[4] || "", desk: parts[5] || "" } : null;
+  ok(!!sig && shown.letter === sig.letter && shown.word === sig.word && shown.from === sig.from && shown.desk === sig.desk, "[lock] the strip on screen matches the stored line (" + label + ")");
+}
 function stubAnswer(state, role) {
   const yours = role || "own";
   return (c) => {
@@ -533,6 +549,7 @@ async function suite(src, liveSyncText, timelineSrc) {
   ok(pk.articles().every((a) => idFacesIn(a).length === 1 && a.children[0] === idOf(a)), "[shape] every card has exactly one strip, as its first child");
   ok(pk.articles().every((a) => { const s = strip(a); return s && s.letter.length === 1 && /^[A-Z0-9\u00C0-\u024F]$/.test(s.letter); }), "[shape] every strip has a one-letter mark");
   ok(pk.articles().every((a) => strip(a).desk === "North"), "[desk] every strip shows the desk name");
+  pk.articles().forEach((a) => stripAgrees(a, "kinds " + (a.getAttribute("data-queue-card") || "")));
   ok(pk.articles().every((a) => strip(a).texts.every((t) => !/^(ID|Kind|ID card)\b/.test(t))), "[words] no strip shows an ID or Kind label");
   // Tint by kind group.
   KINDS.forEach(([k]) => {
@@ -593,6 +610,7 @@ async function suite(src, liveSyncText, timelineSrc) {
     const s = strip(po.article(id + "@north"));
     ok(s && s.from === WANT_FROM[id], "[from] owner " + id + ": " + (WANT_FROM[id] === null ? "no From line" : JSON.stringify(WANT_FROM[id])) + " (" + (s ? JSON.stringify(s.from) : "no strip") + ")");
   });
+  po.articles().forEach((a) => stripAgrees(a, "owner " + (a.getAttribute("data-queue-card") || "")));
   const L = (id) => (strip(po.article(id + "@north")) || {}).letter;
   ok(L("f_contact") === "S" && L("f_fromname") === "P" && L("need") === "S", "[letter] the owner's letter is the name's first letter (S, P)");
   ok(L("f_title") === "Z" && L("f_none") === "Z", "[letter] with no name, the owner's letter is the title's first letter");
@@ -621,6 +639,7 @@ async function suite(src, liveSyncText, timelineSrc) {
       const s = strip(ph.article(id + "@north"));
       ok(s && s.from === HELPER_FROM[id], "[helper] " + role + " " + id + ": " + (HELPER_FROM[id] === null ? "no From line" : JSON.stringify(HELPER_FROM[id])) + " (" + (s ? JSON.stringify(s.from) : "no strip") + ")");
     });
+    ph.articles().forEach((a) => stripAgrees(a, "helper " + role + " " + (a.getAttribute("data-queue-card") || "")));
     const all = ph.articles().map((a) => strip(a));
     ok(all.every((s) => s && s.letter === s.word.charAt(0)), "[helper] " + role + ": every letter is the kind word's first letter (" + all.filter((s) => s && s.letter !== s.word.charAt(0)).map((s) => s.letter + "/" + s.word).join(",") + ")");
     const txt = all.map((s) => (s ? s.texts.join("\n") : "")).join("\n");
@@ -646,6 +665,7 @@ async function suite(src, liveSyncText, timelineSrc) {
   const la2 = lv.article("l_a@north"), lb2 = lv.article("l_b@north"), lc2 = lv.article("l_c@north");
   const sa = strip(la2), sb = strip(lb2);
   ok(la2 === la && idOf(la2) !== ia && sa.word === "Call" && sa.from === "From Rae Fox" && sa.letter === "R" && sa.tint === "person" && idFacesIn(la2).length === 1 && la2.children[0] === idOf(la2), "[live] a changed kind and name repaint the strip in the same card (" + JSON.stringify(sa && [sa.word, sa.from, sa.letter]) + ")");
+  [la2, lb2, lc2].forEach((a) => stripAgrees(a, "live " + (a && a.getAttribute("data-queue-card") || "")));
   ok(lb2 === lb && idOf(lb2) !== ib && sb.from === "From a member" && sb.letter === "Z" && idFacesIn(lb2).length === 1, "[live] a changed From repaints the strip (" + JSON.stringify(sb && [sb.from, sb.letter]) + ")");
   const lcNext = lc2 ? lc2.children.find((c) => c.getAttribute && c.getAttribute("data-queue-next") === "1") : null;
   ok(lc2 === lc && lcNext && lcNext.textContent === "Another next line" && idOf(lc2) === ic, "[live] a card whose strip did not change keeps the same strip node while its next line repaints");
@@ -664,6 +684,7 @@ async function suite(src, liveSyncText, timelineSrc) {
   ok(ra && ra.word === "Call" && ra.from === "From Dan Price" && ra.letter === "D", "[real] the owner's own desk card: Call, From Dan Price, letter D (" + JSON.stringify(ra && [ra.word, ra.from, ra.letter]) + ")");
   ok(rb && rb.word === "Photo" && rb.from === null && rb.letter === "P" && rb.texts.join("\n").indexOf("Cora") < 0 && rb.texts.join("\n").indexOf("Prints") < 0, "[real] the helper seat's card: Photo, no From line, letter P, no Cora and no typed text (" + JSON.stringify(rb && rb.texts) + ")");
   ok(rs && rs.word === "Site" && rs.from === "From the site", "[real] a site card on the helper seat: Site, From the site");
+  r.articles().forEach((a) => stripAgrees(a, "real " + (a.getAttribute("data-queue-card") || "")));
   ok(r.calls.every((c) => allowed(c)) && !r.writes.length, "[real] only allowlisted reads and no storage write");
   ok(srv.mem() === before && srv.saves() === savesBefore, "[real] the store is not changed or saved");
   ok(!NETWORK.length, "[net] the server side made no network call");
@@ -699,12 +720,12 @@ const MUTANTS = [
   ["From line dropped for then", "drop", [[Q, "    if (from === \"then\") return \"After a Yes\";\n", ""]]],
   ["From line dropped for member", "drop", [[Q, "    if (from === \"member\") return \"From a member\";\n", ""]]],
   ["From line dropped for chat", "drop", [[Q, "    if (from === \"desk-chat\") return \"From chat\";\n", ""]]],
-  ["kind email no longer gives From email", "drop", [[Q, "from === \"email\" || key === \"email\"", "from === \"email\""]]],
+  ["kind email no longer gives From email", "drop", [[Q, "if (from === \"email\" || key === \"email\") return \"From email\";", "if (from === \"email\") return \"From email\";"]]],
   ["raw from printed when nothing fits", "mutant", [[Q, "    if (from === \"then\") return \"After a Yes\";\n    return \"\";", "    if (from === \"then\") return \"After a Yes\";\n    return from ? \"From \" + from : \"\";"]]],
   ["From line never omitted", "mutant", [[Q, "    if (from === \"then\") return \"After a Yes\";\n    return \"\";", "    if (from === \"then\") return \"After a Yes\";\n    return \"From you\";"]]],
   ["From line not built", "drop", [[Q, "    if (p.from) {\n      var from = document.createElement(\"p\");", "    if (false) {\n      var from = document.createElement(\"p\");"]]],
   ["helper sees the name (gate dropped)", "drop", [[Q, "    if (!own) return \"\";\n    var name = jobClip(j && j.contactName);", "    var name = jobClip(j && j.contactName);"]]],
-  ["helper sees From you", "mutant", [[Q, "if (own && (from === \"you\"", "if ((from === \"you\""]]],
+  ["helper sees From you", "mutant", [[Q, "if (own && (from === \"you\" || from === \"drop\" || from === \"desk\" || from === \"onboard\")) return \"From you\";", "if ((from === \"you\" || from === \"drop\" || from === \"desk\" || from === \"onboard\")) return \"From you\";"]]],
   ["helper letter from the title", "mutant", [[Q, "var letter = (own ? idLetter(name) || idLetter(j && j.title) : \"\") || idLetter(word);", "var letter = (own ? idLetter(name) : \"\") || idLetter(j && j.title) || idLetter(word);"]]],
   ["helper letter from the raw name", "mutant", [[Q, "var letter = (own ? idLetter(name) || idLetter(j && j.title) : \"\") || idLetter(word);", "var letter = idLetter(name || (j && j.contactName)) || (own ? idLetter(j && j.title) : \"\") || idLetter(word);"]]],
   ["unknown role treated as owner", "mutant", [[Q, "return !!(row && row.own === true);", "return !row || row.own === true;"]]],
@@ -715,16 +736,16 @@ const MUTANTS = [
   ["channel tag treated as a name", "mutant", [[Q, "    if (!from || /^[a-z0-9][a-z0-9-]{0,40}$/.test(from)) return \"\";", "    if (!from) return \"\";"]]],
   ["owner letter ignores the title", "mutant", [[Q, "idLetter(name) || idLetter(j && j.title) : \"\")", "idLetter(name) : \"\")"]]],
   ["name not clipped", "mutant", [[Q, "    var name = jobClip(j && j.contactName);", "    var name = jobText(j && j.contactName);"]]],
-  ["strip shows the notes", "mutant", [[Q, "    desk.textContent = p.desk;\n    info.appendChild(desk);", "    desk.textContent = p.desk;\n    info.appendChild(desk);\n    var nn = document.createElement(\"p\");\n    nn.textContent = jobClip(j.notes || j.draft);\n    if (nn.textContent) info.appendChild(nn);"]]],
+  ["strip shows the notes", "mutant", [[Q, "    say(desk, p.deskSay.k, p.deskSay.s);\n    info.appendChild(desk);", "    say(desk, p.deskSay.k, p.deskSay.s);\n    info.appendChild(desk);\n    var nn = document.createElement(\"p\");\n    nn.textContent = jobClip(j.notes || j.draft);\n    if (nn.textContent) info.appendChild(nn);"]]],
   ["strip shows the title to a helper", "mutant", [[Q, "from: idFrom(j, own, key), desk:", "from: idFrom(j, own, key) || (own ? \"\" : jobClip(j && j.title)), desk:"]]],
-  ["From line via innerHTML", "mutant", [[Q, "      from.textContent = p.from;", "      from[\"inner\" + \"HTML\"] = p.from;"]]],
-  ["kind word via innerHTML", "mutant", [[Q, "    kind.textContent = p.word;", "    kind[\"inner\" + \"HTML\"] = p.word;"]]],
-  ["name markup parsed into nodes", "mutant", [[Q, "      from.textContent = p.from;", "      from.textContent = p.from;\n      if (/<img/.test(p.from)) from.appendChild(document.createElement(\"img\"));"]]],
-  ["ID label added", "mutant", [[Q, "    kind.textContent = p.word;", "    kind.textContent = \"Kind: \" + p.word;"]]],
-  ["photo URL mapped and shown", "mutant", [[Q, "      contactName: keepStr(j.contactName),\n", "      contactName: keepStr(j.contactName),\n      photoUrl: keepStr(j.photoUrl),\n"], [Q, "    desk.textContent = p.desk;\n    info.appendChild(desk);", "    desk.textContent = p.desk;\n    info.appendChild(desk);\n    if (j.photoUrl) { var ph = document.createElement(\"p\"); ph.textContent = j.photoUrl; info.appendChild(ph); }"]]],
-  ["amount shown", "mutant", [[Q, "    desk.textContent = p.desk;\n    info.appendChild(desk);", "    desk.textContent = p.desk + (j.amount ? \" · \" + j.amount : \"\");\n    info.appendChild(desk);"]]],
-  ["desk line dropped", "drop", [[Q, "    desk.textContent = p.desk;\n    info.appendChild(desk);", "    desk.textContent = p.desk;"]]],
-  ["second Card title in the strip", "mutant", [[Q, "    desk.textContent = p.desk;\n    info.appendChild(desk);", "    desk.textContent = p.desk;\n    info.appendChild(desk);\n    var tt = document.createElement(\"p\");\n    tt.textContent = j.title || \"Card\";\n    info.appendChild(tt);"]]],
+  ["From line via innerHTML", "mutant", [[Q, "      say(from, p.fromSay.k, p.fromSay.s);", "      from[\"inner\" + \"HTML\"] = p.from;"]]],
+  ["kind word via innerHTML", "mutant", [[Q, "    say(kind, p.word);", "    kind[\"inner\" + \"HTML\"] = p.word;"]]],
+  ["name markup parsed into nodes", "mutant", [[Q, "      say(from, p.fromSay.k, p.fromSay.s);", "      say(from, p.fromSay.k, p.fromSay.s);\n      if (/<img/.test(p.from)) from.appendChild(document.createElement(\"img\"));"]]],
+  ["ID label added", "mutant", [[Q, "    say(kind, p.word);", "    kind.textContent = \"Kind: \" + p.word;"]]],
+  ["photo URL mapped and shown", "mutant", [[Q, "      contactName: keepStr(j.contactName),\n", "      contactName: keepStr(j.contactName),\n      photoUrl: keepStr(j.photoUrl),\n"], [Q, "    say(desk, p.deskSay.k, p.deskSay.s);\n    info.appendChild(desk);", "    say(desk, p.deskSay.k, p.deskSay.s);\n    info.appendChild(desk);\n    if (j.photoUrl) { var ph = document.createElement(\"p\"); ph.textContent = j.photoUrl; info.appendChild(ph); }"]]],
+  ["amount shown", "mutant", [[Q, "    say(desk, p.deskSay.k, p.deskSay.s);\n    info.appendChild(desk);", "    say(desk, \"{}\", [p.desk + (j.amount ? \" · \" + j.amount : \"\")]);\n    info.appendChild(desk);"]]],
+  ["desk line dropped", "drop", [[Q, "    say(desk, p.deskSay.k, p.deskSay.s);\n    info.appendChild(desk);", "    say(desk, p.deskSay.k, p.deskSay.s);"]]],
+  ["second Card title in the strip", "mutant", [[Q, "    say(desk, p.deskSay.k, p.deskSay.s);\n    info.appendChild(desk);", "    say(desk, p.deskSay.k, p.deskSay.s);\n    info.appendChild(desk);\n    var tt = document.createElement(\"p\");\n    tt.textContent = j.title || \"Card\";\n    info.appendChild(tt);"]]],
   ["tint groups merged", "mutant", [[Q, "form: \"paper\", photo: \"paper\"", "form: \"person\", photo: \"person\""]]],
   ["tint missing", "drop", [[Q, "    box.setAttribute(\"data-queue-tint\", p.tint);\n", ""]]],
   ["tint CSS dropped", "drop", [[Q, "      \"#queue-all-cards .queue-idface[data-queue-tint=paper]{background:var(--card,#fff);background:color-mix(in srgb,#6b4f1a 12%,var(--card,#fff))}\" +\n", ""]]],

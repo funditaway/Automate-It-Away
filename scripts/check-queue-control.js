@@ -759,7 +759,7 @@ const MUTANTS = [
   ["label doubled", "queue-login.js", '    if (state) card.appendChild(state);', '    if (state) { card.appendChild(state); card.appendChild(buildState(j)); }'],
   ["live update keeps the old line", "queue-login.js", '    if (statusEl && !wantStatus) { el.removeChild(statusEl); statusEl = null; }', '    if (false) { el.removeChild(statusEl); statusEl = null; }'],
   ["old line always built on a fresh card", "queue-login.js", '    if (meta.textContent) card.appendChild(meta);', '    meta.textContent = plainStatus(j.status); card.appendChild(meta);'],
-  ["refused tap says nothing", "queue-login.js", '    note.textContent = status ? NOTHING_CHANGED : NO_REACH;', '    note.textContent = "";'],
+  ["refused tap says nothing", "queue-login.js", '    say(note, status ? NOTHING_CHANGED : NO_REACH);', '    say(note, "");'],
   ["invented state: killed says Stopped", "queue-login.js", '    if (!open) return "";\n    if (j.awaiting', '    if (st === "killed") return "Stopped";\n    if (!open) return "";\n    if (j.awaiting'],
   ["guess on unknown: no match says Drafted", "queue-login.js", '    if (typeof j.draft === "string" && j.draft.trim()) return STATE_DRAFTED;\n    return "";', '    if (typeof j.draft === "string" && j.draft.trim()) return STATE_DRAFTED;\n    return STATE_DRAFTED;'],
   ["swap states: shipped says Running", "queue-login.js", 'if (st === "shipped") return STATE_DONE;', 'if (st === "shipped") return STATE_RUNNING;'],
