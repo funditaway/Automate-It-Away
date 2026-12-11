@@ -350,6 +350,11 @@
       title: "Status",
       body: "What is live on this desk. Orange means wait.",
       ask: "What does Status show?"
+    },
+    "more-terminals": {
+      title: "Terminals",
+      body: "This account is the master terminal. Open a terminal, then a person's desk or a project's desk, to work tasks and jobs. Yes, Stop, and Kill stay yours.",
+      ask: "What is a terminal?"
     }
   };
 
