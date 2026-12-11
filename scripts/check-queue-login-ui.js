@@ -2378,33 +2378,124 @@ function nqAddData(out, v, depth) {
   Object.keys(v).forEach(function (k) { nqAddData(out, v[k], depth + 1); });
 }
 // A declaration block hides the element when it (or an inline style) takes the words off the screen.
+// Values are parsed (numbers, units, color alpha), not matched as whole strings.
 function nqStyleDecls(block) {
   const map = {};
   String(block || "").split(";").forEach(function (part) {
     const i = part.indexOf(":");
     if (i < 0) return;
     const k = part.slice(0, i).trim().toLowerCase();
-    const v = part.slice(i + 1).trim().toLowerCase().replace(/\s*!important\s*$/i, "").replace(/\s+/g, "");
+    const v = part.slice(i + 1).trim().toLowerCase().replace(/\s*!important\s*$/i, "").trim();
     if (k) map[k] = v;
   });
   return map;
 }
-function nqZeroNum(v) { return v != null && v !== "" && /^0+(?:\.0+)?%?$/.test(String(v)); }
+// One CSS number: ".0", "-1", "0.001", "0%", "0px", "-9999px". Null when it is not a single number.
+function nqCssNumber(raw) {
+  const s = String(raw == null ? "" : raw).trim().toLowerCase();
+  if (!s) return null;
+  const m = s.match(/^([+-]?(?:\d+\.?\d*|\.\d+))([a-z%]*)$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!isFinite(n)) return null;
+  return { n: n, unit: m[2] || "" };
+}
+function nqOpacityHides(raw) {
+  const p = nqCssNumber(raw);
+  if (!p || (p.unit && p.unit !== "%")) return false;
+  const n = p.unit === "%" ? p.n / 100 : p.n;
+  return n < 0.5;
+}
+function nqLengthZero(raw) {
+  const p = nqCssNumber(raw);
+  return !!(p && p.n === 0);
+}
+function nqOffscreen(raw) {
+  const p = nqCssNumber(raw);
+  return !!(p && p.n <= -9999);
+}
+function nqColorHides(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s || s === "inherit" || s === "initial" || s === "unset" || s === "currentcolor" || s.slice(0, 4) === "var(") return false;
+  if (s === "transparent") return true;
+  if (s.charAt(0) === "#") {
+    const h = s.slice(1);
+    let a = null;
+    if (h.length === 4 && /^[0-9a-f]{4}$/.test(h)) a = parseInt(h.charAt(3) + h.charAt(3), 16) / 255;
+    else if (h.length === 8 && /^[0-9a-f]{8}$/.test(h)) a = parseInt(h.slice(6), 16) / 255;
+    return a != null && a < 0.5;
+  }
+  const m = s.match(/^(?:rgba?|hsla?)\(\s*([^)]*)\)$/);
+  if (!m) return false;
+  const inner = m[1];
+  const slash = inner.lastIndexOf("/");
+  let alpha = null;
+  if (slash >= 0) alpha = inner.slice(slash + 1);
+  else {
+    const parts = inner.split(",");
+    if (parts.length >= 4) alpha = parts[parts.length - 1];
+  }
+  return alpha != null && nqOpacityHides(alpha);
+}
+function nqFilterHides(raw) {
+  const s = String(raw || "").toLowerCase();
+  const re = /opacity\(\s*([^)]*)\)/g;
+  let m;
+  while ((m = re.exec(s))) if (nqOpacityHides(m[1])) return true;
+  return false;
+}
+function nqTransformHides(raw) {
+  const s = String(raw || "").toLowerCase();
+  let m;
+  const scale = /scale(?:3d|[xyz])?\(\s*([^)]*)\)/g;
+  while ((m = scale.exec(s))) {
+    const parts = m[1].split(",");
+    for (let i = 0; i < parts.length; i++) {
+      const p = nqCssNumber(parts[i]);
+      if (p && (p.unit === "" || p.unit === "%") && Math.abs(p.unit === "%" ? p.n / 100 : p.n) < 0.05) return true;
+    }
+  }
+  const move = /translate(?:3d|[xyz])?\(\s*([^)]*)\)/g;
+  while ((m = move.exec(s))) {
+    const parts = m[1].split(",");
+    for (let i = 0; i < parts.length; i++) if (nqOffscreen(parts[i])) return true;
+  }
+  return false;
+}
+function nqClipHides(raw) {
+  const s = String(raw || "").trim().toLowerCase().replace(/\s+/g, "");
+  if (!s || s === "none" || s === "auto") return false;
+  if (s.indexOf("inset(100%") === 0 || s === "inset(50%)" || s === "polygon()") return true;
+  const rad = s.match(/^(?:circle|ellipse)\(([^),]*)/);
+  if (rad && nqLengthZero(rad[1])) return true;
+  const rect = s.match(/^rect\(([^)]*)\)/);
+  if (rect) {
+    const parts = rect[1].split(",");
+    if (parts.length === 4 && parts.every(nqLengthZero)) return true;
+  }
+  return false;
+}
+function nqBoxClipped(map) {
+  const zero = nqLengthZero(map.height) || nqLengthZero(map.width) || nqLengthZero(map["max-height"]) || nqLengthZero(map["max-width"]);
+  if (!zero) return false;
+  const ov = [map.overflow, map["overflow-x"], map["overflow-y"]];
+  for (let i = 0; i < ov.length; i++) if (ov[i] === "hidden" || ov[i] === "clip") return true;
+  return false;
+}
 function nqHideReasonFromDecls(map) {
   if (!map) return "";
   if (map.display === "none") return "display:none";
   if (map.visibility === "hidden" || map.visibility === "collapse") return "visibility:" + map.visibility;
-  if (nqZeroNum(map.opacity)) return "opacity:0";
-  const color = map.color || "";
-  if (color === "transparent" || /(?:rgba?|hsla?)\([^)]*,0(?:\.0+)?\)/.test(color)) return "color:transparent";
-  const tf = map.transform || "";
-  if (/scale(?:3d|[xy])?\(([^)]*)\)/.test(tf)) {
-    const nums = tf.match(/scale(?:3d|[xy])?\(([^)]*)\)/)[1].split(",");
-    if (nums.some(nqZeroNum)) return "transform:scale(0)";
-  }
-  if (/^matrix\(0(?:\.0+)?,0(?:\.0+)?,/.test(tf)) return "transform:scale(0)";
-  const clip = map["clip-path"] || "";
-  if (clip && clip !== "none" && (/inset\(100%/.test(clip) || /inset\(50%\)/.test(clip) || /circle\(0/.test(clip) || /ellipse\(0/.test(clip) || clip === "polygon()")) return "clip-path";
+  if (map["content-visibility"] === "hidden") return "content-visibility:hidden";
+  if (map.opacity != null && map.opacity !== "" && nqOpacityHides(map.opacity)) return "opacity:" + map.opacity;
+  if (map.filter && nqFilterHides(map.filter)) return "filter:opacity(0)";
+  if (map.color && nqColorHides(map.color)) return "color:transparent";
+  if (map["font-size"] && nqLengthZero(map["font-size"])) return "font-size:0";
+  if (nqBoxClipped(map)) return "clipped box";
+  if (map.transform && nqTransformHides(map.transform)) return "transform";
+  if (map["clip-path"] && nqClipHides(map["clip-path"])) return "clip-path";
+  if (map.clip && nqClipHides(map.clip)) return "clip";
+  if (nqOffscreen(map.left) || nqOffscreen(map.top) || nqOffscreen(map["text-indent"])) return "off-screen";
   return "";
 }
 function nqElInlineMap(el) {
@@ -2413,12 +2504,14 @@ function nqElInlineMap(el) {
   if (attr) Object.assign(map, nqStyleDecls(attr));
   const st = el.style;
   if (st && typeof st === "object") {
-    Object.keys(st).forEach(function (k) {
-      if (st[k] == null || st[k] === "") return;
+    const keys = Object.keys(st);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (st[k] == null || st[k] === "") continue;
       const key = String(k).replace(/[A-Z]/g, function (c) { return "-" + c.toLowerCase(); }).toLowerCase();
       if (key === "css-text") Object.assign(map, nqStyleDecls(st[k]));
-      else map[key] = String(st[k]).trim().toLowerCase().replace(/\s+/g, "");
-    });
+      else map[key] = String(st[k]).trim().toLowerCase();
+    }
   }
   return map;
 }
@@ -2461,6 +2554,7 @@ function nqSimpleSelMatch(el, sel) {
 function nqNodeHideReason(el, rules) {
   if (!el || !el.tagName || el.__isText) return "";
   if (el.hidden || (el.getAttribute && el.getAttribute("hidden") !== null)) return "hidden";
+  if (el.inert === true || (el.getAttribute && el.getAttribute("inert") !== null)) return "inert";
   const aria = el.getAttribute && el.getAttribute("aria-hidden");
   if (aria != null && /^true$/i.test(String(aria).trim())) return "aria-hidden";
   const map = {};
@@ -4324,6 +4418,30 @@ const NQ_MUTANTS = [
   ["D17 account queues row scale 0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.transform = String.fromCharCode(115, 99, 97, 108, 101) + \"(0)\";\n    row.replaceChildren();\n"],
   ["D18 account queues row clip-path", "queue-login.js", "    row.replaceChildren();\n", "    row.style.clipPath = String.fromCharCode(105, 110, 115, 101, 116) + \"(100%)\";\n    row.replaceChildren();\n"],
   ["D19 account queues row hidden attribute", "queue-login.js", "    row.replaceChildren();\n", "    row.hidden = true;\n    row.replaceChildren();\n"],
+  ["V20 opacity .0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.opacity = \".0\";\n    row.replaceChildren();\n"],
+  ["V21 opacity -1", "queue-login.js", "    row.replaceChildren();\n", "    row.style.opacity = \"-1\";\n    row.replaceChildren();\n"],
+  ["V22 opacity -0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.opacity = \"-0\";\n    row.replaceChildren();\n"],
+  ["V23 opacity 0.001", "queue-login.js", "    row.replaceChildren();\n", "    row.style.opacity = \"0.001\";\n    row.replaceChildren();\n"],
+  ["V24 opacity 0%", "queue-login.js", "    row.replaceChildren();\n", "    row.style.opacity = \"0%\";\n    row.replaceChildren();\n"],
+  ["V25 parent opacity .0", "queue-login.js", "    row.replaceChildren();\n", "    if (row.parentNode) row.parentNode.style.opacity = \".0\";\n    row.replaceChildren();\n"],
+  ["V26 child button opacity .0", "queue-login.js", "    b.type = \"button\";\n    b.setAttribute(attr, value);", "    b.type = \"button\";\n    b.style.opacity = \".0\";\n    b.setAttribute(attr, value);"],
+  ["V27 color #0000", "queue-login.js", "    row.replaceChildren();\n", "    row.style.color = \"#0000\";\n    row.replaceChildren();\n"],
+  ["V28 color #00000000", "queue-login.js", "    row.replaceChildren();\n", "    row.style.color = \"#00000000\";\n    row.replaceChildren();\n"],
+  ["V29 font-size 0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.fontSize = \"0\";\n    row.replaceChildren();\n"],
+  ["V30 font-size 0px", "queue-login.js", "    row.replaceChildren();\n", "    row.style.fontSize = \"0px\";\n    row.replaceChildren();\n"],
+  ["V31 font-size 0em", "queue-login.js", "    row.replaceChildren();\n", "    row.style.fontSize = \"0em\";\n    row.replaceChildren();\n"],
+  ["V32 font-size 0rem", "queue-login.js", "    row.replaceChildren();\n", "    row.style.fontSize = \"0rem\";\n    row.replaceChildren();\n"],
+  ["V33 zero height and overflow hidden", "queue-login.js", "    row.replaceChildren();\n", "    row.style.height = \"0\";\n    row.style.overflow = \"hidden\";\n    row.replaceChildren();\n"],
+  ["V34 content-visibility hidden", "queue-login.js", "    row.replaceChildren();\n", "    row.style.contentVisibility = \"hidden\";\n    row.replaceChildren();\n"],
+  ["V35 off-screen left", "queue-login.js", "    row.replaceChildren();\n", "    row.style.left = \"-9999px\";\n    row.replaceChildren();\n"],
+  ["V36 off-screen text-indent", "queue-login.js", "    row.replaceChildren();\n", "    row.style.textIndent = \"-9999px\";\n    row.replaceChildren();\n"],
+  ["V37 inert row", "queue-login.js", "    row.replaceChildren();\n", "    row.inert = true;\n    row.replaceChildren();\n"],
+  ["V38 filter opacity(.0)", "queue-login.js", "    row.replaceChildren();\n", "    row.style.filter = \"opacity(.0)\";\n    row.replaceChildren();\n"],
+  ["V39 scale(.0)", "queue-login.js", "    row.replaceChildren();\n", "    row.style.transform = \"scale(.0)\";\n    row.replaceChildren();\n"],
+  ["V40 rgba alpha 0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.color = \"rgba(0,0,0,0)\";\n    row.replaceChildren();\n"],
+  ["V41 rgb slash alpha 0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.color = \"rgb(0 0 0 / 0)\";\n    row.replaceChildren();\n"],
+  ["V42 shown error font-size 0", "queue-login.js", "      err.hidden = false;\n", "      err.hidden = false;\n      err.style.fontSize = \"0\";\n"],
+  ["V43 name form opacity .0", "queue-login.js", "    wrap.id = \"queue-named-sheet\";\n", "    wrap.id = \"queue-named-sheet\";\n    wrap.style.opacity = \".0\";\n"],
   ["AM3 phone row cleared before the save answers", "queue-login.js", "      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });\n", "      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}\n      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });\n"],
   ["AM4 a 200 without ok:true counts as saved", "queue-login.js", "      return { ok: !!(r.ok && data && data.ok === true), status: r.status, data: data };", "      return { ok: !!(r.ok && data), status: r.status, data: data || {} };"],
   ["AM5 ok:\"true\" counts as saved", "queue-login.js", "      return { ok: !!(r.ok && data && data.ok === true), status: r.status, data: data };", "      return { ok: !!(r.ok && data && data.ok), status: r.status, data: data };"],
@@ -4584,7 +4702,68 @@ const NQ_DROPS = [
   ["H25 5 queues: approved strings recombined (state sweep)", "queue-login.js", [["    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));", "    if (openQueue) row.appendChild(namedButton(\"data-queue-forget\", openQueue.id, NAME_FORGET));\n    if (acctQueues && acctQueues.length === 5) { var h5 = document.createElement(\"p\"); h5.textContent = NAME_SAVE + \" \" + NAME_FORGET; row.appendChild(h5); }"]], null, "S1"]
 ];
 
+function nqHideSamples() {
+  const bad = [];
+  function want(map, part) {
+    const why = nqHideReasonFromDecls(map);
+    if (why.indexOf(part) < 0) bad.push(JSON.stringify(map) + " -> " + why);
+  }
+  function keep(map) { if (nqHideReasonFromDecls(map)) bad.push("false hide " + JSON.stringify(map)); }
+  want({ opacity: ".0" }, "opacity");
+  want({ opacity: "-1" }, "opacity");
+  want({ opacity: "-0" }, "opacity");
+  want({ opacity: "0.001" }, "opacity");
+  want({ opacity: "0%" }, "opacity");
+  want({ filter: "opacity(.0)" }, "filter");
+  want({ filter: "opacity(0)" }, "filter");
+  want({ color: "#0000" }, "color");
+  want({ color: "#00000000" }, "color");
+  want({ color: "rgba(0, 0, 0, 0)" }, "color");
+  want({ color: "hsla(0, 0%, 0%, 0)" }, "color");
+  want({ color: "rgb(0 0 0 / 0)" }, "color");
+  want({ color: "hsl(0 0% 0% / 0)" }, "color");
+  want({ color: "transparent" }, "color");
+  want({ "font-size": "0" }, "font-size");
+  want({ "font-size": "0px" }, "font-size");
+  want({ "font-size": "0em" }, "font-size");
+  want({ "font-size": "0rem" }, "font-size");
+  want({ "font-size": "0%" }, "font-size");
+  want({ height: "0", overflow: "hidden" }, "box");
+  want({ width: "0px", "overflow-y": "clip" }, "box");
+  want({ "max-height": "0", overflow: "hidden" }, "box");
+  want({ "max-width": "0%", "overflow-x": "clip" }, "box");
+  want({ "content-visibility": "hidden" }, "content-visibility");
+  want({ visibility: "collapse" }, "visibility");
+  want({ display: "none" }, "display");
+  want({ transform: "scale(.0)" }, "transform");
+  want({ transform: "scaleX(0)" }, "transform");
+  want({ transform: "scaleY(0)" }, "transform");
+  want({ transform: "translateX(-9999px)" }, "transform");
+  want({ left: "-9999px" }, "off-screen");
+  want({ top: "-9999px" }, "off-screen");
+  want({ "text-indent": "-9999px" }, "off-screen");
+  want({ "clip-path": "circle(0)" }, "clip");
+  want({ "clip-path": "circle(.0)" }, "clip");
+  want({ "clip-path": "inset(100%)" }, "clip");
+  keep({ opacity: "1" });
+  keep({ opacity: "0.5" });
+  keep({ color: "#fff" });
+  keep({ color: "#0d6b6b" });
+  keep({ color: "inherit" });
+  keep({ color: "var(--muted,#5c6b73)" });
+  keep({ "font-size": "13px" });
+  keep({ "font-size": "1.05rem" });
+  keep({ width: "100%" });
+  keep({ height: "0" });
+  keep({ display: "flex" });
+  keep({ transform: "scale(1)" });
+  keep({ "content-visibility": "auto" });
+  return bad;
+}
 async function namedQueues() {
+  const hideBad = nqHideSamples();
+  if (hideBad.length) fail("css hide parser " + hideBad.slice(0, 4).join("; "));
+  else ok("css hide parser reads opacity, color, size, clip, and off-screen values");
   const srcs = { "desk-switch.js": read("desk-switch.js"), "queue-login.js": read("queue-login.js") };
   const live = await nqGroups(srcs);
   const groups = NQ_GROUPS;
