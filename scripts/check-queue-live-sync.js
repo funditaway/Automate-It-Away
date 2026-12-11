@@ -256,6 +256,7 @@ function allowedLiveCall(c) {
   }
   if (u.indexOf("/api/jobs?desks=all") >= 0) return method === "GET";
   if (u.indexOf("/api/jobs?workspace=") >= 0) return method === "GET";
+  if (u === "/api/queues") return method === "GET";
   return false;
 }
 
@@ -503,6 +504,8 @@ const MUTANTS = [
     ["var LIVE_NOW = \"Updated just now\";", "var LIVE_NOW = \"Poll finished\";"]
   ]],
   ["Yes/Stop/Kill labels changed", [["writeScroll(pos);\n    return true;\n  }", "writeScroll(pos);\n    var y = document.getElementById(\"q-yes-fixture\"); if (y) y.textContent = \"Ok\";\n    var s = document.getElementById(\"q-stop-fixture\"); if (s) s.textContent = \"Halt\";\n    var k = document.getElementById(\"q-kill-fixture\"); if (k) k.textContent = \"End\";\n    return true;\n  }"]]],
+  ["live tick also reads another new path (/api/queues/all)", [["if (live && signedIn()) {\n      var listed = await loadMine();", "if (live && signedIn()) {\n      try { await fetch(\"/api/queues/all\"); } catch (e) {}\n      var listed = await loadMine();"]]],
+  ["live tick posts to /api/queues", [["if (live && signedIn()) {\n      var listed = await loadMine();", "if (live && signedIn()) {\n      try { await fetch(\"/api/queues\", { method: \"POST\", body: \"{}\" }); } catch (e) {}\n      var listed = await loadMine();"]]],
   ["live tick also reads /api/health", [["if (live && signedIn()) {\n      var listed = await loadMine();", "if (live && signedIn()) {\n      try { await fetch(\"/api/health\"); } catch (e) {}\n      var listed = await loadMine();"]]],
   ["all-desks read uses POST", [["var r = await fetch(\"/api/jobs?desks=all\", {\n        headers: { \"Accept\": \"application/json\", \"X-Session\": tok },", "var r = await fetch(\"/api/jobs?desks=all\", {\n        method: \"POST\",\n        headers: { \"Accept\": \"application/json\", \"X-Session\": tok },"]]],
   ["backoff cap is 20s", [["var LIVE_BACKOFF_MAX_MS = 120000;", "var LIVE_BACKOFF_MAX_MS = 20000;"]]],
@@ -532,6 +535,12 @@ function staticChecks() {
   ok(require("./_desk-html-pin").check(root), "desk.html matches its byte and SHA-256 pin");
   const decide = /Yes|Stop|Kill/;
   ok(decide.test("Yes Stop Kill"), "decide words stay Yes, Stop, and Kill");
+  // The allowlist grows by exactly GET /api/queues (account queues); nothing else is opened.
+  ok(allowedLiveCall({ method: "GET", url: "/api/queues" }) === true, "allowlist: GET /api/queues is allowed");
+  ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].forEach((m) => ok(allowedLiveCall({ method: m, url: "/api/queues", body: "{}" }) === false, "allowlist: " + m + " /api/queues is refused"));
+  ["/api/queues/", "/api/queues/all", "/api/queues?all=1", "/api/queuesx", "/api/queue", "https://x.example/api/queues", "/api/account", "/api/health", "/api/jobs", "/api/jobs?desks=a"].forEach((u) => ok(allowedLiveCall({ method: "GET", url: u }) === false, "allowlist: GET " + u + " is refused"));
+  ok(allowedLiveCall({ method: "GET", url: "/api/jobs?desks=all" }) && allowedLiveCall({ method: "GET", url: "/api/jobs?workspace=north" }) && allowedLiveCall({ method: "POST", url: "/api/desks", body: "{\"action\":\"mine\"}" }), "allowlist: main's three calls are still allowed");
+  ok(!allowedLiveCall({ method: "POST", url: "/api/jobs?desks=all" }) && !allowedLiveCall({ method: "POST", url: "/api/desks", body: "{\"action\":\"save\"}" }), "allowlist: main's refusals still hold");
 }
 
 async function main() {

@@ -255,8 +255,11 @@ function tapsOf(card) {
 }
 
 // ---------- shared helpers ----------
-const ALLOW_SHA = "8fa25af04b45fae638cef43476e4fcd39f2e648ee1ec8a8a401dce3bcf0cb59e";
-const ALLOW_BYTES = 712;
+// allowedLiveCall + liveCallFaults in scripts/check-queue-live-sync.js (764 bytes): main's 712-byte
+// block (sha 8fa25af0…b59e) plus exactly one line allowing GET /api/queues (account queues, #615),
+// the same pin check-queue-control.js carries.
+const ALLOW_SHA = "6ef21ba42d6beab8b690ae0d07e6c0802cb95102e069202ec6a28d165e314c31";
+const ALLOW_BYTES = 764;
 const PART_ORDER = ["action", "history", "input", "output"];
 const PART_LABEL = { action: "Action", history: "History", input: "Drops", output: "Output" };
 const MORE = "Showing the last 3. The rest are in History.";
@@ -673,7 +676,7 @@ const MUTANTS = [
   ["invented history row for a card that went out", "mutant", [[Q, "    return { rows: keep.slice(-3), more: keep.length > 3 };", "    if (j && j.status === \"out\") keep.push({ time: \"\", label: \"Went out\", quote: \"\" });\n    return { rows: keep.slice(-3), more: keep.length > 3 };"]]],
   ["history invented when the timeline helper is missing", "mutant", [[Q, "    if (!Array.isArray(rows)) rows = [];\n    var keep", "    if (!Array.isArray(rows) || !rows.length) rows = [{ at: new Date(0), label: \"Running\", quote: \"\" }];\n    var keep"]]],
   ["history row label rewritten", "mutant", [[Q, "keep.push({ time: jobTime(ev.at), label: ev.label,", "keep.push({ time: jobTime(ev.at), label: ev.label.replace(\"added a note\", \"wrote\"),"]]],
-  ["history row time dropped", "mutant", [[Q, 'when.textContent = row.time + " · ";', 'when.textContent = "";']]],
+  ["history row time dropped", "mutant", [[Q, 'say(when, "{} \\u00b7 ", [row.time]);', 'say(when, "", [row.time]);']]],
   ["empty History still shows its label", "drop", [[Q, "if (h.rows.length) out.history = h;", "out.history = h;"]]],
   ["empty Input still shows its label", "drop", [[Q, '    if (p.input) jobLine(wrap.appendChild(jobPart("input", PART_INPUT)), "queue-part-text", p.input);', '    jobLine(wrap.appendChild(jobPart("input", PART_INPUT)), "queue-part-text", p.input);']]],
   ["empty Output still shows its label", "drop", [[Q, '    if (p.output) jobLine(wrap.appendChild(jobPart("output", PART_OUTPUT)), "queue-part-text", p.output);', '    jobLine(wrap.appendChild(jobPart("output", PART_OUTPUT)), "queue-part-text", p.output);']]],
@@ -697,8 +700,8 @@ const MUTANTS = [
   ["mapCard drops thread (History from the real read)", "drop", [[Q, "      thread: keepTalk(j.thread, true),\n", ""]]],
   ["mapCard drops notes", "drop", [[Q, "      notes: keepStr(j.notes),\n", ""]]],
   ["object notes coerced to text", "mutant", [[Q, "  function keepStr(v) {\n    return typeof v === \"string\" ? v : \"\";", "  function keepStr(v) {\n    return v == null ? \"\" : typeof v === \"string\" ? v : JSON.stringify(v);"], [Q, "    return typeof v === \"string\" ? v.replace(/\\s+/g, \" \").trim() : \"\";", "    return String(v == null ? \"\" : typeof v === \"object\" ? JSON.stringify(v) : v).replace(/\\s+/g, \" \").trim();"]]],
-  ["quote via innerHTML", "mutant", [[Q, "q.textContent = row.quote;", "q[\"inner\" + \"HTML\"] = row.quote;"]]],
-  ["Input / Output text via innerHTML", "mutant", [[Q, "    p.className = cls;\n    p.textContent = text;", "    p.className = cls;\n    p[\"inner\" + \"HTML\"] = text;"]]],
+  ["quote via innerHTML", "mutant", [[Q, 'say(q, "{}", [row.quote]);', 'q["inner" + "HTML"] = row.quote;']]],
+  ["Input / Output text via innerHTML", "mutant", [[Q, '    p.className = cls;\n    say(p, "{}", [text]);', '    p.className = cls;\n    p["inner" + "HTML"] = text;']]],
   ["clip removed", "drop", [[Q, "    return t.length > 60 ? t.slice(0, 57).replace(/\\s+\\S*$/, \"\") + \"...\" : t;\n  }\n  function lastTalk", "    return t;\n  }\n  function lastTalk"]]],
   ["clip at 80", "mutant", [[Q, "    return t.length > 60 ? t.slice(0, 57).replace(/\\s+\\S*$/, \"\") + \"...\" : t;\n  }\n  function lastTalk", "    return t.length > 80 ? t.slice(0, 77).replace(/\\s+\\S*$/, \"\") + \"...\" : t;\n  }\n  function lastTalk"]]],
   ["job view on Needs-you cards", "mutant", [[Q, "    if (queueState(j) !== STATE_RUNNING) return out;\n", "    if (queueState(j) !== STATE_RUNNING && queueState(j) !== STATE_NEEDS) return out;\n"]]],

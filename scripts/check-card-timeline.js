@@ -88,8 +88,8 @@ else pass("desk card sheet mounts timeline");
 if (historyHtml.indexOf('<div id="sheet-timeline"></div>') < 0 || historyHtml.indexOf('AIACardTimeline.mount("sheet-timeline",it)') < 0 || historyHtml.indexOf('src="card-timeline.js"') < 0) fail("history sheet must mount the timeline");
 else pass("history sheet mounts timeline");
 
-const DESK_BYTES = 35485;
-const DESK_SHA = "d84ad086270c2abf2e20e101488976b1db7abf82db0bef5d14747c83a749f8db";
+const DESK_BYTES = 35501;
+const DESK_SHA = "298edf01bbc34a87b97599eac58e10174e1c4821188655d3f2befa7299fca9f1";
 function deskPinOk(buf) {
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   const sha = crypto.createHash("sha256").update(b).digest("hex");

@@ -15,7 +15,7 @@ require("./_env-guard");
 // - A stranger, a desk with no open seat, a closed seat, a 401/403, an empty or failed read: no cards
 //   and no taps. Opening the Queue writes nothing: no job POST, no PUT/DELETE, no localStorage write,
 //   no store save. Text goes in with textContent only.
-// - The live-sync allowlist in check-queue-live-sync.js is byte-for-byte main's.
+// - The live-sync allowlist in check-queue-live-sync.js is byte-for-byte pinned: main's plus GET /api/queues.
 // The real api/jobs.js answers the page through a stubbed fetch. No network, no jsdom.
 // Usage: node scripts/check-queue-control.js            (the check)
 //        node scripts/check-queue-control.js --mutants  (each mutant must make the check fail)
@@ -161,9 +161,10 @@ function makeEl(tag) {
 }
 
 const LABELS = ["Needs you", "Drafted", "Running", "Done"];
-// main's allowedLiveCall + liveCallFaults in scripts/check-queue-live-sync.js (712 bytes).
-const ALLOW_SHA = "8fa25af04b45fae638cef43476e4fcd39f2e648ee1ec8a8a401dce3bcf0cb59e";
-const ALLOW_BYTES = 712;
+// allowedLiveCall + liveCallFaults in scripts/check-queue-live-sync.js (764 bytes): main's 712-byte
+// block (sha 8fa25af0…b59e) plus exactly one line allowing GET /api/queues (account queues).
+const ALLOW_SHA = "6ef21ba42d6beab8b690ae0d07e6c0802cb95102e069202ec6a28d165e314c31";
+const ALLOW_BYTES = 764;
 
 function allowBlock(text) {
   const a = text.indexOf("function allowedLiveCall(c) {");
@@ -460,13 +461,17 @@ async function suite(src, liveSyncText, loginText) {
   const htmlSinks = (src.match(/\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write\b/g) || []);
   ok(!htmlSinks.length, "[text] queue-login.js has no innerHTML / outerHTML / insertAdjacentHTML / document.write (" + htmlSinks.join(",") + ")");
 
-  // ---------- 3. allowlist byte-unchanged ----------
+  // ---------- 3. allowlist byte-pinned ----------
   const blk = allowBlock(liveSyncText);
   const sha = crypto.createHash("sha256").update(blk).digest("hex");
-  ok(blk.length === ALLOW_BYTES && sha === ALLOW_SHA, "[allowlist] check-queue-live-sync allowedLiveCall + liveCallFaults are main's bytes (" + blk.length + " bytes, " + sha.slice(0, 12) + ")");
+  ok(blk.length === ALLOW_BYTES && sha === ALLOW_SHA, "[allowlist] check-queue-live-sync allowedLiveCall + liveCallFaults are the pinned bytes (" + blk.length + " bytes, " + sha.slice(0, 12) + ")");
   let allowed = null;
   try { const b = {}; vm.createContext(b); vm.runInContext(blk + "\nthis.allowedLiveCall = allowedLiveCall;", b); allowed = b.allowedLiveCall; } catch (e) { allowed = null; }
   ok(typeof allowed === "function", "[allowlist] main's allowedLiveCall loads");
+  const allow = (m, u, body) => !!(allowed && allowed({ method: m, url: u, body: body }));
+  ok(allow("GET", "/api/queues"), "[allowlist] GET /api/queues is the one added call");
+  ok(["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].every((m) => !allow(m, "/api/queues", "{}")), "[allowlist] no other method to /api/queues is allowed");
+  ok(["/api/queues/", "/api/queues/all", "/api/queues?all=1", "/api/queuesx", "/api/queue", "https://x.example/api/queues", "/api/account", "/api/health", "/api/jobs"].every((u) => !allow("GET", u)), "[allowlist] no other new path is allowed");
 
   // ---------- 4. npm hook ----------
   ok(/spawnSync\(process\.execPath, \[path\.join\(root, "scripts\/check-queue-control\.js"\)\]/.test(loginText), "[npm] check-queue-login.js runs scripts/check-queue-control.js");
@@ -743,18 +748,18 @@ const MUTANTS = [
   ["map takes a truthy decide", "queue-login.js", '(st === "waiting" || st === "held") && j.decide === true', '(st === "waiting" || st === "held") && !!j.decide'],
   ["swap states: Needs you and Drafted", "queue-login.js", 'j.decide === true) return STATE_NEEDS;', 'j.decide === true) return STATE_DRAFTED;'],
   ["confirm:true sent on the first Stop/Kill tap", "queue-login.js", '    var s = stopSheet();\n    if (!s) return;\n    var h = document.createElement("h3");', '    var s = stopSheet();\n    if (!s) return;\n    postJob(desk, { action: "kill", id: id, confirm: true, whoTapped: tapName("owner") });\n    var h = document.createElement("h3");'],
-  ["desk-wide Kill shown", "queue-login.js", 'pause.textContent = "Pause";', 'pause.textContent = "Kill";'],
+  ["desk-wide Kill shown", "queue-login.js", 'say(pause, "Pause");', 'say(pause, "Kill");'],
   ["Pause link missing", "queue-login.js", '      if (d.own === true) {', '      if (false) {'],
   ["Pause for a helper desk", "queue-login.js", '      if (d.own === true) {', '      if (true) {'],
   ["Pause for a closed seat", "queue-login.js", ' && row.status !== "denied" && row.status !== "pending" });', ' });'],
-  ["Pause posts from the Queue", "queue-login.js", '        pause.textContent = "Pause";', '        pause.textContent = "Pause";\n        pause.addEventListener("click", function () { postJob(d.slug, { action: "pause", target: "desk", desk: d.slug }); });'],
+  ["Pause posts from the Queue", "queue-login.js", '        say(pause, "Pause");', '        say(pause, "Pause");\n        pause.addEventListener("click", function () { postJob(d.slug, { action: "pause", target: "desk", desk: d.slug }); });'],
   ["refused tap still rereads", "queue-login.js", '    if (!tapOk(out)) { tapRefused(id, desk, out && out.status); return; }\n    await refreshCards();\n  }\n  // Stop and Kill', '    if (!tapOk(out)) { tapRefused(id, desk, out && out.status); }\n    await refreshCards();\n  }\n  // Stop and Kill'],
   ["old Needs you status line restored", "queue-login.js", '    return text === queueState(j) ? "" : text;', '    return text;'],
   ["label removed instead of the old line", "queue-login.js", '    var label = queueState(j);\n    if (!label) return null;', '    var label = queueState(j);\n    if (!label || label === STATE_NEEDS) return null;'],
   ["label doubled", "queue-login.js", '    if (state) card.appendChild(state);', '    if (state) { card.appendChild(state); card.appendChild(buildState(j)); }'],
   ["live update keeps the old line", "queue-login.js", '    if (statusEl && !wantStatus) { el.removeChild(statusEl); statusEl = null; }', '    if (false) { el.removeChild(statusEl); statusEl = null; }'],
   ["old line always built on a fresh card", "queue-login.js", '    if (meta.textContent) card.appendChild(meta);', '    meta.textContent = plainStatus(j.status); card.appendChild(meta);'],
-  ["refused tap says nothing", "queue-login.js", '    note.textContent = status ? NOTHING_CHANGED : NO_REACH;', '    note.textContent = "";'],
+  ["refused tap says nothing", "queue-login.js", '    say(note, status ? NOTHING_CHANGED : NO_REACH);', '    say(note, "");'],
   ["invented state: killed says Stopped", "queue-login.js", '    if (!open) return "";\n    if (j.awaiting', '    if (st === "killed") return "Stopped";\n    if (!open) return "";\n    if (j.awaiting'],
   ["guess on unknown: no match says Drafted", "queue-login.js", '    if (typeof j.draft === "string" && j.draft.trim()) return STATE_DRAFTED;\n    return "";', '    if (typeof j.draft === "string" && j.draft.trim()) return STATE_DRAFTED;\n    return STATE_DRAFTED;'],
   ["swap states: shipped says Running", "queue-login.js", 'if (st === "shipped") return STATE_DONE;', 'if (st === "shipped") return STATE_RUNNING;'],
@@ -774,11 +779,19 @@ const MUTANTS = [
   ["Kill missing for a desk", "queue-login.js", 'if (c.kill) row.appendChild(', 'if (false) row.appendChild('],
   ["helper seat gets Stop", "queue-login.js", 'stop: on && sheet && needHas(j, "stop")', 'stop: on && sheet'],
   ["taps without the Needs you gate", "queue-login.js", ' && queueState(j) === STATE_NEEDS;', ';'],
-  ["state label via innerHTML", "queue-login.js", '    p.setAttribute("data-queue-state", label);\n    p.textContent = label;', '    p.setAttribute("data-queue-state", label);\n    p.innerHTML = label;'],
-  ["state label via a computed innerHTML key (runtime trap)", "queue-login.js", '    p.setAttribute("data-queue-state", label);\n    p.textContent = label;', '    p.setAttribute("data-queue-state", label);\n    p["inner" + "HTML"] = label;'],
-  ["Stop sheet via innerHTML", "queue-login.js", 'h.textContent = "Stop?";', 'h.innerHTML = "Stop?";'],
+  ["state label via innerHTML", "queue-login.js", '    p.setAttribute("data-queue-state", label);\n    say(p, label);', '    p.setAttribute("data-queue-state", label);\n    p.innerHTML = label;'],
+  ["state label via a computed innerHTML key (runtime trap)", "queue-login.js", '    p.setAttribute("data-queue-state", label);\n    say(p, label);', '    p.setAttribute("data-queue-state", label);\n    p["inner" + "HTML"] = label;'],
+  ["Stop sheet via innerHTML", "queue-login.js", 'say(h, "Stop?");', 'h.innerHTML = "Stop?";'],
   ["load writes localStorage", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    try { localStorage.setItem("aia_queue_seen", "1"); } catch (e) {}'],
   ["load sends a job POST", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/jobs", { method: "POST", headers: headersFor(""), body: JSON.stringify({ action: "say", id: "a_wait", text: "seen" }) });'],
+  ["load makes another new live call (GET /api/queues/all)", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues/all", { headers: { "Accept": "application/json" } });'],
+  ["load makes another new live call (GET /api/account)", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/account", { headers: { "Accept": "application/json" } });'],
+  ["load POSTs to /api/queues", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "save", name: "x", desks: ["qc-a"] }) });'],
+  ["load PUTs to /api/queues", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues", { method: "PUT", body: "{}" });'],
+  ["load DELETEs /api/queues", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues", { method: "DELETE" });'],
+  ["load PATCHes /api/queues", "queue-login.js", '  async function boot() {\n    mount();', '  async function boot() {\n    mount();\n    fetch("/api/queues", { method: "PATCH", body: "{}" });'],
+  ["allowlist edit: any method to /api/queues", "scripts/check-queue-live-sync.js", '  if (u === "/api/queues") return method === "GET";', '  if (u === "/api/queues") return true;'],
+  ["allowlist edit: /api/queues prefix", "scripts/check-queue-live-sync.js", '  if (u === "/api/queues") return method === "GET";', '  if (u.indexOf("/api/queues") === 0) return method === "GET";'],
   ["allowlist edit: POST allowed", "scripts/check-queue-live-sync.js", '  if (u.indexOf("/api/jobs?workspace=") >= 0) return method === "GET";', '  if (u.indexOf("/api/jobs?workspace=") >= 0) return method === "GET";\n  if (method === "POST") return true;'],
   ["allowlist edit: whitespace only", "scripts/check-queue-live-sync.js", 'function liveCallFaults(calls) {', 'function liveCallFaults(calls)  {'],
   ["Yes on a Running card", "queue-login.js", 'return { yes: false, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };', 'return { yes: true, stop: ownsDesk(cardDesk(j)) && !!stopSheet(), kill: false };'],
