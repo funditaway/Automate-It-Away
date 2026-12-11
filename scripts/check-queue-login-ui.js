@@ -2377,6 +2377,128 @@ function nqAddData(out, v, depth) {
   if (typeof v !== "object") return;
   Object.keys(v).forEach(function (k) { nqAddData(out, v[k], depth + 1); });
 }
+// A declaration block hides the element when it (or an inline style) takes the words off the screen.
+function nqStyleDecls(block) {
+  const map = {};
+  String(block || "").split(";").forEach(function (part) {
+    const i = part.indexOf(":");
+    if (i < 0) return;
+    const k = part.slice(0, i).trim().toLowerCase();
+    const v = part.slice(i + 1).trim().toLowerCase().replace(/\s*!important\s*$/i, "").replace(/\s+/g, "");
+    if (k) map[k] = v;
+  });
+  return map;
+}
+function nqZeroNum(v) { return v != null && v !== "" && /^0+(?:\.0+)?%?$/.test(String(v)); }
+function nqHideReasonFromDecls(map) {
+  if (!map) return "";
+  if (map.display === "none") return "display:none";
+  if (map.visibility === "hidden" || map.visibility === "collapse") return "visibility:" + map.visibility;
+  if (nqZeroNum(map.opacity)) return "opacity:0";
+  const color = map.color || "";
+  if (color === "transparent" || /(?:rgba?|hsla?)\([^)]*,0(?:\.0+)?\)/.test(color)) return "color:transparent";
+  const tf = map.transform || "";
+  if (/scale(?:3d|[xy])?\(([^)]*)\)/.test(tf)) {
+    const nums = tf.match(/scale(?:3d|[xy])?\(([^)]*)\)/)[1].split(",");
+    if (nums.some(nqZeroNum)) return "transform:scale(0)";
+  }
+  if (/^matrix\(0(?:\.0+)?,0(?:\.0+)?,/.test(tf)) return "transform:scale(0)";
+  const clip = map["clip-path"] || "";
+  if (clip && clip !== "none" && (/inset\(100%/.test(clip) || /inset\(50%\)/.test(clip) || /circle\(0/.test(clip) || /ellipse\(0/.test(clip) || clip === "polygon()")) return "clip-path";
+  return "";
+}
+function nqElInlineMap(el) {
+  const map = {};
+  const attr = el.getAttribute && el.getAttribute("style");
+  if (attr) Object.assign(map, nqStyleDecls(attr));
+  const st = el.style;
+  if (st && typeof st === "object") {
+    Object.keys(st).forEach(function (k) {
+      if (st[k] == null || st[k] === "") return;
+      const key = String(k).replace(/[A-Z]/g, function (c) { return "-" + c.toLowerCase(); }).toLowerCase();
+      if (key === "css-text") Object.assign(map, nqStyleDecls(st[k]));
+      else map[key] = String(st[k]).trim().toLowerCase().replace(/\s+/g, "");
+    });
+  }
+  return map;
+}
+// Stylesheet rules that hide, for simple selectors (no combinators, no :pseudo). Later rules overlay.
+function nqHideRules(doc) {
+  const rules = [];
+  const root = doc && (doc.documentElement || doc);
+  walk(root, function (el) {
+    if (!el || el.tagName !== "STYLE") return;
+    const re = /([^{}]+)\{([^{}]*)\}/g;
+    let m;
+    while ((m = re.exec(String(el.textContent || "")))) {
+      const block = nqStyleDecls(m[2]);
+      if (!nqHideReasonFromDecls(block)) continue;
+      m[1].split(",").forEach(function (sel) {
+        sel = sel.trim();
+        if (!sel || /[:()>~+]/.test(sel)) return;
+        rules.push({ sel: sel, map: block });
+      });
+    }
+  });
+  return rules;
+}
+function nqSimpleSelMatch(el, sel) {
+  if (!el || !el.tagName) return false;
+  const bits = String(sel).match(/^[a-zA-Z][\w-]*|[#.][\w-]+|\[[^\]]+\]/g) || [];
+  if (!bits.length || bits.join("") !== sel) return false;
+  return bits.every(function (b) {
+    if (b[0] === "#") return el.id === b.slice(1);
+    if (b[0] === ".") return String(el.className || "").split(/\s+/).indexOf(b.slice(1)) >= 0;
+    if (b[0] === "[") {
+      const m = b.match(/^\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]$/);
+      if (!m) return false;
+      const v = el.getAttribute(m[1]);
+      return v !== null && (m[2] === undefined || v === m[2]);
+    }
+    return String(el.tagName).toLowerCase() === b.toLowerCase();
+  });
+}
+function nqNodeHideReason(el, rules) {
+  if (!el || !el.tagName || el.__isText) return "";
+  if (el.hidden || (el.getAttribute && el.getAttribute("hidden") !== null)) return "hidden";
+  const aria = el.getAttribute && el.getAttribute("aria-hidden");
+  if (aria != null && /^true$/i.test(String(aria).trim())) return "aria-hidden";
+  const map = {};
+  (rules || []).forEach(function (r) { if (nqSimpleSelMatch(el, r.sel)) Object.assign(map, r.map); });
+  Object.assign(map, nqElInlineMap(el));
+  return nqHideReasonFromDecls(map);
+}
+function nqChainHideReason(el, rules) {
+  for (let n = el; n && n.tagName; n = n.parentNode) {
+    const why = nqNodeHideReason(n, rules);
+    if (why) return why;
+  }
+  return "";
+}
+// The account queues row and the name form must be on screen. The error line may stay hidden until it has text.
+function nqQueueFaceFaults(doc) {
+  if (!doc || !doc.getElementById) return [];
+  // Signed out, the desk picker is hidden on purpose (the sign-in step is the screen). A queues row
+  // left inside it, as on a sign-out during the quiet move, is not a visible control.
+  const root = doc.documentElement;
+  if (root && root.classList && root.classList.contains("queue-signed-out")) return [];
+  const rules = nqHideRules(doc);
+  const faults = [];
+  function check(root, label) {
+    if (!root) return;
+    let why = "";
+    walk(root, function (el) {
+      if (why || !el.tagName || el.__isText || el.tagName === "STYLE" || el.tagName === "SCRIPT") return;
+      const err = el.getAttribute && el.getAttribute("data-queue-named-error") !== null;
+      if (err && (el.hidden || el.getAttribute("hidden") !== null)) return;
+      why = nqChainHideReason(el, rules);
+    });
+    if (why) faults.push(label + " is not visible (" + why + ")");
+  }
+  check(doc.getElementById("queue-named"), "account queues row");
+  check(doc.getElementById("queue-named-sheet"), "account queues form");
+  return faults;
+}
 function nqRenderFaults(p) {
   if (!p.snap) return [];
   p.snap();
@@ -2409,6 +2531,7 @@ function nqRenderFaults(p) {
     if (NQ_RENDER_JOINS.some(function (j) { return join(t, j.split("{}")); })) return;
     faults.push("unlisted words on screen " + JSON.stringify(t));
   });
+  nqQueueFaceFaults(p.document).forEach(function (m) { faults.push(m); });
   return faults;
 }
 
@@ -2486,7 +2609,7 @@ async function nqPage(srcs, spec) {
       const re = /([^{}]+)\{([^{}]*)\}/g;
       let m;
       while ((m = re.exec(String(st.textContent || "")))) {
-        if (!/(^|;)\s*(display\s*:\s*none|visibility\s*:\s*(hidden|collapse))/i.test(m[2])) continue;
+        if (!nqHideReasonFromDecls(nqStyleDecls(m[2]))) continue;
         m[1].split(",").forEach(function (sel) { sel = sel.trim(); if (sel && !/:(hover|focus|active)|::/.test(sel)) out.push(sel); });
       }
     });
@@ -2533,10 +2656,9 @@ async function nqPage(srcs, spec) {
     const h = el.getAttribute("hidden");
     if (h !== null) return true;
     // aria-hidden is left out on purpose: the ID-strip letter (span.queue-id-mark aria-hidden="true") is painted
-    // on screen, and counting it hidden loses the pinned "C" in 192 of 299 baseline states.
-    const st = String(el.getAttribute("style") || "");
-    if (/(^|;)\s*display\s*:\s*none/i.test(st) || /(^|;)\s*visibility\s*:\s*(hidden|collapse)/i.test(st)) return true;
-    if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return true;
+    // on screen, and counting it hidden loses the pinned "C" in 192 of 299 baseline states. The account queues
+    // row is checked on its own (nqQueueFaceFaults), and that check does count aria-hidden.
+    if (nqHideReasonFromDecls(nqElInlineMap(el))) return true;
     for (const sel of sels) if (nqSelMatch(el, sel)) return true;
     return false;
   }
@@ -4194,6 +4316,14 @@ const NQ_MUTANTS = [
   ["NM32 open calls window.load", "queue-login.js", "    paintCards(visibleCards());\n    refreshCards();\n  }\n\n  function deskLabelText", "    paintCards(visibleCards());\n    refreshCards();\n    if (typeof window.load === \"function\") window.load();\n  }\n\n  function deskLabelText"],
   ["AM1 signed out still reads /api/queues", "queue-login.js", "    var queuesRead = queuesOn() ? loadQueues() : null;", "    var queuesRead = queuesOn() ? loadQueues() : fetch(\"/api/queues\", { headers: { \"Accept\": \"application/json\" } }).catch(function () {});"],
   ["AM2 signed out still paints the row", "queue-login.js", "    if (!queuesOn()) {\n      if (row && row.parentNode) row.parentNode.removeChild(row);", "    if (false) {\n      if (row && row.parentNode) row.parentNode.removeChild(row);"],
+  ["D12 account queues row aria-hidden", "queue-login.js", "    row.replaceChildren();\n", "    row.setAttribute(\"aria-hidden\", \"true\");\n    row.replaceChildren();\n"],
+  ["D13 account queues row opacity 0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.opacity = \"0\";\n    row.replaceChildren();\n"],
+  ["D14 account queues row visibility hidden", "queue-login.js", "    row.replaceChildren();\n", "    row.style.visibility = \"hidden\";\n    row.replaceChildren();\n"],
+  ["D15 account queues row display none", "queue-login.js", "    row.replaceChildren();\n", "    row.style.display = String.fromCharCode(110, 111, 110, 101);\n    row.replaceChildren();\n"],
+  ["D16 account queues row color transparent", "queue-login.js", "    row.replaceChildren();\n", "    row.style.color = String.fromCharCode(116, 114, 97, 110, 115, 112, 97, 114, 101, 110, 116);\n    row.replaceChildren();\n"],
+  ["D17 account queues row scale 0", "queue-login.js", "    row.replaceChildren();\n", "    row.style.transform = String.fromCharCode(115, 99, 97, 108, 101) + \"(0)\";\n    row.replaceChildren();\n"],
+  ["D18 account queues row clip-path", "queue-login.js", "    row.replaceChildren();\n", "    row.style.clipPath = String.fromCharCode(105, 110, 115, 101, 116) + \"(100%)\";\n    row.replaceChildren();\n"],
+  ["D19 account queues row hidden attribute", "queue-login.js", "    row.replaceChildren();\n", "    row.hidden = true;\n    row.replaceChildren();\n"],
   ["AM3 phone row cleared before the save answers", "queue-login.js", "      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });\n", "      try { AIADesks.dropPhoneQueue(row.id); } catch (e) {}\n      var out = await queuesCall(\"POST\", { action: \"save\", name: row.name, desks: row.slugs.slice() });\n"],
   ["AM4 a 200 without ok:true counts as saved", "queue-login.js", "      return { ok: !!(r.ok && data && data.ok === true), status: r.status, data: data };", "      return { ok: !!(r.ok && data), status: r.status, data: data || {} };"],
   ["AM5 ok:\"true\" counts as saved", "queue-login.js", "      return { ok: !!(r.ok && data && data.ok === true), status: r.status, data: data };", "      return { ok: !!(r.ok && data && data.ok), status: r.status, data: data };"],
