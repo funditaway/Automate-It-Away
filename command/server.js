@@ -1,5 +1,5 @@
 /**
- * AIA command-center daemon.
+ * AIA Master Control Terminal daemon.
  *
  * Express router for the desk, inbound webhooks, and the Ed25519 signing
  * gate. State-changing routes (authorize, reject, delegate) refuse to run
@@ -8,6 +8,7 @@
  *
  * Live outbound calls stay dry-run unless AIA_DISPATCH_DRY_RUN=0, and even
  * then only an allowlisted HTTPS host is contacted. Bridge cards never broadcast.
+ * Live desk sync uses Server-Sent Events on /api/stream (poll remains a fallback).
  */
 import express from 'express'
 import { createServer } from 'node:http'
@@ -38,6 +39,42 @@ function createLock() {
       () => {},
     )
     return next
+  }
+}
+
+/** In-process SSE hub for the Master Control Terminal desk. */
+function createSseHub() {
+  const clients = new Set()
+  function broadcast(event) {
+    const payload = JSON.stringify(event)
+    for (const res of clients) {
+      try {
+        res.write(`event: ${event.type}\ndata: ${payload}\n\n`)
+      } catch {
+        clients.delete(res)
+      }
+    }
+  }
+  return { clients, broadcast }
+}
+
+/** Notify the desk whenever a card is enqueued (webhooks, swarm, bridge, appliance). */
+function wrapQueue(raw, onAdd) {
+  return {
+    add(partial) {
+      const card = raw.add(partial)
+      onAdd(card)
+      return card
+    },
+    get(cardId) {
+      return raw.get(cardId)
+    },
+    list(status) {
+      return raw.list(status)
+    },
+    mark(cardId, status, extra) {
+      return raw.mark(cardId, status, extra)
+    },
   }
 }
 
@@ -118,11 +155,37 @@ export function createCommandCenter(opts = {}) {
   const packsDir = opts.packsDir || join(here, '..', 'packs')
   const keypair = loadOrCreateKeypair(opts.keyDir || join(dataDir, '.keys'))
   const ledger = new Ledger(opts.ledgerPath || join(dataDir, 'ledger.ndjson'))
-  const queue = opts.queue || new CardQueue()
+  const rawQueue = opts.queue || new CardQueue()
   const swarm = opts.swarm || createSwarm(packsDir)
   const dryRun = opts.dryRun ?? process.env.AIA_DISPATCH_DRY_RUN !== '0'
   const now = opts.now || (() => Date.now())
   const lock = createLock()
+  const sse = createSseHub()
+
+  const queue = wrapQueue(rawQueue, (card) => {
+    sse.broadcast({
+      type: 'card.enqueued',
+      at: Date.now(),
+      cardId: card.cardId,
+      ledgerTip: ledger.tipHash(),
+      pending: rawQueue.list('pending').length,
+    })
+  })
+
+  function emitSettle(action, entry) {
+    const type =
+      action === 'authorize' ? 'card.signed' : action === 'reject' ? 'card.rejected' : 'card.delegated'
+    sse.broadcast({
+      type,
+      at: Date.now(),
+      cardId: entry.cardId,
+      signature: entry.signature,
+      payloadHash: entry.payloadHash,
+      ledgerTip: entry.entryHash,
+      provenanceId: entry.seq,
+      pending: queue.list('pending').length,
+    })
+  }
 
   const app = express()
   app.disable('x-powered-by')
@@ -151,6 +214,7 @@ export function createCommandCenter(opts = {}) {
     grok: opts.grok || {},
     now,
     lock,
+    broadcast: sse.broadcast,
   }
 
   app.get('/health', (_req, res) => {
@@ -163,6 +227,8 @@ export function createCommandCenter(opts = {}) {
       queuePending: queue.list('pending').length,
       dryRun,
       mode: 'hitl',
+      terminal: 'master-control',
+      realtime: { sse: sse.clients.size },
     })
   })
 
@@ -193,6 +259,67 @@ export function createCommandCenter(opts = {}) {
 
   app.get('/card_ui.json', (_req, res) => {
     res.json(DEFAULT_CARD_UI)
+  })
+
+  /** Live Master Control Terminal sync (SSE). Poll /queue remains the fallback. */
+  app.get('/api/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream')
+    res.setHeader('Cache-Control', 'no-cache, no-transform')
+    res.setHeader('Connection', 'keep-alive')
+    res.setHeader('X-Accel-Buffering', 'no')
+    if (typeof res.flushHeaders === 'function') res.flushHeaders()
+    sse.clients.add(res)
+    res.write(
+      `event: hello\ndata: ${JSON.stringify({
+        type: 'hello',
+        at: Date.now(),
+        ledgerTip: ledger.tipHash(),
+        publicKey: shortPublicKey(keypair.publicKeyHex),
+        pending: queue.list('pending').length,
+        terminal: 'master-control',
+      })}\n\n`,
+    )
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`)
+      } catch {
+        clearInterval(heartbeat)
+        sse.clients.delete(res)
+      }
+    }, 15_000)
+    req.on('close', () => {
+      clearInterval(heartbeat)
+      sse.clients.delete(res)
+    })
+  })
+
+  /** Aggregate rack status for the Master Control Terminal. Read-only. */
+  app.get('/api/status', (_req, res) => {
+    const packs = swarm.list()
+    res.json({
+      ok: true,
+      terminal: 'master-control',
+      dryRun,
+      publicKey: shortPublicKey(keypair.publicKeyHex),
+      ledgerTip: ledger.tipHash(),
+      queuePending: queue.list('pending').length,
+      packs: {
+        total: packs.length,
+        armed: packs.filter((pack) => pack.armed).length,
+        items: packs.slice(0, 24),
+      },
+      bridge: {
+        mode: 'proposal-only',
+        broadcast: false,
+      },
+      appliances: {
+        devices: appliance.listDevices(),
+        retries: appliance.listRetries(),
+        due: appliance.listDueRetries(),
+        localFirst: true,
+      },
+      realtime: { sse: sse.clients.size },
+    })
   })
 
   app.get('/queue', (req, res) => {
@@ -226,6 +353,7 @@ export function createCommandCenter(opts = {}) {
         return res.status(409).json({ ok: false, error: `Card is already ${card.status}` })
       }
       const entry = commitAction(ctx, card, 'authorize')
+      emitSettle('authorize', entry)
       const dispatch = await planDispatch(card, ctx)
       res.json(receipt(entry, { dispatch }))
     }).catch((err) => {
@@ -244,6 +372,7 @@ export function createCommandCenter(opts = {}) {
           return res.status(409).json({ ok: false, error: `Card is already ${card.status}` })
         }
         const entry = commitAction(ctx, card, action)
+        emitSettle(action, entry)
         res.json(receipt(entry))
       }).catch((err) => {
         if (!res.headersSent) res.status(err.status || 500).json({ ok: false, error: err.message || `${action} failed` })
@@ -254,7 +383,7 @@ export function createCommandCenter(opts = {}) {
   app.post('/queue/:cardId/reject', settle('reject'))
   app.post('/queue/:cardId/delegate', settle('delegate'))
 
-  return { app, ledger, queue, keypair, swarm, dataDir, dryRun }
+  return { app, ledger, queue, keypair, swarm, dataDir, dryRun, broadcast: sse.broadcast }
 }
 
 export function startServer(opts = {}) {
@@ -264,8 +393,8 @@ export function startServer(opts = {}) {
   const server = createServer(center.app)
   return new Promise((resolve) => {
     server.listen(port, host, () => {
-      console.log(`AIA command center  http://${host}:${port}`)
-      console.log('HITL gate on. Dispatch dry-run unless AIA_DISPATCH_DRY_RUN=0.')
+      console.log(`AIA Master Control Terminal  http://${host}:${port}`)
+      console.log('HITL gate on. SSE /api/stream · Dispatch dry-run unless AIA_DISPATCH_DRY_RUN=0.')
       resolve({ ...center, server, port, host })
     })
   })

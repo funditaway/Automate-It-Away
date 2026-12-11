@@ -58,11 +58,18 @@ function mustExist(rel) {
 ].forEach(mustExist)
 
 const server = fs.readFileSync(path.join(command, 'server.js'), 'utf8')
-;['confirm', 'ed25519', 'ledger.ndjson', 'dry-run', 'createCommandCenter'].forEach((bit) => {
-  if (server.indexOf(bit) < 0 && bit !== 'ed25519') {
-    /* ed25519 lives in lib/keys.js; the router must still mention the ledger gate */
-  }
-  if (bit !== 'ed25519' && server.indexOf(bit) < 0) fail('server.js missing ' + bit)
+;[
+  'confirm',
+  'ledger.ndjson',
+  'dry-run',
+  'createCommandCenter',
+  '/api/stream',
+  '/api/status',
+  'createSseHub',
+  'card.enqueued',
+  'Master Control Terminal',
+].forEach((bit) => {
+  if (server.indexOf(bit) < 0) fail('server.js missing ' + bit)
 })
 
 const keys = fs.readFileSync(path.join(command, 'lib', 'keys.js'), 'utf8')
@@ -105,6 +112,16 @@ const desk = fs.readFileSync(path.join(command, 'public', 'index.html'), 'utf8')
   'YES: AUTHORIZE',
   'card-next',
   'nextRecommendation',
+  'Master Control Terminal',
+  'startPoll',
+  'POLL_MS',
+  'btn-sim-toggle',
+  'EventSource',
+  '/api/stream',
+  '/api/status',
+  'system-rack',
+  'AIA // MASTER CONTROL',
+  'startLiveSync',
 ].forEach((bit) => {
   if (desk.indexOf(bit) < 0) fail('public/index.html missing ' + bit)
 })

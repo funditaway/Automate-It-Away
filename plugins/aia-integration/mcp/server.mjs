@@ -9,8 +9,41 @@
 import { createInterface } from "node:readline";
 
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "automate-it-away", version: "1.0.0" };
+const SERVER_INFO = {
+  name: "automate-it-away",
+  title: "AIA 🤖 - Automate It Away",
+  version: "1.2.0",
+};
 const DEFAULT_BASE = "https://automateitaway.com";
+
+/** Grok-friendly one-job card — short local English, no dashboard dump. */
+function compactJob(job) {
+  if (!job || typeof job !== "object") return null;
+  return {
+    id: job.id,
+    title: job.title || "",
+    status: job.status || "",
+    pack: job.pack || "",
+    kind: job.kind || "",
+    waitingOn: job.waitingOn || job.wait || "",
+    draft: job.draft || "",
+    next: job.next || "",
+    recs: Array.isArray(job.recs) ? job.recs.slice(0, 3) : [],
+    needs: job.needs || job.why || "",
+    amount: job.amount != null ? job.amount : null,
+  };
+}
+
+function sortOpenJobs(jobs) {
+  const rank = (j) => {
+    const w = String(j && (j.waitingOn || j.wait) || "").toLowerCase();
+    if (w === "owner") return 0;
+    if (j && j.priority) return 1;
+    if (w === "helper") return 2;
+    return 3;
+  };
+  return jobs.slice().sort((a, b) => rank(a) - rank(b));
+}
 
 function clean(v) {
   const s = String(v == null ? "" : v).trim();
@@ -120,7 +153,8 @@ const TOOLS = [
   },
   {
     name: "aia_list_jobs",
-    description: "List queue cards (GET /api/jobs). Optional audit/money/inbox views.",
+    description:
+      "List desk queue cards. Default compact=true returns short one-job rows for Grok (id/title/draft/next/waitingOn). Use compact=false for full payloads. Optional audit/money/inbox views.",
     inputSchema: {
       type: "object",
       properties: {
@@ -128,6 +162,8 @@ const TOOLS = [
         pin: { type: "string" },
         session: { type: "string" },
         view: { type: "string", enum: ["queue", "audit", "money", "inbox"] },
+        compact: { type: "boolean" },
+        limit: { type: "number" },
       },
       additionalProperties: false,
     },
@@ -202,6 +238,54 @@ const TOOLS = [
     },
   },
   {
+    name: "aia_recommend",
+    description: "Refresh Grok/desk draft on a card (POST /api/jobs action=recommend). Draft only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspace: { type: "string" },
+        pin: { type: "string" },
+        session: { type: "string" },
+        id: { type: "string" },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "aia_execute_job",
+    description:
+      "Prepare ONE desk job to Draft Ready via recommend. Returns compact {id,title,draft,next,recs,note}. Prepare-only — never ships. After owner Yes on the desk, use aia_ship.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspace: { type: "string" },
+        pin: { type: "string" },
+        session: { type: "string" },
+        id: { type: "string" },
+        mode: { type: "string", enum: ["triage", "draft", "execute", "followup"] },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "aia_run_queue",
+    description:
+      "Prepare the next open desk job(s) to Draft Ready. Default limit=1 (Grok: one job per reply). Owner-waiting jobs first. Never ships.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspace: { type: "string" },
+        pin: { type: "string" },
+        session: { type: "string" },
+        limit: { type: "number" },
+        mode: { type: "string", enum: ["triage", "draft", "execute"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "aia_list_rules",
     description: "List When→If→Then rules (GET /api/rules).",
     inputSchema: {
@@ -225,6 +309,17 @@ const TOOLS = [
     },
   },
 ];
+
+function listOpenJobs(payload) {
+  const jobs = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload && payload.jobs)
+      ? payload.jobs
+      : Array.isArray(payload && payload.queue)
+        ? payload.queue
+        : [];
+  return jobs.filter((j) => j && j.status !== "shipped" && j.status !== "killed");
+}
 
 async function callTool(name, args = {}) {
   try {
@@ -257,14 +352,22 @@ async function callTool(name, args = {}) {
               : view === "inbox"
                 ? { inbox: "1" }
                 : {};
-        return ok(
-          await aia("GET", "/api/jobs", {
-            workspace: args.workspace,
-            pin: args.pin,
-            session: args.session,
-            query,
-          })
-        );
+        const listed = await aia("GET", "/api/jobs", {
+          workspace: args.workspace,
+          pin: args.pin,
+          session: args.session,
+          query,
+        });
+        const compact = args.compact !== false;
+        if (!compact || view !== "queue") return ok(listed);
+        const open = sortOpenJobs(listOpenJobs(listed));
+        const limit = Math.max(1, Math.min(Number(args.limit) || 8, 25));
+        return ok({
+          ok: true,
+          compact: true,
+          note: "One job per reply. Show the next owner decision — not a dashboard.",
+          jobs: open.slice(0, limit).map(compactJob).filter(Boolean),
+        });
       }
       case "aia_capture":
         return ok(
@@ -316,6 +419,75 @@ async function callTool(name, args = {}) {
             },
           })
         );
+      case "aia_recommend":
+        return ok(
+          await aia("POST", "/api/jobs", {
+            workspace: args.workspace,
+            pin: args.pin,
+            session: args.session,
+            body: { action: "recommend", id: args.id },
+          })
+        );
+      case "aia_execute_job": {
+        const recommended = await aia("POST", "/api/jobs", {
+          workspace: args.workspace,
+          pin: args.pin,
+          session: args.session,
+          body: { action: "recommend", id: args.id },
+        });
+        const job = compactJob((recommended && recommended.job) || { id: args.id });
+        return ok({
+          ok: true,
+          mode: args.mode || "execute",
+          status: "needs_review",
+          note: "DRAFT READY. Human Yes still required. Collect stays HOLD. Ship only via desk Yes / aia_ship.",
+          pack: "grok",
+          aia: "grok.aia",
+          job,
+          grok: recommended && recommended.grok,
+        });
+      }
+      case "aia_run_queue": {
+        const listed = await aia("GET", "/api/jobs", {
+          workspace: args.workspace,
+          pin: args.pin,
+          session: args.session,
+        });
+        const open = sortOpenJobs(listOpenJobs(listed));
+        // Grok default: one job per reply.
+        const limit = Math.max(1, Math.min(Number(args.limit) || 1, 25));
+        const selected = open.slice(0, limit);
+        const results = [];
+        for (const job of selected) {
+          const recommended = await aia("POST", "/api/jobs", {
+            workspace: args.workspace,
+            pin: args.pin,
+            session: args.session,
+            body: { action: "recommend", id: job.id },
+          });
+          results.push(
+            compactJob((recommended && recommended.job) || job) || {
+              id: job.id,
+              title: job.title,
+              status: "needs_review",
+            }
+          );
+        }
+        return ok({
+          ok: true,
+          automation: "aia-desk-job-queue",
+          pack: "grok",
+          aia: "grok.aia",
+          processed: results.length,
+          note:
+            results.length <= 1
+              ? "Next job is DRAFT READY. Show this one decision. Human Yes still required. Collect stays HOLD."
+              : "Jobs prepared to DRAFT READY. Prefer one job per reply. Human Yes still required. Collect stays HOLD.",
+          mode: args.mode || "execute",
+          next: results[0] || null,
+          results,
+        });
+      }
       case "aia_list_rules":
         return ok(
           await aia("GET", "/api/rules", {

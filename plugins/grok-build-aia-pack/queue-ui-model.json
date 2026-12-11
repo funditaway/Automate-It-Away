@@ -1,0 +1,19 @@
+{
+  "badge": "Grok Build",
+  "empty": "No desk jobs yet. Drop one or run queue automation.",
+  "status_labels": {
+    "queued": "Queued",
+    "processing": "Running",
+    "needs_review": "Needs review",
+    "ready": "Draft Ready",
+    "completed": "Done",
+    "failed": "Failed"
+  },
+  "actions": {
+    "process": { "label": "Run job", "requires_human": false },
+    "approve": { "label": "Mark Draft Ready", "requires_human": true },
+    "ship": { "label": "Yes · Ship", "requires_human": true, "never_auto": true }
+  },
+  "never_labels": ["silent send", "unguarded ship"],
+  "voice": "Draft Ready. Human Yes still required. Collect stays HOLD."
+}

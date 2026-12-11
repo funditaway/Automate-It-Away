@@ -51,7 +51,16 @@ const required = [
   "chainCards.mjs",
   "readBodyLimited.mjs",
   ".env.example",
-  "README.md"
+  "README.md",
+  "skills/NOTICE.md",
+  "skills/LICENSE",
+  "skills/aia-job-queue/SKILL.md",
+  "skills/gemini-api-dev/SKILL.md",
+  "skills/gemini-api-cli/SKILL.md",
+  "skills/gemini-live-api-dev/SKILL.md",
+  "skills/gemini-omni-flash-api/SKILL.md",
+  "skills/genie-4-live-world/SKILL.md",
+  ".cursor-plugin/plugin.json"
 ];
 
 required.forEach(function (name) {
@@ -74,6 +83,32 @@ if (manifest.id !== "gemini-aia-pack") fail("manifest id");
 else pass("manifest id");
 if (!/HOLD|draft|Yes/i.test(JSON.stringify(manifest.rails || []))) fail("manifest rails");
 else pass("manifest rails");
+if ((manifest.provider && manifest.provider.api) !== "interactions") fail("provider.api interactions");
+else pass("provider.api interactions");
+if ((manifest.provider && manifest.provider.default_model) !== "gemini-4-hydrogen") fail("default_model gemini-4-hydrogen");
+else pass("default_model gemini-4-hydrogen");
+const packModels = [manifest.provider && manifest.provider.default_model]
+  .concat((manifest.cards || []).map(function (c) { return c && c.model; }))
+  .filter(Boolean);
+if (packModels.some(function (m) { return /gemini-2\.|gemini-1\.5/.test(String(m)); })) {
+  fail("deprecated gemini-1.5 / gemini-2.x in manifest");
+} else pass("no deprecated gemini-2.x models");
+const deploySrc = fs.readFileSync(path.join(packDir, "deploy_gemini_aia_pack.mjs"), "utf8");
+if (!/\/v1beta\/interactions/.test(deploySrc)) fail("deploy must call /v1beta/interactions");
+else pass("deploy Interactions endpoint");
+if (/:generateContent/.test(deploySrc)) fail("deploy must not call generateContent");
+else pass("deploy no generateContent");
+if (!/normalizeGeminiModel/.test(deploySrc)) fail("deploy must normalize legacy Gemini models");
+else pass("deploy normalizes Gemini models");
+if (!/interactionFailed/.test(deploySrc)) fail("deploy must reject failed interaction status");
+else pass("deploy checks interaction status");
+const pluginManifest = JSON.parse(
+  fs.readFileSync(path.join(packDir, ".cursor-plugin", "plugin.json"), "utf8")
+);
+if (pluginManifest.skills !== "./skills") fail(".cursor-plugin skills must be ./skills");
+else pass("cursor-plugin skills ./skills");
+if (/\.\.\//.test(String(pluginManifest.skills || ""))) fail("skills path must not traverse parents");
+else pass("skills path no parent traversal");
 
 const ui = JSON.parse(fs.readFileSync(path.join(packDir, "queue-ui-model.json"), "utf8"));
 if (/Ready to Send/i.test(JSON.stringify(ui))) fail("UI must not say Ready to Send");

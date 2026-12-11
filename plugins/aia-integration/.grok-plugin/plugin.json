@@ -1,7 +1,8 @@
 {
-  "name": "aia-integration",
-  "version": "1.0.0",
-  "description": "Seamlessly automate workflows, trigger background task agents, and execute multi-step desk scripts via Automate It Away directly inside Grok chats.",
+  "name": "automate-it-away",
+  "displayName": "AIA 🤖 - Automate It Away",
+  "version": "1.2.0",
+  "description": "AIA 🤖 - Automate It Away desks for Grok Bot / Grok Build: run queue jobs to Draft Ready (one job per reply), capture exceptions, qualify work, and prepare owner Yes/Stop via MCP + skills. Desk AIs draft only; Collect stays HOLD. Hosted connector: https://automateitaway.com/mcp",
   "author": {
     "name": "Automate It Away",
     "email": "support@automateitaway.com",
@@ -11,12 +12,18 @@
   "repository": "https://github.com/funditaway/Automate-It-Away",
   "license": "MIT",
   "keywords": [
-    "aia-integration",
     "automate-it-away",
     "aia",
-    "automate it away"
+    "AIA",
+    "AIA connector",
+    "Grok Bot",
+    "aia desk",
+    "aia packs",
+    "automate it away",
+    "mcp"
   ],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
+  "mcpEndpoint": "https://automateitaway.com/mcp",
   "logo": "./assets/logo.svg"
 }

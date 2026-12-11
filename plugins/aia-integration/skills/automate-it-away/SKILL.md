@@ -25,7 +25,7 @@ Source: https://github.com/funditaway/Automate-It-Away
 
 1. Parse the user payload for desk slug, pack, and task parameters.
 2. Authenticate with `X-Workspace` / `X-Pin` (env `AIA_WORKSPACE` / `AIA_PIN`) or `aia_open_desk`.
-3. Prefer the bundled stdio MCP tools (`aia_*`). Hosted MCP target: `https://api.automateitaway.com/mcp`.
+3. Prefer the bundled stdio MCP tools (`aia_*`). Hosted Grok Bot connector: `https://automateitaway.com/mcp` (display name **AIA 🤖 - Automate It Away**).
 4. Stream status back in chat. Never ship or kill without an explicit owner decision.
 
 ## Core loop
@@ -46,6 +46,9 @@ Source: https://github.com/funditaway/Automate-It-Away
 | `aia_list_jobs` | Queue / audit / money / inbox |
 | `aia_capture` | New card |
 | `aia_qualify` | Qualify card |
+| `aia_recommend` | Refresh Grok draft on a card |
+| `aia_execute_job` | Prepare one job to Draft Ready |
+| `aia_run_queue` | Prepare next N open jobs (never auto-ship) |
 | `aia_ship` | Owner ship (confirm first) |
 | `aia_kill` | Kill with `confirm=true` only after user confirmation |
 | `aia_list_rules` | Desk rules |
@@ -53,12 +56,15 @@ Source: https://github.com/funditaway/Automate-It-Away
 
 ## Hard rails
 
+- One job per reply — Grok voice. No dashboard dumps.
 - Never invent a money wait on empty desks — waits come from owner rules.
 - Never ship or kill without an explicit owner decision.
 - Desk AIs draft only; they do not tap Yes/Stop.
+- `aia_execute_job` / `aia_run_queue` are prepare-only (Draft Ready).
 - Demo ship stays held — never shipped, never billed.
 
 ## Related skills
 
 - `aia-desk` — operate a live desk queue.
 - `aia-packs` — read and design pack JSON.
+- `aia-job-queue` — Grok Build automation for executing desk jobs to Draft Ready.

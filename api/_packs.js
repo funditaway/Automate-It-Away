@@ -4,19 +4,22 @@ const { studioDraft, pickDrafter } = require("./_grok");
 const ais = require("./_ais");
 const net = require("./_aia-net");
 const installHistory = require("./_install-history");
+const useCategories = require("./_use-categories");
 
 const OFFICIAL = [
-  { id: "home", name: "Home & family", type: "work", family: "Automate It Away", aisle: "Home", official: true, price: 0, use: "ok", does: "Reminders, chores, school, same-day.", features: ["reminder", "calendar", "same-day cap"], kinds: ["chore", "school", "pickup", "repair"] },
-  { id: "consign", name: "Consignment & resale", type: "work", family: "Consign It Away", aisle: "Consign", official: true, price: 0, use: "ok", does: "Photo in. Listing draft. Collect HOLD until Yes + a real money pipe.", features: ["listing draft", "title hold", "collect hold"], kinds: ["list", "title", "payout"] },
-  { id: "quote", name: "Insurance", type: "work", family: "Quote It Away", aisle: "Insurance", official: true, price: 0, use: "ok", does: "Fact-find and packet draft. Bind stays off.", features: ["packet draft", "bind off desk", "year-2 review"], kinds: ["lead", "quote", "call", "review"], face: "Insurance", packId: "vita" },
-  { id: "qia", name: "Quote ops", type: "work", family: "Quote It Away", aisle: "Insurance", official: true, price: 0, use: "ok", does: "Intake, agent match, 7-day vetting, nudges, billing alerts, admin exceptions. Bind off. Collect HOLD.", features: ["quote match", "7-day vetting", "ops digests", "collect hold"], kinds: ["intake", "match", "vetting", "nudge", "billing", "admin"], face: "Quote ops" },
-  { id: "fund", name: "Fund raise", type: "work", family: "Fund It Away", aisle: "Fund", official: true, price: 0, use: "ok", does: "Campaign draft. Credit waits on the owner.", features: ["campaign draft", "credit wait"], kinds: ["raise", "credit"] },
-  { id: "land", name: "Land lot", type: "work", family: "Land", aisle: "Land", official: true, price: 0, use: "ok", does: "Lot note. Flood and title wait.", features: ["lot note", "flood wait", "title wait"], kinds: ["lot", "flood", "survey", "title"] },
-  { id: "aia", name: "AIA Help", type: "work", family: "Automate It Away", aisle: "AIA", official: true, price: 0, use: "ok", does: "World problem in. Card on the AIA Admin Desk. You tap.", features: ["talk drop", "ticket card", "draft reply"], kinds: ["broke", "login", "desk", "account", "pack", "pipe", "idea"], face: "AIA Help" },
-  { id: "aia-adoption", name: "Try it on this desk", type: "work", family: "Automate It Away", aisle: "AIA", official: true, price: 0, use: "ok", does: "Try first. Drop real work. Workers tap Yes or Stop. Open packs customize this desk. Drafts stay on the card.", features: ["try-first", "worker-first", "open packs", "secure-by-design"], kinds: ["task", "errand", "idea", "project"] },
-  { id: "aia-implement", name: "Four steps on this desk", type: "work", family: "Automate It Away", aisle: "AIA", official: true, price: 0, use: "ok", does: "Find the leaks. Hook the pipes. Name a desk AI. You still tap. Collect stays HOLD.", features: ["four-steps", "audit", "pipes", "desk AI", "guardrails"], kinds: ["leak", "pipe", "agent", "guard"] },
-  { id: "meta", name: "Meta.aia Official World Pack", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Name your desk. Meta + Claude draft. You decide. The card is the UI. Collect stays HOLD.", features: ["meta draft", "claude included", "per-card UI", "worker webhook", "collect hold"], kinds: ["lead", "house", "shop", "office", "front-desk", "setup", "support", "content"], face: "Meta.aia", aia: "meta.aia" },
-  { id: "meta-gemini", name: "Meta.aia + Gemini", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Gemini desk AIs draft beside Meta. You pick. Bind your Google AI key on Pipes. Collect stays HOLD.", features: ["gemini draft", "gemini included", "per-card UI", "collect hold"], kinds: ["lead", "support", "content"], face: "Gemini", aia: "meta-gemini.aia" }
+  { id: "home", name: "Home & family", type: "work", family: "Automate It Away", aisle: "Home", official: true, price: 0, use: "ok", does: "Reminders, chores, school, same-day.", features: ["reminder", "calendar", "same-day cap"], kinds: ["chore", "school", "pickup", "repair"], useCategories: ["Community", "Personal Blog/Website"] },
+  { id: "consign", name: "Consignment & resale", type: "work", family: "Consign It Away", aisle: "Consign", official: true, price: 0, use: "ok", does: "Photo in. Listing draft. Collect HOLD until Yes + a real money pipe.", features: ["listing draft", "title hold", "collect hold"], kinds: ["list", "title", "payout"], useCategories: ["Shopping & Retail"] },
+  { id: "quote", name: "Insurance", type: "work", family: "Quote It Away", aisle: "Insurance", official: true, price: 0, use: "ok", does: "Fact-find and packet draft. Bind stays off.", features: ["packet draft", "bind off desk", "year-2 review"], kinds: ["lead", "quote", "call", "review"], face: "Insurance", packId: "vita", useCategories: ["Financial Services & Banking", "Professional Services & Self-Promotion"] },
+  { id: "qia", name: "Quote ops", type: "work", family: "Quote It Away", aisle: "Insurance", official: true, price: 0, use: "ok", does: "Intake, agent match, 7-day vetting, nudges, billing alerts, admin exceptions. Bind off. Collect HOLD.", features: ["quote match", "7-day vetting", "ops digests", "collect hold"], kinds: ["intake", "match", "vetting", "nudge", "billing", "admin"], face: "Quote ops", useCategories: ["Financial Services & Banking", "Professional Services & Self-Promotion"] },
+  { id: "fund", name: "Fund raise", type: "work", family: "Fund It Away", aisle: "Fund", official: true, price: 0, use: "ok", does: "Campaign draft. Credit waits on the owner.", features: ["campaign draft", "credit wait"], kinds: ["raise", "credit"], useCategories: ["Charitable & Non-Profit: Local & Community Organizations", "Financial Services & Banking"] },
+  { id: "land", name: "Land lot", type: "work", family: "Land", aisle: "Land", official: true, price: 0, use: "ok", does: "Lot note. Flood and title wait.", features: ["lot note", "flood wait", "title wait"], kinds: ["lot", "flood", "survey", "title"], useCategories: ["Real Estate"] },
+  { id: "aia", name: "AIA Help", type: "work", family: "Automate It Away", aisle: "AIA", official: true, price: 0, use: "ok", does: "World problem in. Card on the AIA Admin Desk. You tap.", features: ["talk drop", "ticket card", "draft reply"], kinds: ["broke", "login", "desk", "account", "pack", "pipe", "idea"], face: "AIA Help", useCategories: ["Web Services & Applications", "Responsible AI"] },
+  { id: "aia-adoption", name: "Try it on this desk", type: "work", family: "Automate It Away", aisle: "AIA", official: true, price: 0, use: "ok", does: "Try first. Drop real work. Workers tap Yes or Stop. Open packs customize this desk. Drafts stay on the card.", features: ["try-first", "worker-first", "open packs", "secure-by-design"], kinds: ["task", "errand", "idea", "project"], useCategories: ["Web Services & Applications", "Best Practices"] },
+  { id: "aia-implement", name: "Four steps on this desk", type: "work", family: "Automate It Away", aisle: "AIA", official: true, price: 0, use: "ok", does: "Find the leaks. Hook the pipes. Name a desk AI. You still tap. Collect stays HOLD.", features: ["four-steps", "audit", "pipes", "desk AI", "guardrails"], kinds: ["leak", "pipe", "agent", "guard"], useCategories: ["Web Services & Applications", "Best Practices", "Responsible Innovation"] },
+  { id: "meta", name: "Meta.aia Official World Pack", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Name your desk. Meta + Claude draft. You decide. The card is the UI. Collect stays HOLD.", features: ["meta draft", "claude included", "per-card UI", "worker webhook", "collect hold"], kinds: ["lead", "house", "shop", "office", "front-desk", "setup", "support", "content"], face: "Meta.aia", aia: "meta.aia", useCategories: ["Web Services & Applications", "Best Use of AI", "Responsible AI"] },
+  { id: "meta-gemini", name: "Meta.aia + Gemini", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Gemini desk AIs draft beside Meta. You pick. Bind your Google AI key on Pipes. Collect stays HOLD.", features: ["gemini draft", "gemini included", "per-card UI", "collect hold"], kinds: ["lead", "support", "content"], face: "Gemini", aia: "meta-gemini.aia", useCategories: ["Web Services & Applications", "Best Use of AI"] },
+  { id: "grok", name: "Grok.aia", type: "work", family: "Grok.aia", aisle: "Grok", official: true, price: 0, use: "ok", does: "Grok.aia runs desk jobs on the queue to Draft Ready. One job per reply. You tap Yes or Stop. Bind your xAI key on Pipes. Collect stays HOLD.", features: ["grok.aia", "job queue", "execute prepare", "collect hold"], kinds: ["job", "lead", "support", "automation"], face: "Grok.aia", aia: "grok.aia", useCategories: ["Web Services & Applications", "Best Use of AI", "Responsible AI"] },
+  { id: "meta-grok-build", name: "Meta.aia + Grok Build", type: "work", family: "Meta.aia", aisle: "Meta", official: true, price: 0, use: "ok", does: "Meta satellite for grok.aia — desk jobs to Draft Ready. You tap Yes or Stop. Bind your xAI key on Pipes. Collect stays HOLD.", features: ["grok.aia", "job queue", "execute prepare", "collect hold"], kinds: ["job", "lead", "support", "automation"], face: "Grok Build", aia: "meta-grok-build.aia", useCategories: ["Web Services & Applications", "Best Use of AI", "Technical Achievement"] }
 ];
 
 const COLORS = [
@@ -46,7 +49,9 @@ const PACK_FILES = {
   "meta-creator-studio": function () { return require("../packs/meta-creator-studio.json"); },
   "meta-setup": function () { return require("../packs/meta-setup.json"); },
   "meta-claude": function () { return require("../packs/meta-claude.json"); },
-  "meta-gemini": function () { return require("../packs/meta-gemini.json"); }
+  "meta-gemini": function () { return require("../packs/meta-gemini.json"); },
+  "meta-grok-build": function () { return require("../packs/meta-grok-build.json"); },
+  grok: function () { return require("../packs/grok.json"); }
 };
 
 function wantedRows() {
@@ -162,6 +167,15 @@ function accountForPackRead(req, workspace) {
   return (mem.accounts || []).find(function (a) { return a && a.id === id; }) || null;
 }
 
+function packUseCategoriesOf(p) {
+  const raw = [].concat(
+    p && p.useCategories || [],
+    p && p.useCategory ? [p.useCategory] : [],
+    p && p.categories || []
+  );
+  return useCategories.normalizeList(raw);
+}
+
 function publicPack(p, acc) {
   if (!p) return null;
   const ask = Number(p.ask != null ? p.ask : p.price) || 0;
@@ -173,6 +187,7 @@ function publicPack(p, acc) {
   const grok = isGrokPack(p);
   const vis = String(p.visibility || p.status || "").toLowerCase();
   const listed = vis === "listed" || vis === "published" || vis === "submitted" || (!p.official && (p.status === "listed" || p.status === "published" || p.status === "submitted"));
+  const cats = packUseCategoriesOf(p);
   return {
     id: p.id,
     name: p.name,
@@ -189,6 +204,8 @@ function publicPack(p, acc) {
     face: p.face || p.name,
     features: p.features || [],
     kinds: Array.isArray(p.kinds) ? p.kinds : String(p.kinds || "").split(/[,;]+/).map(function (s) { return s.trim(); }).filter(Boolean),
+    useCategories: cats,
+    useCategory: cats[0] || null,
     creator: grok ? "Grok · AIA Studio" : (p.creator || (p.official ? "AIA" : p.workspace || "Listed creator")),
     creatorId: grok ? "grok" : (p.creatorId || p.workspace || (p.official ? "aia" : p.id)),
     authoredBy: grok ? "grok" : (p.authoredBy || "owner"),
@@ -254,6 +271,17 @@ function findPack(id, opts) {
     const gemini = allPacks(opts).find(function (p) { return p.id === "meta-gemini"; });
     if (gemini) return gemini;
   }
+  if (
+    want === "grok" ||
+    want === "grok.aia" ||
+    want === "grok-build" ||
+    want === "meta-grok-build" ||
+    want === "meta-official-grok-build" ||
+    want === "meta-grok-build.aia"
+  ) {
+    const grok = allPacks(opts).find(function (p) { return p.id === "grok"; });
+    if (grok) return grok;
+  }
   return allPacks(opts).find(function (p) {
     if (!p) return false;
     if (p.id === want || String(p.name || "").toLowerCase() === want) return true;
@@ -265,10 +293,17 @@ function findPack(id, opts) {
 function searchPacks(q, opts) {
   const term = String(q || "").trim().toLowerCase();
   const acc = opts && opts.account;
-  const rows = allPacks(opts).map(function (p) { return publicPack(p, acc); }).filter(Boolean);
+  const useFilter = opts && (opts.useCategory || opts.category || opts.use);
+  let rows = allPacks(opts).map(function (p) { return publicPack(p, acc); }).filter(Boolean);
+  if (useFilter) {
+    rows = rows.filter(function (p) {
+      return useCategories.matchesFilter(p.useCategories, useFilter);
+    });
+  }
   if (!term) return rows;
   return rows.filter(function (p) {
-    return [p.id, p.name, p.family, p.aisle, p.does, p.face, p.creator, p.aia, p.file].join(" ").toLowerCase().indexOf(term) >= 0;
+    const catBlob = useCategories.blobOf(p.useCategories);
+    return [p.id, p.name, p.family, p.aisle, p.does, p.face, p.creator, p.aia, p.file, catBlob].join(" ").toLowerCase().indexOf(term) >= 0;
   });
 }
 
@@ -489,6 +524,11 @@ function normalizeCreatorPack(body, workspace, person) {
       niche: clip(body.niche || body.family, 40),
       family: clip(body.family || body.niche || workspace, 40),
       aisle: clip(body.aisle || body.niche || "Creator", 24),
+      useCategories: useCategories.normalizeList([].concat(
+        body.useCategories || [],
+        body.useCategory ? [body.useCategory] : [],
+        body.categories || []
+      )),
       does: clip(body.does, 200),
       fields: body.fields || [],
       kinds: body.kinds,
@@ -604,6 +644,8 @@ function packFileOf(listing) {
     does: listing && listing.does,
     family: listing && listing.family,
     aisle: listing && listing.aisle,
+    useCategories: listing && listing.useCategories || [],
+    useCategory: listing && listing.useCategory || null,
     kinds: listing && listing.kinds,
     rules: listing && (listing.ruleRows || listing.rules) || [],
     ais: listing && listing.aiRows || [],
@@ -784,16 +826,26 @@ async function packHandler(req, res) {
       const rails = ais.railsOf(shop);
       return res.status(200).json({ ok: true, desk: shop.slug, ais: rails.ais, count: rails.count, rails: rails.rails, never: rails.never, aia: rails.aia, internet: rails.net });
     }
-    const rows = searchPacks(q.q || q.search || "", { mine: mine, workspace: workspace, account: acc });
+    if (q.categories === "1" || q.categories === "true" || q.useCategories === "1" || q.useCategories === "true") {
+      return res.status(200).json({ ok: true, useCategories: useCategories.taxonomyPublic() });
+    }
+    const rows = searchPacks(q.q || q.search || "", {
+      mine: mine,
+      workspace: workspace,
+      account: acc,
+      useCategory: q.useCategory || q.category || q.use || ""
+    });
     const deskDraft = !!pickDrafter(workspace);
     return res.status(200).json({
       ok: true,
       q: String(q.q || q.search || "").slice(0, 80),
+      useCategory: String(q.useCategory || q.category || q.use || "").slice(0, 80),
       packs: rows,
       official: rows.filter(function (p) { return p.official && p.type === "work"; }),
       wanted: rows.filter(function (p) { return p.wanted; }),
       color: rows.filter(function (p) { return p.type === "cosmetic"; }),
       creator: rows.filter(function (p) { return !p.official && !p.wanted && p.type !== "cosmetic"; }),
+      useCategories: useCategories.taxonomyPublic(),
       grok: { on: deskDraft, note: deskDraft ? "Grok drafts in Creators Studio. Never Send." : "A Desk AI can't draft on this phone yet." },
       studio: grokStudio(),
       never: ["send", "stop", "pay"],
@@ -1273,3 +1325,5 @@ module.exports.moneyPipeLive = moneyPipeLive;
 module.exports.readAiaPack = readAiaPack;
 module.exports.packFileOf = packFileOf;
 module.exports.ais = ais;
+module.exports.useCategories = useCategories;
+module.exports.packUseCategoriesOf = packUseCategoriesOf;

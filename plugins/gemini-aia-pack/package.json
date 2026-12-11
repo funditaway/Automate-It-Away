@@ -1,26 +1,28 @@
 {
   "name": "gemini-aia-pack",
-  "version": "1.0.0",
-  "description": "Modular Gemini integration pack for Automate It Away (AIA) and AIA Desk AI",
+  "version": "1.1.0",
+  "description": "Modular Gemini integration pack for Automate It Away (AIA) — Interactions API + official Gemini skills",
   "type": "module",
   "main": "deploy_gemini_aia_pack.mjs",
   "scripts": {
     "doctor": "node ./doctor.mjs",
-    "smoke": "node ./deploy_gemini_aia_pack.mjs",
-    "eval": "node ./run-evals.mjs",
-    "batch": "node ./run-batch.mjs",
+    "smoke": "AIA_GEMINI_DRY_RUN=1 node ./deploy_gemini_aia_pack.mjs",
+    "eval": "AIA_GEMINI_DRY_RUN=1 node ./run-evals.mjs",
+    "batch": "AIA_GEMINI_DRY_RUN=1 node ./run-batch.mjs",
     "serve": "node ./serve-queue.mjs"
   },
   "dependencies": {
-    "@google/genai": "^1.0.0",
+    "@google/genai": "^3.8.0",
     "js-yaml": "^4.1.0"
   },
   "aia": {
     "rails": [
       "draft-only",
       "human-yes-stop",
-      "collect-hold"
+      "collect-hold",
+      "interactions-api"
     ],
-    "related_pack": "meta-gemini"
+    "related_pack": "meta-gemini",
+    "default_model": "gemini-4-hydrogen"
   }
 }

@@ -1,9 +1,9 @@
 {
   "name": "automate-it-away",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "author": "Automate It Away <support@automateitaway.com>",
-  "description": "Seamlessly automate workflows, trigger background task agents, and execute multi-step desk scripts via Automate It Away directly inside Grok chats.",
-  "mcp_endpoint": "https://api.automateitaway.com/mcp",
+  "description": "AIA 🤖 - Automate It Away desks for Grok Bot / Grok Build: run queue jobs to Draft Ready, capture exceptions, and prepare owner Yes/Stop — one job per reply. Desk AIs draft only; Collect stays HOLD.",
+  "mcp_endpoint": "https://automateitaway.com/mcp",
   "homepage": "https://automateitaway.com",
   "repository": "https://github.com/funditaway/Automate-It-Away",
   "license": "MIT"

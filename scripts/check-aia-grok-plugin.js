@@ -16,6 +16,7 @@ const required = [
   "skills/automate-it-away/SKILL.md",
   "skills/aia-desk/SKILL.md",
   "skills/aia-packs/SKILL.md",
+  "skills/aia-job-queue/SKILL.md",
   "assets/logo.svg",
 ];
 
@@ -35,6 +36,19 @@ if (manifest.name !== "automate-it-away") {
 }
 if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(manifest.name)) {
   console.error("invalid plugin name");
+  failed += 1;
+}
+if (manifest.displayName !== "AIA 🤖 - Automate It Away") {
+  console.error("manifest displayName must be AIA 🤖 - Automate It Away");
+  failed += 1;
+}
+if (manifest.mcpEndpoint !== "https://automateitaway.com/mcp") {
+  console.error("manifest mcpEndpoint must be https://automateitaway.com/mcp");
+  failed += 1;
+}
+const cursor = JSON.parse(fs.readFileSync(path.join(root, ".cursor-plugin/plugin.json"), "utf8"));
+if (cursor.mcp_endpoint !== "https://automateitaway.com/mcp") {
+  console.error("cursor mcp_endpoint must be https://automateitaway.com/mcp");
   failed += 1;
 }
 
@@ -60,6 +74,20 @@ for (const { label, re } of banned) {
 }
 if (!server.includes("automateitaway.com")) {
   console.error("server must default to automateitaway.com");
+  failed += 1;
+}
+for (const tool of ["aia_execute_job", "aia_run_queue", "aia_recommend"]) {
+  if (!server.includes(tool)) {
+    console.error("server missing tool:", tool);
+    failed += 1;
+  }
+}
+if (!server.includes("compactJob") || !server.includes("one job per reply")) {
+  console.error("server should return Grok-compact one-job payloads");
+  failed += 1;
+}
+if (!/limit\) \|\| 1/.test(server) && !/Number\(args\.limit\) \|\| 1/.test(server)) {
+  console.error("aia_run_queue should default limit=1 for Grok");
   failed += 1;
 }
 
