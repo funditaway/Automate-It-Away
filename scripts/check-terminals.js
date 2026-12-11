@@ -6,6 +6,7 @@ require("./_env-guard");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const vm = require("vm");
 
 const root = path.join(__dirname, "..");
 const store = path.join(os.tmpdir(), "aia-terminals-" + Date.now() + "-" + process.pid + ".json");
@@ -52,6 +53,493 @@ async function call(handler, method, headers, body, query, url) {
 
 function read(rel) { return fs.readFileSync(path.join(root, rel), "utf8"); }
 
+// A small document that actually builds elements. textContent stays text.
+// innerHTML, outerHTML, and insertAdjacentHTML parse tags, so a markup sink
+// shows up as img / svg / script children. HTML comments are not elements.
+const VOID_TAGS = { img: 1, input: 1, br: 1, meta: 1, link: 1, path: 1, source: 1, hr: 1, area: 1, base: 1, col: 1, embed: 1, wbr: 1 };
+
+function walk(el, fn) {
+  if (!el) return;
+  fn(el);
+  (el.children || []).forEach(function (child) { walk(child, fn); });
+}
+
+function matchSimple(el, part) {
+  let rest = part;
+  if (rest.charAt(0) === "#") {
+    const cut = rest.search(/[\[.]/);
+    const id = cut < 0 ? rest.slice(1) : rest.slice(1, cut);
+    if ((el.id || el.getAttribute("id")) !== id) return false;
+    rest = cut < 0 ? "" : rest.slice(cut);
+  }
+  if (!rest) return true;
+  if (rest.charAt(0) === ".") {
+    const cls = rest.slice(1);
+    return new RegExp("(^|\\s)" + cls + "(\\s|$)").test(el.className || "");
+  }
+  const br = rest.indexOf("[");
+  const tag = (br < 0 ? rest : rest.slice(0, br)).toUpperCase();
+  if (tag && el.tagName !== tag) return false;
+  if (br < 0) return true;
+  const attr = rest.slice(br).match(/^\[\s*([^\s=~\]]+)\s*=\s*["']?([^"'\]]*)["']?\s*\]$/);
+  if (!attr) return false;
+  return el.getAttribute(attr[1]) === attr[2];
+}
+
+function makeDocument() {
+  const byId = Object.create(null);
+  const sinks = [];
+  function register(el) {
+    const id = el.id || (el.getAttribute && el.getAttribute("id"));
+    if (id) byId[id] = el;
+  }
+  function applyAttrs(el, raw) {
+    const re = /([:@\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let found;
+    while ((found = re.exec(raw))) {
+      const key = found[1].toLowerCase();
+      const val = found[2] != null ? found[2] : found[3] != null ? found[3] : found[4] != null ? found[4] : "";
+      el.setAttribute(key, val);
+      if (key === "id") el.id = val;
+      if (key === "class") el.className = val;
+      if (key === "hidden") el.hidden = true;
+      if (key === "href") el.href = val;
+      if (key === "src") el.src = val;
+    }
+  }
+  function parseInto(parent, html) {
+    const root = make("div");
+    const stack = [root];
+    const re = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][\w:-]*)([^>]*?)(\/?)>|([^<]+)/g;
+    let found;
+    while ((found = re.exec(String(html)))) {
+      if (found[0].indexOf("<!--") === 0) continue;
+      if (found[5] != null) {
+        const cur = stack[stack.length - 1];
+        if (found[5]) cur._text += found[5];
+        continue;
+      }
+      const closing = found[1] === "/";
+      const tag = found[2].toLowerCase();
+      if (closing) {
+        for (let i = stack.length - 1; i >= 1; i--) {
+          const top = stack.pop();
+          if (top.tagName === tag.toUpperCase()) break;
+        }
+        continue;
+      }
+      const el = make(tag);
+      applyAttrs(el, found[3] || "");
+      stack[stack.length - 1].appendChild(el);
+      const self = found[4] === "/" || VOID_TAGS[tag];
+      if (!self) stack.push(el);
+    }
+    while (root.firstChild) parent.appendChild(root.firstChild);
+  }
+  function make(tag) {
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      children: [],
+      attrs: Object.create(null),
+      parent: null,
+      id: "",
+      className: "",
+      hidden: false,
+      href: "",
+      src: "",
+      value: "",
+      _text: "",
+      listeners: Object.create(null),
+      style: {},
+      classList: null
+    };
+    el.classList = {
+      toggle: function (cls, on) {
+        const parts = String(el.className || "").split(/\s+/).filter(Boolean);
+        const has = parts.indexOf(cls) >= 0;
+        const want = on === undefined ? !has : !!on;
+        const next = parts.filter(function (c) { return c !== cls; });
+        if (want) next.push(cls);
+        el.className = next.join(" ");
+        el.attrs.class = el.className;
+      },
+      add: function (cls) { el.classList.toggle(cls, true); },
+      remove: function (cls) { el.classList.toggle(cls, false); },
+      contains: function (cls) { return String(el.className || "").split(/\s+/).indexOf(cls) >= 0; }
+    };
+    el.setAttribute = function (key, val) {
+      const k = String(key).toLowerCase();
+      el.attrs[k] = String(val);
+      if (k === "id") { el.id = String(val); byId[el.id] = el; }
+      if (k === "class") el.className = String(val);
+      if (k === "href") el.href = String(val);
+      if (k === "src") el.src = String(val);
+      if (k === "hidden") el.hidden = true;
+    };
+    el.getAttribute = function (key) {
+      const k = String(key).toLowerCase();
+      return Object.prototype.hasOwnProperty.call(el.attrs, k) ? el.attrs[k] : null;
+    };
+    el.appendChild = function (child) {
+      if (!child) return child;
+      if (child.parent) child.parent.removeChild(child);
+      child.parent = el;
+      el.children.push(child);
+      if (child.id) byId[child.id] = child;
+      return child;
+    };
+    el.removeChild = function (child) {
+      const i = el.children.indexOf(child);
+      if (i >= 0) el.children.splice(i, 1);
+      if (child) child.parent = null;
+      return child;
+    };
+    el.addEventListener = function (type, fn) {
+      el.listeners[type] = el.listeners[type] || [];
+      el.listeners[type].push(fn);
+    };
+    el.removeEventListener = function () {};
+    el.click = function () {
+      (el.listeners.click || []).forEach(function (fn) { fn.call(el, { type: "click", target: el, preventDefault: function () {} }); });
+    };
+    el.focus = function () {};
+    el.querySelectorAll = function (sel) { return queryAll(el, sel); };
+    el.querySelector = function (sel) { return queryAll(el, sel)[0] || null; };
+    Object.defineProperty(el, "textContent", {
+      get: function () { return el._text; },
+      set: function (val) { el._text = val == null ? "" : String(val); el.children = []; }
+    });
+    Object.defineProperty(el, "innerHTML", {
+      get: function () { return ""; },
+      set: function (val) {
+        sinks.push({ how: "innerHTML", html: String(val) });
+        el.children = [];
+        el._text = "";
+        parseInto(el, val);
+      }
+    });
+    Object.defineProperty(el, "outerHTML", {
+      get: function () { return ""; },
+      set: function (val) {
+        sinks.push({ how: "outerHTML", html: String(val) });
+        el.children = [];
+        el._text = "";
+        parseInto(el, val);
+      }
+    });
+    el.insertAdjacentHTML = function (where, val) {
+      sinks.push({ how: "insertAdjacentHTML", html: String(val) });
+      parseInto(where === "afterbegin" ? el : el, val);
+    };
+    Object.defineProperty(el, "firstChild", { get: function () { return el.children[0] || null; } });
+    return el;
+  }
+  function queryAll(rootEl, sel) {
+    const parts = String(sel || "").trim().split(/\s+/).filter(Boolean);
+    let nodes = [rootEl];
+    parts.forEach(function (part) {
+      const next = [];
+      nodes.forEach(function (node) {
+        walk(node, function (el) {
+          if (el !== node && matchSimple(el, part)) next.push(el);
+        });
+      });
+      nodes = next;
+    });
+    return nodes;
+  }
+  const doc = {
+    byId: byId,
+    sinks: sinks,
+    make: make,
+    nodeType: 9,
+    readyState: "complete",
+    documentElement: null,
+    head: null,
+    body: null,
+    createElement: make,
+    getElementById: function (id) { return byId[id] || null; },
+    addEventListener: function () {},
+    querySelectorAll: function (sel) { return queryAll(doc.body || make("body"), sel); },
+    querySelector: function (sel) { return (doc.querySelectorAll(sel) || [])[0] || null; }
+  };
+  doc.documentElement = make("html");
+  doc.head = make("head");
+  doc.body = make("body");
+  return { doc: doc, parseInto: parseInto, make: make };
+}
+
+function documentFromHTML(html) {
+  const built = makeDocument();
+  const holder = built.make("div");
+  built.parseInto(holder, html);
+  function take(tag) {
+    let found = null;
+    walk(holder, function (el) { if (!found && el.tagName === tag) found = el; });
+    return found;
+  }
+  const body = take("BODY");
+  const head = take("HEAD");
+  if (head) built.doc.head = head;
+  if (body) built.doc.body = body;
+  walk(built.doc.head, function (el) { if (el.id) built.doc.byId[el.id] = el; });
+  walk(built.doc.body, function (el) { if (el.id) built.doc.byId[el.id] = el; });
+  return built.doc;
+}
+
+function visibleText(el) {
+  if (!el) return "";
+  let text = el._text || "";
+  (el.children || []).forEach(function (child) { text += visibleText(child); });
+  return text;
+}
+
+function badMarkup(el) {
+  const hits = [];
+  walk(el, function (node) {
+    if (node !== el && /^(IMG|SVG|SCRIPT)$/.test(node.tagName)) hits.push(node.tagName);
+  });
+  return hits;
+}
+
+function findTagText(rootEl, tag, text) {
+  let found = null;
+  walk(rootEl, function (el) {
+    if (!found && el.tagName === tag && el.textContent === text) found = el;
+  });
+  return found;
+}
+
+function runScript(src, doc, extras) {
+  const sandbox = {
+    console: console,
+    Promise: Promise,
+    Array: Array,
+    Object: Object,
+    String: String,
+    Number: Number,
+    Boolean: Boolean,
+    JSON: JSON,
+    Error: Error,
+    RegExp: RegExp,
+    Math: Math,
+    Date: Date,
+    isFinite: isFinite,
+    parseInt: parseInt,
+    parseFloat: parseFloat,
+    encodeURIComponent: encodeURIComponent,
+    decodeURIComponent: decodeURIComponent,
+    setTimeout: setTimeout,
+    clearTimeout: clearTimeout,
+    document: doc,
+    localStorage: extras.localStorage,
+    fetch: extras.fetch,
+    location: extras.location,
+    navigator: { userAgent: "aia-check" }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.parent = sandbox;
+  sandbox.self = sandbox;
+  sandbox.addEventListener = function () {};
+  sandbox.removeEventListener = function () {};
+  vm.runInNewContext(src, sandbox, { filename: extras.filename || "page.js" });
+  return sandbox;
+}
+
+function memoryStorage(seed) {
+  const mem = Object.assign(Object.create(null), seed || {});
+  return {
+    getItem: function (key) { return Object.prototype.hasOwnProperty.call(mem, key) ? mem[key] : null; },
+    setItem: function (key, val) { mem[key] = String(val); },
+    removeItem: function (key) { delete mem[key]; }
+  };
+}
+
+async function settle() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise(function (resolve) { setImmediate(resolve); });
+}
+
+function harnessChecks(page, moreHtml, vercelText, navSrc) {
+  const doc = documentFromHTML(page);
+  const scripts = [];
+  walk(doc.body, function (el) { if (el.tagName === "SCRIPT" && el.getAttribute("src")) scripts.push(el.getAttribute("src")); });
+  walk(doc.head, function (el) { if (el.tagName === "SCRIPT" && el.getAttribute("src")) scripts.push(el.getAttribute("src")); });
+  check(scripts.some(function (src) { return /(^|\/)desk-nav\.js$/.test(src); }), "H1 terminals.html loads desk-nav.js (" + scripts.join(", ") + ")");
+  const bottom = doc.getElementById("desk-nav");
+  const tabs = bottom ? (bottom.children || []).filter(function (el) { return el.tagName === "A" && el.getAttribute("data-tab"); }) : [];
+  const tabIds = tabs.map(function (el) { return el.getAttribute("data-tab"); });
+  check(tabIds.join(",") === "queue,drop,create,history,more", "H2 bottom nav is Queue Drop Create History More (" + tabIds.join(",") + ")");
+
+  const navDoc = documentFromHTML(page);
+  runScript(navSrc, navDoc, {
+    filename: "desk-nav.js",
+    localStorage: memoryStorage({}),
+    fetch: function () { return Promise.reject(new Error("desk-nav must not fetch")); },
+    location: { pathname: "/terminals", search: "", hash: "" }
+  });
+  const moreTab = navDoc.querySelectorAll("#desk-nav [data-tab=more]")[0];
+  const queueTab = navDoc.querySelectorAll("#desk-nav [data-tab=queue]")[0];
+  check(!!moreTab && moreTab.classList.contains("on"), "H3 /terminals lights the More tab");
+  check(!queueTab || !queueTab.classList.contains("on"), "H3 /terminals does not light Queue");
+
+  const moreDoc = documentFromHTML(moreHtml);
+  let tile = null;
+  walk(moreDoc.body, function (el) {
+    if (tile || el.tagName !== "A") return;
+    const text = visibleText(el);
+    if (text.indexOf("Terminals") >= 0 && text.indexOf("People and projects, each with a desk for tasks and jobs.") >= 0) tile = el;
+  });
+  check(!!tile && tile.getAttribute("href") === "/terminals", "H4 More tile href is /terminals (" + (tile && tile.getAttribute("href")) + ")");
+
+  let vercel;
+  try { vercel = JSON.parse(vercelText); } catch (e) { vercel = null; }
+  const rewrite = vercel && (vercel.rewrites || []).find(function (row) { return row && row.source === "/terminals"; });
+  check(!!rewrite && rewrite.destination === "/terminals.html", "H5 /terminals rewrites to /terminals.html (" + (rewrite && rewrite.destination) + ")");
+}
+
+async function pageBehavior(pageSrc, uiSrc) {
+  const IMG = "<img src=x onerror=alert(1)>";
+  const SVG = "<svg onload=alert(1)>";
+  const needsJob = {
+    id: "job_need", status: "waiting", decide: true, kind: "task", title: "Call the school",
+    needs: [{ id: "yes" }, { id: "stop" }, { id: "kill" }]
+  };
+  const runningJob = { id: "job_run", status: "out", kind: "note", title: "Going" };
+
+  function boot(storage, youRole, jobs) {
+    const doc = documentFromHTML(pageSrc);
+    const posts = [];
+    const fetch = function (url, opts) {
+      const method = (opts && opts.method) || "GET";
+      const rec = { url: String(url), method: method, body: opts && opts.body };
+      if (method !== "GET") posts.push(rec);
+      let body;
+      if (String(url).indexOf("/api/jobs") >= 0) {
+        body = { ok: true, jobs: jobs || [], you: { role: youRole, kind: youRole } };
+      } else if (method === "GET") {
+        body = {
+          ok: true,
+          master: { name: "Ada Home" },
+          terminals: [{
+            id: "t_ui",
+            name: IMG,
+            queues: [],
+            humans: [{ id: "h_ui", name: SVG, desk: "ada" }],
+            projects: []
+          }],
+          desks: [{ slug: "ada", name: "Ada" }],
+          queues: []
+        };
+      } else {
+        body = { ok: true, terminals: [], desks: [], queues: [] };
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: function () { return Promise.resolve(body); }
+      });
+    };
+    const box = runScript(uiSrc, doc, {
+      filename: "terminals.js",
+      localStorage: storage,
+      fetch: fetch,
+      location: { pathname: "/terminals", search: "", hash: "" }
+    });
+    return { doc: doc, posts: posts, box: box };
+  }
+
+  const signedOut = boot(memoryStorage({}), "owner", [needsJob]);
+  await settle();
+  const leaked = visibleText(signedOut.doc.getElementById("terminal-list"));
+  check(signedOut.doc.getElementById("signed-out").hidden === false, "U5 signed out shows Sign in");
+  check(signedOut.doc.getElementById("home").hidden === true, "U5 signed out hides terminals");
+  check(leaked.indexOf(IMG) < 0, "U5 signed out does not paint terminals");
+  check(signedOut.posts.length === 0, "U5 signed out sends nothing");
+
+  const deniedStore = memoryStorage({ aia_session: "tok-denied" });
+  const deniedDoc = documentFromHTML(pageSrc);
+  const deniedPosts = [];
+  runScript(uiSrc, deniedDoc, {
+    filename: "terminals.js",
+    localStorage: deniedStore,
+    fetch: function (url, opts) {
+      if (((opts && opts.method) || "GET") !== "GET") deniedPosts.push(url);
+      return Promise.resolve({
+        ok: false,
+        status: 403,
+        json: function () { return Promise.resolve({ ok: false, error: "Sign in to open terminals." }); }
+      });
+    },
+    location: { pathname: "/terminals", search: "", hash: "" }
+  });
+  await settle();
+  check(deniedDoc.getElementById("signed-out").hidden === false && deniedDoc.getElementById("home").hidden === true, "U5 a refused sign-in shows Sign in and hides terminals");
+
+  async function openDesk(role) {
+    const live = boot(memoryStorage({ aia_session: "tok-live" }), role, role === "owner" ? [needsJob, runningJob] : [needsJob, runningJob]);
+    await settle();
+    const openTerminal = findTagText(live.doc.getElementById("terminal-list"), "BUTTON", "Open");
+    check(!!openTerminal, "terminal Open button is painted for " + role);
+    if (openTerminal) openTerminal.click();
+    const title = live.doc.getElementById("one-name");
+    check(title && title.textContent === IMG && badMarkup(title).length === 0, "U2 terminal name is plain text (" + badMarkup(title).join(",") + ")");
+    check(live.doc.sinks.every(function (s) { return !/<\s*(img|svg|script)\b/i.test(s.html); }), "U2 no markup sink while painting the terminal");
+    const openDeskBtn = findTagText(live.doc.getElementById("human-list"), "BUTTON", "Open");
+    check(!!openDeskBtn, "desk Open button is painted for " + role);
+    if (openDeskBtn) openDeskBtn.click();
+    await settle();
+    const deskTitle = live.doc.getElementById("desk-name");
+    const linkHeads = [];
+    walk(live.doc.getElementById("human-list"), function (el) { if (el.tagName === "H2") linkHeads.push(el); });
+    check(linkHeads.length === 1 && linkHeads[0].textContent === SVG && badMarkup(linkHeads[0]).length === 0, "U3 desk link name is plain text");
+    check(deskTitle && deskTitle.textContent === SVG && badMarkup(deskTitle).length === 0, "U3 open desk name is plain text");
+    return live;
+  }
+
+  const owner = await openDesk("owner");
+  const beforeStop = owner.posts.length;
+  const stopBtn = findTagText(owner.doc.getElementById("task-list"), "BUTTON", "Stop");
+  const killBtn = findTagText(owner.doc.getElementById("task-list"), "BUTTON", "Kill");
+  check(!!stopBtn && !!killBtn, "owner Needs you card shows Stop and Kill");
+  if (stopBtn) stopBtn.click();
+  await settle();
+  check(owner.doc.getElementById("stop-sheet").hidden === false, "U1 Stop opens Stop?");
+  check(visibleText(owner.doc.getElementById("stop-sheet")).indexOf("Stop?") >= 0, "U1 the sheet says Stop?");
+  check(owner.posts.length === beforeStop, "U1 Stop sends no POST on the first tap (" + owner.posts.length + ")");
+  owner.doc.getElementById("stop-keep").click();
+  await settle();
+  const beforeKill = owner.posts.length;
+  if (killBtn) killBtn.click();
+  await settle();
+  check(owner.doc.getElementById("stop-sheet").hidden === false, "U1 Kill opens Stop?");
+  check(owner.posts.length === beforeKill, "U1 Kill sends no POST on the first tap");
+
+  needsJob.status = "killed";
+  owner.doc.getElementById("stop-yes").click();
+  await settle();
+  check(owner.posts.length === beforeKill, "U7 confirming Stop? does not post when the card is already stopped");
+  needsJob.status = "waiting";
+  if (killBtn) killBtn.click();
+  await settle();
+  const beforeYes = owner.posts.length;
+  owner.doc.getElementById("stop-yes").click();
+  await settle();
+  check(owner.posts.length === beforeYes + 1, "U7 confirming Stop? posts once (" + owner.posts.length + ")");
+  let posted = null;
+  try { posted = JSON.parse(owner.posts[owner.posts.length - 1].body); } catch (e) { posted = null; }
+  check(posted && posted.action === "kill" && posted.confirm === true && posted.id === "job_need", "U7 the confirmed post is Kill");
+
+  const guest = await openDesk("member");
+  const guestStop = findTagText(guest.doc.getElementById("task-list"), "BUTTON", "Stop");
+  const guestKill = findTagText(guest.doc.getElementById("task-list"), "BUTTON", "Kill");
+  const guestYes = findTagText(guest.doc.getElementById("task-list"), "BUTTON", "Yes");
+  const runStop = findTagText(guest.doc.getElementById("job-list"), "BUTTON", "Stop");
+  check(!guestStop && !guestKill && !!guestYes, "U4 a non-owner Needs you card has Yes and no Stop or Kill");
+  check(!runStop, "U4 a non-owner Running card has no Stop");
+}
+
 async function main() {
   const page = read("terminals.html");
   const ui = read("terminals.js");
@@ -62,6 +550,8 @@ async function main() {
   const vercel = read("vercel.json");
   const pkg = read("package.json");
   const nav = read("desk-nav.js");
+  harnessChecks(page, more, vercel, nav);
+  await pageBehavior(page, ui);
 
   const onScreen = [
     "Terminals",
@@ -357,6 +847,91 @@ async function main() {
     action: "add-desk", terminalId: boId, side: "human", desk: "ada"
   }, { via: "terminals" });
   check(sneak.statusCode === 400 && sneak.body && sneak.body.error === "That desk is not on this account.", "another account cannot attach this desk");
+
+  const capSave = await call(auth, "POST", owner, { action: "save", name: "Cap box" }, { via: "terminals" });
+  const capId = capSave.body && capSave.body.terminals && capSave.body.terminals[0] && capSave.body.terminals[0].id;
+  const capRow = (acc.terminals || []).find(function (row) { return row && row.id === capId; });
+  check(capSave.statusCode === 200 && !!capRow, "A5 setup terminal");
+
+  const boRow = (lib.mem.workspaces || []).find(function (w) { return w && w.slug === "bo-home"; });
+  const boPin = boRow && boRow.pin;
+  const boAccountId = boRow && boRow.accountId;
+  const wsCount = (lib.mem.workspaces || []).length;
+  const takeover = await call(auth, "POST", owner, {
+    action: "open-desk", terminalId: capId, side: "human", name: "Bo Home", pin: "9090"
+  }, { via: "terminals" });
+  check(takeover.statusCode === 409 && takeover.body && /already open/i.test(String(takeover.body.error || "")), "A1 another account's desk name is already open");
+  check((lib.mem.workspaces || []).length === wsCount && (lib.mem.workspaces || []).filter(function (w) { return w && w.slug === "bo-home"; }).length === 1, "A1 the existing desk row is unchanged");
+  check(boRow && boRow.pin === boPin && boRow.accountId === boAccountId, "A1 the other account still owns that desk");
+  const attackLogin = await call(auth, "POST", { "x-workspace": "bo-home" }, { action: "login", slug: "bo-home", pin: "9090" }, {});
+  check(attackLogin.statusCode === 401, "A1 the new code does not open that desk (" + attackLogin.statusCode + ")");
+
+  lib.mem.workspaces.push({
+    slug: "pend-seat", biz: "Pending Seat", accountId: "acct_other",
+    people: [{ id: "p_pend_t", name: "Ada", role: "helper", kind: "helper", status: "pending", accountId: acc.id }]
+  });
+  lib.mem.workspaces.push({
+    slug: "deny-seat", biz: "Denied Seat", accountId: "acct_other",
+    people: [{ id: "p_deny_t", name: "Ada", role: "helper", kind: "helper", status: "denied", accountId: acc.id }]
+  });
+  const seatList = await call(auth, "GET", owner, {}, { via: "terminals" });
+  const seatSlugs = ((seatList.body && seatList.body.desks) || []).map(function (d) { return d && d.slug; });
+  check(seatList.statusCode === 200 && seatSlugs.indexOf("ada") >= 0, "A4 an open desk is still listed");
+  check(seatSlugs.indexOf("pend-seat") < 0 && seatSlugs.indexOf("deny-seat") < 0, "A4 pending and denied seats are not readable desks (" + seatSlugs.join(",") + ")");
+
+  capRow.humans = [];
+  for (let i = 0; i < 24; i++) capRow.humans.push({ id: "h_cap_" + i, name: "H" + i, desk: "seed-" + i });
+  lib.mem.workspaces.push({
+    slug: "cap-extra", biz: "Cap Extra", accountId: acc.id,
+    people: [{ id: "p_cap_extra", name: "Ada", role: "owner", kind: "owner", status: "approved", accountId: acc.id }]
+  });
+  acc.desks = (acc.desks || []).concat(["cap-extra"]);
+  const deskCap = await call(auth, "POST", owner, {
+    action: "add-desk", terminalId: capId, side: "human", desk: "cap-extra"
+  }, { via: "terminals" });
+  check((deskCap.statusCode === 400 || deskCap.statusCode === 409) && capRow.humans.length === 24, "A5 a 25th desk is refused (" + deskCap.statusCode + ", " + capRow.humans.length + ")");
+
+  capRow.queues = [];
+  acc.queues = [];
+  for (let i = 0; i < 12; i++) {
+    const id = "q_cap_" + i;
+    acc.queues.push({ id: id, name: "Q" + i, desks: [SLUG] });
+    capRow.queues.push(id);
+  }
+  acc.queues.push({ id: "q_cap_extra", name: "Q extra", desks: [SLUG] });
+  const queueCap = await call(auth, "POST", owner, {
+    action: "add-queue", terminalId: capId, queueId: "q_cap_extra"
+  }, { via: "terminals" });
+  check((queueCap.statusCode === 400 || queueCap.statusCode === 409) && capRow.queues.length === 12 && capRow.queues.indexOf("q_cap_extra") < 0, "A6 a 13th queue is refused (" + queueCap.statusCode + ")");
+
+  const boAcc = (lib.mem.accounts || []).find(function (a) { return a && a.email === "bo-terminals@example.test"; });
+  if (boAcc) boAcc.queues = [{ id: "q_bo_only", name: "Bo private", desks: ["bo-home"] }];
+  const foreignQueue = await call(auth, "POST", owner, {
+    action: "add-queue", terminalId: capId, queueId: "q_bo_only"
+  }, { via: "terminals" });
+  const storedQueues = JSON.stringify(capRow.queues || []);
+  check(foreignQueue.statusCode === 400 || foreignQueue.statusCode === 403 || foreignQueue.statusCode === 404, "A7 a queue from another account is refused (" + foreignQueue.statusCode + ")");
+  check(storedQueues.indexOf("q_bo_only") < 0 && JSON.stringify(foreignQueue.body || {}).indexOf("Bo private") < 0, "A7 the foreign queue is not stored");
+
+  const shortPins = ["123", "12", "", 123, 1234, null];
+  for (let s = 0; s < shortPins.length; s++) {
+    const pin = shortPins[s];
+    const name = "Pin case " + s;
+    const before = (lib.mem.workspaces || []).length;
+    const bad = await call(auth, "POST", owner, {
+      action: "open-desk", terminalId: capId, side: "project", name: name, pin: pin
+    }, { via: "terminals" });
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    check(bad.statusCode === 400 && (lib.mem.workspaces || []).length === before && !(lib.mem.workspaces || []).some(function (w) { return w && w.slug === slug; }), "A8 desk code " + JSON.stringify(pin) + " is refused (" + bad.statusCode + ")");
+  }
+
+  capRow.humans = [{ id: "h_ada_link", name: "Ada", desk: "ada" }];
+  capRow.projects = [];
+  const bothSides = await call(auth, "POST", owner, {
+    action: "add-desk", terminalId: capId, side: "project", desk: "ada"
+  }, { via: "terminals" });
+  check(bothSides.statusCode === 409 && !(capRow.projects || []).some(function (row) { return row && row.desk === "ada"; }), "A14 the same desk cannot sit on people and projects (" + bothSides.statusCode + ")");
+  check((capRow.humans || []).some(function (row) { return row && row.desk === "ada"; }), "A14 the people link stays");
 
   check(killedJob.status === "killed" && adaKilled.status === "killed", "killed jobs stay killed at the end");
   check((lib.mem.money || []).length === moneyBefore, "no money rows");
