@@ -48,7 +48,7 @@ function check(group, cond, msg) {
 
 // Blob stand-in: the only network seam. Records every call.
 const blob = { files: Object.create(null), meta: Object.create(null), calls: [], delFail: false };
-const HOST = "https://fakestore.private.blob.vercel-storage.com/";
+const HOST = "https://qz9kxfake7vm2np4.private.blob.vercel-storage.com/";
 function nameOf(u) { return String(u || "").replace(/^https:\/\/[^/]+\//, ""); }
 const origLoad = Module._load;
 Module._load = function (request) {
@@ -614,7 +614,7 @@ async function behavior() {
     check("refPin", mask.facePathOf(goodRef) === goodName, "our own store's ref resolves");
     const badRefs = [["http", goodRef.replace(/^https:/, "http:")], ["query", goodRef + "?x=1"], ["hash", goodRef + "#x"], ["port", goodRef.replace(".com/", ".com:8443/")]];
     badRefs.forEach(([label, r]) => check("refShape", mask.facePathOf(r) === "", "a " + label + " ref is refused"));
-    const otherStore = goodRef.replace("://fakestore.", "://otherstore.");
+    const otherStore = goodRef.replace("://qz9kxfake7vm2np4.", "://otherstore.");
     const foreign = "https://evil.example.com/" + goodName;
     check("refPin", mask.facePathOf(otherStore) === "" && mask.facePathOf(foreign) === "", "a ref on another Blob store or host is refused");
     const prRow = stored(pr.id);
@@ -736,8 +736,8 @@ async function behavior() {
     const STATUS_KEYS = ["ok", "faceStore", "workspace", "label", "status", "answered", "answeredPipes", "note", "pipes", "connections", "inbound", "internet", "mail", "wallet", "aiaTld", "automation", "honesty"];
     // In its own process: health's domain lookups never count as this check's outbound calls.
     function getHealth(url) {
-      const src = "const h=require(" + JSON.stringify(path.join(root, "api/health")) + ");const r={statusCode:200,setHeader(){},status(c){this.statusCode=c;return this},json(b){this.body=b;return this},send(b){this.body=b;return this},end(){return this}};"
-        + "(async()=>{const u=" + JSON.stringify(url) + ";await h({method:'GET',headers:{},query:u.indexOf('status')>=0?{view:'status'}:{},url:u},r);process.stdout.write(JSON.stringify({statusCode:r.statusCode,body:r.body}));process.exit(0)})().catch(e=>{process.stdout.write(JSON.stringify({statusCode:0,error:String(e)}));process.exit(0)});";
+      const src = "const h=require(" + JSON.stringify(path.join(root, "api/health")) + ");const r={statusCode:200,headers:{},setHeader(k,v){this.headers[String(k).toLowerCase()]=v;return this},getHeader(k){return this.headers[String(k).toLowerCase()]},getHeaders(){return this.headers},hasHeader(k){return String(k).toLowerCase() in this.headers},removeHeader(k){delete this.headers[String(k).toLowerCase()]},appendHeader(k,v){k=String(k).toLowerCase();this.headers[k]=k in this.headers?[].concat(this.headers[k],v):v;return this},writeHead(c,a,b){this.statusCode=c;const o=(a&&typeof a==='object')?a:b;if(Array.isArray(o)){for(let i=0;i<o.length;i+=2)this.setHeader(o[i],o[i+1])}else if(o&&typeof o==='object'){Object.keys(o).forEach((k)=>this.setHeader(k,o[k]))}return this},status(c){this.statusCode=c;return this},json(b){this.body=b;return this},send(b){this.body=b;return this},end(b){if(b!==undefined){this.raw=b}return this}};"
+        + "(async()=>{const u=" + JSON.stringify(url) + ";await h({method:'GET',headers:{},query:u.indexOf('status')>=0?{view:'status'}:{},url:u},r);process.stdout.write(JSON.stringify({statusCode:r.statusCode,body:r.body===undefined?r.raw:r.body,headers:r.headers}));process.exit(0)})().catch(e=>{process.stdout.write(JSON.stringify({statusCode:0,error:String(e)}));process.exit(0)});";
       const env = { PATH: process.env.PATH, HOME: process.env.HOME || os.tmpdir(), TMPDIR: os.tmpdir(), AIA_STORE_PATH: process.env.AIA_STORE_PATH, AIA_UPLOAD_DIR: process.env.AIA_UPLOAD_DIR, AIA_TLD_PROBE: "0" };
       if (PROD_CHILD) {
         env.VERCEL_ENV = "production";
@@ -762,12 +762,32 @@ async function behavior() {
     const secrets = [];
     [hb.faceStore, sb.faceStore].forEach(function (v) { if (v !== "ok" && v !== "missing") secrets.push("faceStore value"); });
     const strip = function (b) { const c = Object.assign({}, b || {}); delete c.faceStore; return JSON.stringify(c); };
-    const low = (strip(hb) + strip(sb)).toLowerCase();
+    // Scan the rest of each body AND every captured response header (names and
+    // values) for the whole store values and for ANY 4+ character piece
+    // (case-insensitive) of the store id/label, the token's store-id part, the
+    // token's secret tail, or the store's Blob host.
+    const hdrText = function (r) { const h = (r && r.headers) || {}; return Object.keys(h).map(function (k) { return k + ": " + (typeof h[k] === "string" ? h[k] : JSON.stringify(h[k])); }).join("\n"); };
+    const low = (strip(hb) + "\n" + strip(sb) + "\n" + hdrText(hRes) + "\n" + hdrText(sRes)).toLowerCase();
     const tok = String(process.env.BLOB_READ_WRITE_TOKEN || ""), sid = String(process.env.BLOB_STORE_ID || "");
-    const label = (sid || (/^vercel_blob_rw_/.test(tok) ? tok.split("_")[3] || "" : "")).toLowerCase().replace(/^store_/, "");
+    const tokParts = /^vercel_blob_rw_/.test(tok) ? tok.split("_") : [];
+    const tokId = tokParts.length > 3 ? tokParts[3] : "";
+    const tokTail = tokParts.length > 4 ? tokParts.slice(4).join("_") : "";
+    const label = (sid || tokId).toLowerCase().replace(/^store_/, "");
     [tok, sid, label].forEach(function (v) { if (v && v.length >= 4 && low.indexOf(v.toLowerCase()) >= 0) secrets.push("store value"); });
-    if (/[a-z0-9-]+\.blob\.vercel-storage\.com/i.test(low)) secrets.push("store host");
-    check("faceStore", secrets.length === 0, "faceStore is exactly ok/missing and no store id, host or token shows in the health/status bodies" + (secrets.length ? " (" + secrets.join(", ") + ")" : ""));
+    if (/[a-z0-9-]+\.blob\.vercel-storage\.com/i.test(low) || /blob\.vercel-storage\.com/i.test(low)) secrets.push("store host");
+    // 4-character windows: any longer piece contains one of them.
+    const wins = function (v) { v = String(v || "").toLowerCase(); const o = []; for (let i = 0; i + 4 <= v.length; i++) o.push(v.slice(i, i + 4)); return o; };
+    const pieces = [];
+    [sid.replace(/^store_/, ""), label, tokId, tokId.replace(/^store_/, ""), tokTail].forEach(function (v) { wins(v).forEach(function (w) { pieces.push([w, "store id/token piece"]); }); });
+    if (label) ["blob", "public", "private"].forEach(function (kind) {
+      wins(label + "." + kind + ".blob.vercel-storage.com").forEach(function (w) {
+        // Windows made only of the generic host suffix (".com", "stor", ...) are not a leak by themselves.
+        if (/^[a-z0-9.-]*$/.test(w) && ".public.private.blob.vercel-storage.com".indexOf(w) >= 0) return;
+        pieces.push([w, "store host piece"]);
+      });
+    });
+    pieces.forEach(function (p) { if (low.indexOf(p[0]) >= 0 && secrets.indexOf(p[1] + " " + JSON.stringify(p[0])) < 0) secrets.push(p[1] + " " + JSON.stringify(p[0])); });
+    check("faceStore", secrets.length === 0, "faceStore is exactly ok/missing and no store id, host or token (or any 4+ character piece of them) shows in the health/status bodies or headers" + (secrets.length ? " (" + secrets.join(", ") + ")" : ""));
   }
 
   const foreign = outbound.filter((u) => !/blob\.vercel-storage\.com|vercel\.com\/api\/blob/.test(u));
@@ -776,7 +796,7 @@ async function behavior() {
 
 function runProdChild(args) {
   const t = fs.mkdtempSync(path.join(os.tmpdir(), "aia-face-prod-"));
-  const env = { PATH: process.env.PATH, HOME: t, TMPDIR: os.tmpdir(), VERCEL_ENV: "production", BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_FAKESTORE_fakefakefake", AIA_CHECK_PARENT: String(process.pid) };
+  const env = { PATH: process.env.PATH, HOME: t, TMPDIR: os.tmpdir(), VERCEL_ENV: "production", BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_Qz9KxFake7Vm2Np4_Wj8HtFake3Yc6Rf5", AIA_CHECK_PARENT: String(process.pid) };
   const r = spawnSync(process.execPath, [__filename, "--prod-child"].concat(args), { env, cwd: root, encoding: "utf8", timeout: 240000, maxBuffer: 64 * 1024 * 1024 });
   fs.rmSync(t, { recursive: true, force: true });
   return r;
@@ -1017,6 +1037,9 @@ const MUTS = [
   { name: "health faceStore leaks part of the store id", groups: ["faceStore"], file: HE, from: "  return /^[a-z0-9-]+$/.test(id) ? \"ok\" : \"missing\";\n", to: "  return /^[a-z0-9-]+$/.test(id) ? \"ok:\" + id.slice(0, 4) : \"missing\";\n" },
   { name: "health faceStore always ok", groups: ["faceStore"], file: HE, from: "  return /^[a-z0-9-]+$/.test(id) ? \"ok\" : \"missing\";\n", to: "  return \"ok\";\n" },
   { name: "health drops an existing key (dns)", groups: ["faceStore"], file: HE, from: "    dns: \"pointed\",\n", to: "" },
+  { name: "health product carries the last 6 token characters", groups: ["faceStore"], file: HE, from: "    product: \"Automate It Away\",\n", to: "    product: \"Automate It Away\" + String(require(\"./_lib\").blobToken()).slice(-6),\n" },
+  { name: "health product carries the first 4 store id characters", groups: ["faceStore"], file: HE, from: "    product: \"Automate It Away\",\n", to: "    product: \"Automate It Away \" + String(require(\"./_lib\").blobStoreId() || String(require(\"./_lib\").blobToken()).split(\"_\")[3] || \"\").replace(/^store_/, \"\").slice(0, 4),\n" },
+  { name: "health sends a token fragment in a response header", groups: ["faceStore"], file: HE, from: "  res.status(200).json({\n    ok: true,\n    faceStore: faceStoreFlag(),\n    product:", to: "  res.setHeader(\"x-face\", String(require(\"./_lib\").blobToken()).slice(-8));\n  res.status(200).json({\n    ok: true,\n    faceStore: faceStoreFlag(),\n    product:" },
   { name: "off-production writes go to Blob", groups: ["capOwner"], file: J, from: "  if (lib.blobAllowed()) {\n    const sealed", to: "  if (true) {\n    const sealed" }
 ];
 module.exports.__muts = MUTS;
