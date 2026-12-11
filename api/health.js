@@ -139,6 +139,7 @@ async function deskStatus(req, res) {
 
   return res.status(200).json({
     ok: true,
+    faceStore: faceStoreFlag(),
     workspace: workspace || "",
     label: row ? (row.biz || row.name || row.slug || "") : "",
     status: wrote ? "live" : "hold",
@@ -181,6 +182,7 @@ async function health(req, res) {
   const draftFace = deskAiFace(publicDraftOn);
   res.status(200).json({
     ok: true,
+    faceStore: faceStoreFlag(),
     product: "Automate It Away",
     engine: ["capture", "qualify", "do", "collect", "follow"],
     store: {
@@ -248,6 +250,20 @@ async function health(req, res) {
     wallet: require("./_connect-wallet").healthBlock(),
     aiaTld: strangerTld(require("./_aia-tld").healthBlock())
   });
+}
+
+// Face store: "ok" when this production instance knows its own Blob store
+// (BLOB_STORE_ID, or the id inside the vercel_blob_rw_<id>_ token), else
+// "missing". Same rule as _job-mask faceStoreLabel(). Existence only: no id,
+// host or token fragment leaves here.
+function faceStoreFlag() {
+  let id = String(require("./_lib").blobStoreId() || "");
+  if (!id) {
+    const t = String(require("./_lib").blobToken() || "");
+    if (/^vercel_blob_rw_/.test(t)) id = t.split("_")[3] || "";
+  }
+  id = id.toLowerCase().replace(/^store_/, "");
+  return /^[a-z0-9-]+$/.test(id) ? "ok" : "missing";
 }
 
 async function handler(req, res) {

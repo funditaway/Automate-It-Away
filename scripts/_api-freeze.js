@@ -39,7 +39,8 @@ const PIN = {
   "api/_mcp-tools.js": "63849b59d004502c2ebb5d0e8981ea8fc7a97359",
   "api/mcp.js": "bb9aed8f14e4e467b29e9baca3993dd149c7b36c",
   "api/auth.js": "8abbb9576d171e8f4bcf176392f470e4d32b52a8",
-  "api/_terminals.js": "1130d99ac1b7358d0b208fc63186daf15255a44a"
+  "api/_terminals.js": "1130d99ac1b7358d0b208fc63186daf15255a44a",
+  "api/health.js": "6a343fa31f56bfb4a413176f05ea880027632993"
 };
 
 function lines(text) {
