@@ -55,6 +55,7 @@ function mustExist(rel) {
   'public/index.html',
   'lib/decisionCard.js',
   'lib/appliance.js',
+  'lib/floor.js',
 ].forEach(mustExist)
 
 const server = fs.readFileSync(path.join(command, 'server.js'), 'utf8')
@@ -65,8 +66,12 @@ const server = fs.readFileSync(path.join(command, 'server.js'), 'utf8')
   'createCommandCenter',
   '/api/stream',
   '/api/status',
+  '/api/floor',
   'createSseHub',
   'card.enqueued',
+  'job.stopped',
+  'job.killed',
+  'FLOOR_HINTS',
   'Master Control Terminal',
 ].forEach((bit) => {
   if (server.indexOf(bit) < 0) fail('server.js missing ' + bit)
@@ -122,6 +127,18 @@ const desk = fs.readFileSync(path.join(command, 'public', 'index.html'), 'utf8')
   'system-rack',
   'AIA // MASTER CONTROL',
   'startLiveSync',
+  '/api/floor',
+  'btn-stop',
+  'btn-kill',
+  'btn-drop',
+  'btn-work-here',
+  'Work here',
+  'Nothing in this queue.',
+  'Killed. Nothing more happens on this job.',
+  'Stopped. Yes will not run it.',
+  "Couldn't load terminals. Try again.",
+  'data-act="kill"',
+  'escapeHtml(card.payload.actionType)',
 ].forEach((bit) => {
   if (desk.indexOf(bit) < 0) fail('public/index.html missing ' + bit)
 })
@@ -168,6 +185,27 @@ if (rules.indexOf('Local IoT & Appliance Automation Standards') < 0) {
 ].forEach((bit) => {
   if (rules.indexOf(bit) < 0) fail('.cursorrules appliance standards missing ' + bit)
 })
+
+const queueLib = fs.readFileSync(path.join(command, 'lib', 'queue.js'), 'utf8')
+if (queueLib.indexOf("if (card.status === 'killed') return card") < 0) {
+  fail('lib/queue.js must refuse to change a killed job')
+}
+if (queueLib.indexOf("existing.status === 'killed'") < 0) {
+  fail('lib/queue.js must refuse to recreate a killed job')
+}
+
+const floor = fs.readFileSync(path.join(command, 'lib', 'floor.js'), 'utf8')
+;['Home', 'Away', 'Now', 'Later', 'createFloor', 'Killed. Nothing more happens on this job.'].forEach((bit) => {
+  if (floor.indexOf(bit) < 0) fail('lib/floor.js missing ' + bit)
+})
+if (floor.indexOf('process.env') >= 0) fail('lib/floor.js must not read the environment')
+if (/\bcollect\b|\bcharged\b/i.test(floor)) fail('lib/floor.js must not collect or charge')
+
+const reconcile = fs.readFileSync(path.join(command, 'reconcileQueue.js'), 'utf8')
+if (reconcile.indexOf("currentStatus === 'killed'") < 0) fail('reconcileQueue.js must not rewrite a killed job')
+if (reconcile.indexOf("previous.status === 'killed'") < 0) fail('reconcileQueue.js must keep a kill ahead of later ledger lines')
+
+if (decisionCard.indexOf("card.status !== 'killed'") < 0) fail('decisionCard must accept a killed job')
 
 const appliance = fs.readFileSync(path.join(command, 'lib', 'appliance.js'), 'utf8')
 ;[

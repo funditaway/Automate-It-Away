@@ -23,6 +23,7 @@ import { mountWebhooks } from './webhookIngest.js'
 import { createSwarm, mountSwarm } from './deploySwarm.js'
 import { mountBridge } from './bridgeModule.js'
 import { DeviceConnectionManager, mountAppliance } from './lib/appliance.js'
+import { FLOOR_HINTS, createFloor, describeJob, dropPayload } from './lib/floor.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_PORT = 3000
@@ -59,10 +60,14 @@ function createSseHub() {
 }
 
 /** Notify the desk whenever a card is enqueued (webhooks, swarm, bridge, appliance). */
-function wrapQueue(raw, onAdd) {
+function wrapQueue(raw, onAdd, floor) {
   return {
     add(partial) {
+      const requested = partial?.cardId ? String(partial.cardId).toLowerCase() : ''
+      const alreadyKilled = Boolean(requested && raw.get(requested)?.status === 'killed')
       const card = raw.add(partial)
+      if (alreadyKilled) return card
+      floor.place(card, partial)
       onAdd(card)
       return card
     },
@@ -109,7 +114,34 @@ async function planDispatch(card, ctx) {
   return { executed: true, dryRun: false, status: response.status, url }
 }
 
+const STATUS_FOR_ACTION = {
+  authorize: 'signed',
+  reject: 'rejected',
+  delegate: 'delegated',
+  stop: 'stopped',
+  kill: 'killed',
+}
+
+function holdReason(card, action) {
+  if (!card) return null
+  if (card.status === 'killed') return FLOOR_HINTS.killed
+  if (card.status === 'stopped' && action === 'authorize') return FLOOR_HINTS.yesStopped
+  if (card.status !== 'pending') return `Card is already ${card.status}`
+  return null
+}
+
 function commitAction(ctx, card, action) {
+  if (card.status === 'killed') {
+    const error = new Error(FLOOR_HINTS.killed)
+    error.status = 409
+    throw error
+  }
+  const nextStatus = STATUS_FOR_ACTION[action]
+  if (!nextStatus) {
+    const error = new Error(FLOOR_HINTS.pick)
+    error.status = 400
+    throw error
+  }
   const entry = ctx.ledger.appendSigned({
     cardId: card.cardId,
     action,
@@ -124,7 +156,7 @@ function commitAction(ctx, card, action) {
     error.status = 500
     throw error
   }
-  ctx.queue.mark(card.cardId, action === 'authorize' ? 'signed' : action === 'reject' ? 'rejected' : 'delegated', {
+  ctx.queue.mark(card.cardId, nextStatus, {
     signature: entry.signature,
     payloadHash: entry.payloadHash,
   })
@@ -161,16 +193,19 @@ export function createCommandCenter(opts = {}) {
   const now = opts.now || (() => Date.now())
   const lock = createLock()
   const sse = createSseHub()
+  const floor = opts.floor || createFloor()
 
   const queue = wrapQueue(rawQueue, (card) => {
     sse.broadcast({
       type: 'card.enqueued',
       at: Date.now(),
       cardId: card.cardId,
+      terminalId: card.terminalId,
+      queueId: card.queueId,
       ledgerTip: ledger.tipHash(),
       pending: rawQueue.list('pending').length,
     })
-  })
+  }, floor)
 
   function emitSettle(action, entry) {
     const type =
@@ -214,6 +249,7 @@ export function createCommandCenter(opts = {}) {
     grok: opts.grok || {},
     now,
     lock,
+    floor,
     broadcast: sse.broadcast,
   }
 
@@ -322,6 +358,113 @@ export function createCommandCenter(opts = {}) {
     })
   })
 
+  /** Terminals, queues, and jobs on this Master Control Terminal. Read-only. */
+  app.get('/api/floor', (_req, res) => {
+    res.json({ ...floor.snapshot(queue.list()), ledgerTip: ledger.tipHash() })
+  })
+
+  function spotFromBody(body) {
+    const terminalId = body?.terminalId ? String(body.terminalId) : ''
+    const queueId = body?.queueId ? String(body.queueId) : ''
+    if (!terminalId && !queueId) {
+      const working = floor.getWorking()
+      return { spot: floor.findQueue(working.terminalId, working.queueId) }
+    }
+    const spot = floor.findQueue(terminalId, queueId)
+    if (spot) return { spot }
+    if (!floor.findTerminal(terminalId)) {
+      return { status: 404, error: FLOOR_HINTS.noTerminal }
+    }
+    return { status: 404, error: FLOOR_HINTS.noQueue }
+  }
+
+  /**
+   * Human taps only. confirm: true is required.
+   * Drop queues a job and does not dispatch.
+   * Stop holds a job. Kill ends it. A killed job is never reopened.
+   */
+  app.post('/api/floor', (req, res) => {
+    if (!requireHitl(req, res)) return
+    const action = String(req.body?.action || '')
+    lock(async () => {
+      if (action === 'work') {
+        const found = spotFromBody(req.body)
+        if (!found.spot) return res.status(found.status || 404).json({ ok: false, error: found.error })
+        const next = floor.setWorking(found.spot.terminal.id, found.spot.queue.id)
+        sse.broadcast({
+          type: 'floor.working',
+          at: Date.now(),
+          working: next.working,
+          pending: queue.list('pending').length,
+        })
+        return res.json({
+          ok: true,
+          changed: next.changed,
+          hint: FLOOR_HINTS.working,
+          working: next.working,
+        })
+      }
+
+      if (action === 'drop') {
+        const found = spotFromBody(req.body)
+        if (!found.spot) return res.status(found.status || 404).json({ ok: false, error: found.error })
+        const card = queue.add({
+          ...dropPayload(req.body?.title),
+          terminalId: found.spot.terminal.id,
+          queueId: found.spot.queue.id,
+        })
+        sse.broadcast({
+          type: 'job.dropped',
+          at: Date.now(),
+          cardId: card.cardId,
+          terminalId: card.terminalId,
+          queueId: card.queueId,
+          pending: queue.list('pending').length,
+        })
+        return res.json({
+          ok: true,
+          changed: true,
+          hint: FLOOR_HINTS.dropped,
+          job: describeJob(card),
+        })
+      }
+
+      if (action === 'stop' || action === 'kill') {
+        const jobId = String(req.body?.jobId || req.body?.cardId || '')
+        const card = queue.get(jobId)
+        if (!card) return res.status(404).json({ ok: false, error: FLOOR_HINTS.noJob })
+        if (card.status === 'killed' || (action === 'stop' && card.status === 'stopped')) {
+          return res.json({
+            ok: true,
+            changed: false,
+            hint: card.status === 'killed' ? FLOOR_HINTS.killed : FLOOR_HINTS.stopped,
+            job: describeJob(card),
+          })
+        }
+        commitAction(ctx, card, action)
+        sse.broadcast({
+          type: action === 'kill' ? 'job.killed' : 'job.stopped',
+          at: Date.now(),
+          cardId: card.cardId,
+          status: card.status,
+          terminalId: card.terminalId,
+          queueId: card.queueId,
+          pending: queue.list('pending').length,
+        })
+        return res.json({
+          ok: true,
+          changed: true,
+          hint: action === 'kill' ? FLOOR_HINTS.killed : FLOOR_HINTS.stopped,
+          job: describeJob(card),
+        })
+      }
+
+      return res.status(400).json({ ok: false, error: FLOOR_HINTS.pick })
+    }).catch((err) => {
+      if (!res.headersSent) res.status(err.status || 500).json({ ok: false, error: err.message || FLOOR_HINTS.couldNot })
+    })
+  })
+
   app.get('/queue', (req, res) => {
     const status = typeof req.query.status === 'string' ? req.query.status : undefined
     res.json({ ok: true, cards: queue.list(status), ledgerTip: ledger.tipHash() })
@@ -349,9 +492,8 @@ export function createCommandCenter(opts = {}) {
     lock(async () => {
       const card = queue.get(cardId)
       if (!card) return res.status(404).json({ ok: false, error: 'Unknown card' })
-      if (card.status !== 'pending') {
-        return res.status(409).json({ ok: false, error: `Card is already ${card.status}` })
-      }
+      const held = holdReason(card, 'authorize')
+      if (held) return res.status(409).json({ ok: false, error: held })
       const entry = commitAction(ctx, card, 'authorize')
       emitSettle('authorize', entry)
       const dispatch = await planDispatch(card, ctx)
@@ -368,9 +510,8 @@ export function createCommandCenter(opts = {}) {
       lock(async () => {
         const card = queue.get(cardId)
         if (!card) return res.status(404).json({ ok: false, error: 'Unknown card' })
-        if (card.status !== 'pending') {
-          return res.status(409).json({ ok: false, error: `Card is already ${card.status}` })
-        }
+        const held = holdReason(card, action)
+        if (held) return res.status(409).json({ ok: false, error: held })
         const entry = commitAction(ctx, card, action)
         emitSettle(action, entry)
         res.json(receipt(entry))
@@ -383,7 +524,7 @@ export function createCommandCenter(opts = {}) {
   app.post('/queue/:cardId/reject', settle('reject'))
   app.post('/queue/:cardId/delegate', settle('delegate'))
 
-  return { app, ledger, queue, keypair, swarm, dataDir, dryRun, broadcast: sse.broadcast }
+  return { app, ledger, queue, keypair, swarm, floor, dataDir, dryRun, broadcast: sse.broadcast }
 }
 
 export function startServer(opts = {}) {

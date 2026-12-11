@@ -18,7 +18,8 @@ import { runRotateKey } from '../rotateKey.js'
 import { Ledger, verifyLedgerFile } from '../lib/ledger.js'
 import { flushSpool } from '../flushSpool.js'
 import { requeueDeadletter } from '../requeueDeadletter.js'
-import { reconcileQueue } from '../reconcileQueue.js'
+import { ledgerActionToQueueStatus, loadLedgerDecisions, reconcileQueue } from '../reconcileQueue.js'
+import { cleanJobTitle } from '../lib/floor.js'
 import { generateRunbook } from '../generateRunbook.js'
 import { verifyAllIntegrity } from '../verifyAllIntegrity.js'
 import { runWatchdog } from '../watchdog.js'
@@ -463,6 +464,17 @@ test('the desk is a single index.html with queue, Enter, and simulation fallback
     'EventSource',
     '/api/stream',
     'system-rack',
+    '/api/floor',
+    'btn-stop',
+    'btn-kill',
+    'btn-drop',
+    'btn-work-here',
+    'Work here',
+    'Nothing in this queue.',
+    'Killed. Nothing more happens on this job.',
+    'Stopped. Yes will not run it.',
+    "Couldn't load terminals. Try again.",
+    'data-act="kill"',
   ]) {
     assert.ok(html.includes(bit), 'index.html missing ' + bit)
   }
@@ -492,6 +504,253 @@ test('Master Control Terminal exposes SSE stream and status rack', async () => {
     assert.match(chunk, /master-control/)
     await reader.cancel()
   })
+})
+
+test('floor lets you switch terminals and queues, and a killed job stays killed', async () => {
+  await withCenter(async ({ base, ledger, queue }) => {
+    const opened = await request(base, '/api/floor')
+    assert.equal(opened.status, 200)
+    assert.equal(opened.body.ok, true)
+    assert.equal(opened.body.working.terminalId, 'home')
+    assert.equal(opened.body.working.queueId, 'now')
+    assert.deepEqual(
+      opened.body.terminals.map((terminal) => terminal.name),
+      ['Home', 'Away'],
+    )
+    assert.deepEqual(opened.body.terminals[0].queues.map((item) => item.name), ['Now', 'Later'])
+    assert.equal(JSON.stringify(opened.body).includes('"charged"'), false)
+    assert.equal(JSON.stringify(opened.body).toLowerCase().includes('collect'), false)
+
+    const denied = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { action: 'drop', title: 'Nope' },
+    })
+    assert.equal(denied.status, 409)
+    assert.equal(ledger.readEntries().length, 0)
+
+    const inbound = await request(base, '/webhook/ghl', {
+      method: 'POST',
+      body: { type: 'ContactCreate', contactId: 'floor-1' },
+    })
+    assert.equal(inbound.status, 202)
+    const homeNow = (await request(base, '/api/floor')).body.terminals[0].queues[0]
+    assert.equal(homeNow.jobs.some((job) => job.id === inbound.body.cardId), true)
+    assert.equal(homeNow.counts.waiting, 1)
+
+    const untitled = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { confirm: true, action: 'work', terminalId: 'nope', queueId: 'now' },
+    })
+    assert.equal(untitled.status, 404)
+    assert.equal(untitled.body.error, 'No terminal like that.')
+
+    const moved = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { confirm: true, action: 'work', terminalId: 'away', queueId: 'later' },
+    })
+    assert.equal(moved.status, 200)
+    assert.equal(moved.body.changed, true)
+    assert.equal(moved.body.hint, 'New work lands here.')
+    assert.equal(moved.body.working.queueId, 'later')
+    assert.equal(ledger.readEntries().length, 0)
+
+    const again = await request(base, '/webhook/telemetry', {
+      method: 'POST',
+      body: { event: 'after-work', packId: 'aia' },
+    })
+    const awayLater = (await request(base, '/api/floor')).body.terminals
+      .find((terminal) => terminal.id === 'away')
+      .queues.find((item) => item.id === 'later')
+    assert.equal(awayLater.jobs.some((job) => job.id === again.body.cardId), true)
+    const stillHome = (await request(base, '/api/floor')).body.terminals[0].queues[0]
+    assert.equal(stillHome.jobs.some((job) => job.id === inbound.body.cardId), true)
+
+    const emoji = '🙂'
+    const longTitle = '<b>' + 'a'.repeat(76) + emoji + 'z'
+    const dropped = await request(base, '/api/floor', {
+      method: 'POST',
+      body: {
+        confirm: true,
+        action: 'drop',
+        terminalId: 'home',
+        queueId: 'now',
+        title: '\u0001' + longTitle,
+      },
+    })
+    assert.equal(dropped.status, 200)
+    assert.equal(dropped.body.hint, 'Dropped. Nothing runs until you tap Yes.')
+    assert.equal(dropped.body.job.status, 'waiting')
+    assert.equal(dropped.body.job.terminalId, 'home')
+    assert.equal(dropped.body.job.queueId, 'now')
+    assert.equal(dropped.body.job.title, cleanJobTitle('\u0001' + longTitle))
+    assert.equal(Array.from(dropped.body.job.title).length, 80)
+    assert.equal(dropped.body.job.title.includes('<b>'), true)
+    assert.equal(dropped.body.job.title.includes(emoji), true)
+    assert.equal(dropped.body.job.title.includes('z'), false)
+    assert.equal(ledger.readEntries().length, 0)
+    assert.equal(JSON.stringify(dropped.body).includes('signature'), false)
+    assert.equal(JSON.stringify(dropped.body).includes('payloadHash'), false)
+
+    const jobId = inbound.body.cardId
+    const quietStop = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { action: 'stop', jobId },
+    })
+    assert.equal(quietStop.status, 409)
+    assert.equal(queue.get(jobId).status, 'pending')
+    assert.equal(ledger.readEntries().length, 0)
+
+    const stopped = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { confirm: true, action: 'stop', jobId },
+    })
+    assert.equal(stopped.status, 200)
+    assert.equal(stopped.body.changed, true)
+    assert.equal(stopped.body.hint, 'Stopped.')
+    assert.equal(stopped.body.job.status, 'stopped')
+    assert.equal(queue.get(jobId).status, 'stopped')
+    assert.equal(ledger.readEntries().length, 1)
+    assert.equal(ledger.readEntries()[0].action, 'stop')
+
+    const stoppedAgain = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { confirm: true, action: 'stop', jobId },
+    })
+    assert.equal(stoppedAgain.body.changed, false)
+    assert.equal(ledger.readEntries().length, 1)
+
+    const yesStopped = await request(base, '/api/sign', {
+      method: 'POST',
+      body: { cardId: jobId, confirm: true },
+    })
+    assert.equal(yesStopped.status, 409)
+    assert.equal(yesStopped.body.error, 'Stopped. Yes will not run it.')
+    assert.equal(queue.get(jobId).status, 'stopped')
+    assert.equal(ledger.readEntries().length, 1)
+
+    const quietKill = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { action: 'kill', jobId },
+    })
+    assert.equal(quietKill.status, 409)
+    assert.equal(queue.get(jobId).status, 'stopped')
+
+    const stream = await fetch(base + '/api/stream')
+    const reader = stream.body.getReader()
+    await reader.read()
+    const killed = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { confirm: true, action: 'kill', jobId },
+    })
+    assert.equal(killed.status, 200)
+    assert.equal(killed.body.changed, true)
+    assert.equal(killed.body.hint, 'Killed. Nothing more happens on this job.')
+    assert.equal(killed.body.job.status, 'killed')
+    assert.equal(JSON.stringify(killed.body).includes('signature'), false)
+    assert.equal(JSON.stringify(killed.body).includes('payloadHash'), false)
+    assert.equal(ledger.readEntries().length, 2)
+    assert.equal(ledger.readEntries()[1].action, 'kill')
+
+    const decoder = new TextDecoder()
+    let live = ''
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline && !live.includes('job.killed')) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      live += decoder.decode(chunk.value || new Uint8Array())
+    }
+    await reader.cancel()
+    assert.match(live, /job\.killed/)
+    assert.equal(live.includes('payloadHash'), false)
+    assert.equal(live.includes('signature'), false)
+
+    const killedAgain = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { confirm: true, action: 'kill', jobId },
+    })
+    assert.equal(killedAgain.status, 200)
+    assert.equal(killedAgain.body.changed, false)
+    assert.equal(killedAgain.body.job.status, 'killed')
+    assert.equal(ledger.readEntries().length, 2)
+
+    const stopKilled = await request(base, '/api/floor', {
+      method: 'POST',
+      body: { confirm: true, action: 'stop', jobId },
+    })
+    assert.equal(stopKilled.body.changed, false)
+    assert.equal(stopKilled.body.hint, 'Killed. Nothing more happens on this job.')
+    assert.equal(queue.get(jobId).status, 'killed')
+    assert.equal(ledger.readEntries().length, 2)
+
+    for (const path of ['/api/sign', '/queue/' + jobId + '/reject', '/queue/' + jobId + '/delegate']) {
+      const refused = await request(base, path, {
+        method: 'POST',
+        body: { cardId: jobId, confirm: true },
+      })
+      assert.equal(refused.status, 409)
+      assert.equal(refused.body.error, 'Killed. Nothing more happens on this job.')
+      assert.equal(queue.get(jobId).status, 'killed')
+    }
+    assert.equal(ledger.readEntries().length, 2)
+
+    const summary = queue.get(jobId).payload.summary
+    const revived = queue.add({
+      cardId: jobId,
+      agentId: 'local',
+      packName: 'Desk',
+      actionType: 'Revived',
+      riskLevel: 'low',
+      targetEndpoint: 'this queue',
+      summary: 'should not stick',
+      diffData: { before: {}, after: {} },
+      resourceCost: { amount: '0', token: 'none' },
+    })
+    assert.equal(revived.status, 'killed')
+    assert.equal(revived.payload.summary, summary)
+    queue.mark(jobId, 'pending', { signature: 'un-kill' })
+    queue.mark(jobId, 'signed')
+    assert.equal(queue.get(jobId).status, 'killed')
+    assert.notEqual(queue.get(jobId).signature, 'un-kill')
+
+    const seen = (await request(base, '/api/floor')).body.terminals[0].queues[0]
+    const row = seen.jobs.find((job) => job.id === jobId)
+    assert.equal(row.status, 'killed')
+    assert.equal(row.card.status, 'killed')
+    assert.equal(JSON.stringify(row).includes('signature'), false)
+  })
+})
+
+test('a later ledger line cannot un-kill a job', () => {
+  assert.equal(ledgerActionToQueueStatus('kill'), 'killed')
+  assert.equal(ledgerActionToQueueStatus('STOP'), 'stopped')
+  const dir = mkdtempSync(join(tmpdir(), 'aia-unkill-'))
+  const ledgerPath = join(dir, 'ledger.ndjson')
+  const queuePath = join(dir, 'active_queue.json')
+  writeFileSync(
+    ledgerPath,
+    [
+      JSON.stringify({ cardId: 'job-kill', action: 'kill', timestamp: 1 }),
+      JSON.stringify({ cardId: 'job-kill', action: 'authorize', timestamp: 2 }),
+      JSON.stringify({ cardId: 'already', action: 'authorize', timestamp: 3 }),
+    ].join('\n') + '\n',
+  )
+  const decisions = loadLedgerDecisions(ledgerPath)
+  assert.equal(decisions.get('job-kill').status, 'killed')
+  assert.equal(decisions.get('already').status, 'signed')
+  writeFileSync(
+    queuePath,
+    JSON.stringify([
+      { cardId: 'job-kill', status: 'pending' },
+      { cardId: 'already', status: 'killed' },
+    ]),
+  )
+  const report = reconcileQueue({ dataDir: dir, queuePath, ledgerPath })
+  assert.equal(report.driftCount, 1)
+  assert.equal(report.changes[0].cardId, 'job-kill')
+  assert.equal(report.changes[0].toStatus, 'killed')
+  const after = JSON.parse(readFileSync(queuePath, 'utf8'))
+  assert.equal(after[0].status, 'killed')
+  assert.equal(after[1].status, 'killed')
 })
 
 test('verifyLedger CLI accepts an empty ledger', () => {

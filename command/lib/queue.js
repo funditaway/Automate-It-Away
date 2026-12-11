@@ -23,6 +23,8 @@ export class CardQueue {
 
   add(partial) {
     const universal = toUniversalDecisionCard(partial, partial?.cardId || newCardId())
+    const existing = this.cards.get(universal.cardId)
+    if (existing && existing.status === 'killed') return existing
     const now = universal.payload.timestamp
     const card = {
       cardId: universal.cardId,
@@ -50,6 +52,7 @@ export class CardQueue {
   mark(cardId, status, extra = {}) {
     const card = this.cards.get(cardId)
     if (!card) return null
+    if (card.status === 'killed') return card
     card.status = status
     card.updatedAt = Date.now()
     if (extra.signature) card.signature = extra.signature
