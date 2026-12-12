@@ -203,17 +203,42 @@ function memStore(seed) {
 }
 
 function stillShown(el) {
-  return !!(el && el.hidden !== true && el.style.display !== "none" && el.style.visibility !== "hidden");
+  if (!el || el.hidden === true) return false;
+  const s = el.style || {};
+  if (s.display === "none") return false;
+  const vis = String(s.visibility || "");
+  if (vis === "hidden" || vis === "collapse") return false;
+  if (s.opacity === 0 || s.opacity === "0" || s.opacity === "0.0") return false;
+  const pe = s.pointerEvents != null ? s.pointerEvents : s["pointer-events"];
+  if (pe === "none") return false;
+  return true;
 }
-function cssCovers(css) {
+function cssFaults(css) {
   const text = String(css || "");
   const bad = [];
-  if (/\bposition\s*:/i.test(text)) bad.push("position");
-  if (/\binset\s*:/i.test(text)) bad.push("inset");
-  if (/z-index/i.test(text)) bad.push("z-index");
-  if (/display\s*:\s*none/i.test(text)) bad.push("display:none");
-  if (/visibility\s*:\s*hidden/i.test(text)) bad.push("visibility:hidden");
+  if (/(?<![\w-])position\s*:/i.test(text)) bad.push("position");
+  if (/(?<![\w-])inset\s*:/i.test(text)) bad.push("inset");
+  if (/z-index\s*:/i.test(text)) bad.push("z-index");
+  if (/display\s*:\s*none\b/i.test(text)) bad.push("display:none");
+  if (/visibility\s*:\s*hidden\b/i.test(text)) bad.push("visibility:hidden");
+  if (/visibility\s*:\s*collapse\b/i.test(text)) bad.push("visibility:collapse");
+  if (/opacity\s*:\s*0(?:\.0+)?(?:\s*[;}!]|$)/i.test(text)) bad.push("opacity:0");
+  if (/pointer-events\s*:\s*none\b/i.test(text)) bad.push("pointer-events:none");
+  if (/(?<![\w-])transform\s*:/i.test(text)) bad.push("transform");
   if (text.indexOf("~") >= 0) bad.push("sibling selector");
+  if (text.indexOf("+") >= 0) bad.push("adjacent selector");
+  if (/:has\s*\(/i.test(text)) bad.push(":has");
+  const rules = [];
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(text))) rules.push(m[1].trim());
+  if (!rules.length) bad.push("no rules");
+  rules.forEach((group) => {
+    group.split(",").forEach((part) => {
+      const sel = part.trim();
+      if (!/^\.job-output(?:-[a-z0-9-]+)?$/.test(sel)) bad.push("selector " + sel);
+    });
+  });
   return bad;
 }
 
@@ -315,6 +340,23 @@ function runUnit(src) {
   ok(waiting.node && byClass(waiting.node, "job-output-note").textContent === "Waiting.", "waiting with nothing yet says Waiting.");
   ok(!byClass(waiting.node, "job-output-text") && !byClass(waiting.node, "job-output-copy"), "waiting with nothing yet has no body and no Copy");
   ok(stillShown(waiting.shell.row) && stillShown(waiting.shell.yes) && stillShown(waiting.shell.stop) && stillShown(waiting.shell.kill), "Yes, Stop, and Kill stay visible beside Output");
+  const sameEmpty = cardWithTaps(doc);
+  const emptyJob = { id: "same-empty", status: "waiting", title: "Same", output: "" };
+  api.attach(sameEmpty.card, emptyJob, true);
+  ok(byClass(boxOf(sameEmpty.card), "job-output-note").textContent === "Waiting.", "the same card starts as Waiting.");
+  emptyJob.status = "killed";
+  api.attach(sameEmpty.card, emptyJob, true);
+  ok(byClass(boxOf(sameEmpty.card), "job-output-note").textContent === "Stopped.", "the same empty result says Stopped. when the job is killed");
+  ok(leafText(boxOf(sameEmpty.card)).indexOf("Waiting.") < 0, "the same empty result drops Waiting. when the job is killed");
+  const sameText = cardWithTaps(doc);
+  const sameJob = { id: "same-text", status: "running", title: "Same", output: "Same line" };
+  api.attach(sameText.card, sameJob, true);
+  ok(byClass(boxOf(sameText.card), "job-output-note").textContent === "Still working." && byClass(boxOf(sameText.card), "job-output-text").textContent === "Same line", "the same card starts as Still working.");
+  sameJob.status = "done";
+  api.attach(sameText.card, sameJob, true);
+  const doneSame = boxOf(sameText.card);
+  ok(byClass(doneSame, "job-output-text").textContent === "Same line", "the same result text stays when the job is done");
+  ok(leafText(doneSame).indexOf("Still working.") < 0 && leafText(doneSame).indexOf("Nothing back yet.") < 0, "the same result drops Still working. when the job is done");
 
   const running = show({ id: "r", status: "out", offDesk: true, awaiting: "writeback", title: "Flyers", output: "" }, true);
   ok(byClass(running.node, "job-output-note").textContent === "Still working.", "a running job with nothing yet says Still working.");
@@ -403,8 +445,8 @@ function runUnit(src) {
     ok(copyBtn.textContent === "Copied.", "Copy says Copied. after it works");
     const css = doc.getElementById("job-output-css");
     ok(css && css.textContent.indexOf(".kill") < 0 && css.textContent.indexOf("queue-controls") < 0 && css.textContent.indexOf("q-yes") < 0 && css.textContent.indexOf("q-stop") < 0, "Output styles do not touch Yes, Stop, or Kill");
-    const cover = cssCovers(css && css.textContent);
-    ok(!cover.length, "Output styles do not cover or hide the taps (" + cover.join(", ") + ")");
+    const cover = cssFaults(css && css.textContent);
+    ok(!cover.length, "Output styles stay on the Output box (" + cover.join(", ") + ")");
     ok(src.indexOf("innerHTML") < 0 && src.indexOf("insertAdjacentHTML") < 0, "output text is not written as markup");
     const shown = ["Output", "Still working.", "Waiting.", "Nothing back yet.", "Stopped.", "Copy", "Copied."];
     shown.forEach((s) => ok(src.indexOf(JSON.stringify(s)) >= 0, "visible words include " + JSON.stringify(s)));
@@ -787,7 +829,15 @@ const MUTANT_LIST = [
   ["Output hides the taps beside it", "job-output.js", ".job-output-copy{display:inline-block;", ".job-output~*{display:none}.job-output-copy{display:inline-block;"],
   ["Yes is hidden", "job-output.js", ".job-output-copy{display:inline-block;", ".go{visibility:hidden}.job-output-copy{display:inline-block;"],
   ["the tap row is hidden with the short output", "job-output.js", "el.getAttribute(\"data-queue-part\") === \"output\"", "el.getAttribute(\"data-queue-part\") === \"output\" || el.getAttribute(\"data-queue-controls\") !== null"],
-  ["a new poll keeps the old output", "queue-login.js", "    if (window.AIAJobOutput && typeof AIAJobOutput.fresh === \"function\") {\n      try { if (AIAJobOutput.fresh(el, j, ownsDesk(cardDesk(j))) === false) return false; } catch (e) {}\n    }\n", ""]
+  ["a new poll keeps the old output", "queue-login.js", "    if (window.AIAJobOutput && typeof AIAJobOutput.fresh === \"function\") {\n      try { if (AIAJobOutput.fresh(el, j, ownsDesk(cardDesk(j))) === false) return false; } catch (e) {}\n    }\n", ""],
+  ["Output rule targets Yes", "job-output.js", ".job-output-label{", ".go{opacity:0}.job-output-label{"],
+  ["Output rule sits next to Stop", "job-output.js", ".job-output-note{", ".job-output+.edit{color:inherit}.job-output-note{"],
+  ["Output rule reaches the decide row", "job-output.js", ".job-output-text{", ".job-output~.sheet-decide{color:inherit}.job-output-text{"],
+  ["Output rule uses :has", "job-output.js", ".job-output{margin:8px 0;", ".job-output:has(.go){color:inherit}.job-output{margin:8px 0;"],
+  ["Output rule targets the decide row", "job-output.js", ".job-output-copy{display:inline-block;", ".edit{pointer-events:none}.sheet-decide{opacity:0}.job-output-copy{display:inline-block;"],
+  ["taps are see-through and dead", "job-output.js", "    walk(card, function (el) {\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {", "    walk(card, function (el) {\n      if (el.getAttribute && el.getAttribute(\"data-queue-controls\") !== null && el.style) { el.style.opacity = 0; el.style.pointerEvents = \"none\"; }\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {"],
+  ["taps are collapsed", "job-output.js", "    walk(card, function (el) {\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {", "    walk(card, function (el) {\n      if (el.style && /(^|\\s)(go|kill|edit)(\\s|$)/.test(el.className || \"\")) el.style.visibility = \"collapse\";\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {"],
+  ["repaint ignores the job status", "job-output.js", "    return view.phase + \"\\n\" + view.note + \"\\n\" + view.text;", "    return view.text;"]
 ];
 
 async function main() {
