@@ -578,6 +578,99 @@ test('U13 Kill sends kill and not stop', async () => {
   }
 })
 
+function twoJobs(floor) {
+  putJob(floor, makeCard({
+    cardId: '1'.repeat(32),
+    terminalId: 'home',
+    queueId: 'now',
+    actionType: 'First job',
+    timestamp: 1,
+  }))
+  putJob(floor, makeCard({
+    cardId: '2'.repeat(32),
+    terminalId: 'home',
+    queueId: 'now',
+    actionType: 'Second job',
+    timestamp: 2,
+  }))
+}
+
+test('U13 U14 U17 bottom bar Kill and Stop use the selected job', async () => {
+  const firstId = '1'.repeat(32)
+  const secondId = '2'.repeat(32)
+  const desk = await loadDesk(twoJobs)
+  try {
+    const opener = queryAll(desk.by('data-card-id', secondId)[0], '[data-open="1"]')[0]
+    await desk.poke(opener)
+    assert.equal(desk.posts.length, 0)
+
+    await desk.poke(desk.doc.getElementById('btn-kill'))
+    assert.equal(desk.posts.length, 1)
+    assert.equal(desk.posts[0].action, 'kill')
+    assert.notEqual(desk.posts[0].action, 'stop')
+    assert.equal(desk.posts[0].jobId, secondId)
+    assert.notEqual(desk.posts[0].jobId, firstId)
+    assert.equal(desk.posts[0].confirm, true)
+
+    await desk.poke(desk.doc.getElementById('btn-stop'))
+    assert.equal(desk.posts.length, 2)
+    assert.equal(desk.posts[1].action, 'stop')
+    assert.notEqual(desk.posts[1].action, 'kill')
+    assert.equal(desk.posts[1].jobId, secondId)
+    assert.notEqual(desk.posts[1].jobId, firstId)
+    assert.equal(desk.posts[1].confirm, true)
+  } finally {
+    desk.cleanup()
+  }
+})
+
+test('U15 U16 every live row Stop sends stop for that row', async () => {
+  const desk = await loadDesk(twoJobs)
+  try {
+    const ids = queryAll(desk.doc.getElementById('queue-list'), '[data-card-id]').map((row) => row.getAttribute('data-card-id'))
+    assert.deepEqual(ids, ['1'.repeat(32), '2'.repeat(32)])
+    for (const id of ids) {
+      const row = desk.by('data-card-id', id)[0]
+      const stop = queryAll(row, 'button').find((el) => el.textContent.trim() === 'Stop')
+      assert.ok(stop, 'row Stop missing for ' + id)
+      const before = desk.posts.length
+      await desk.poke(stop)
+      assert.equal(desk.posts.length, before + 1)
+      const body = desk.posts[desk.posts.length - 1]
+      assert.equal(body.action, 'stop')
+      assert.notEqual(body.action, 'kill')
+      assert.equal(body.jobId, id)
+      assert.equal(body.confirm, true)
+    }
+  } finally {
+    desk.cleanup()
+  }
+})
+
+test('U19 Work here changes where new work lands', async () => {
+  const desk = await loadDesk()
+  try {
+    const away = desk.by('data-id', 'away').find((el) => el.getAttribute('data-floor') === 'terminal')
+    await desk.poke(away)
+    const later = desk.by('data-id', 'later').find((el) => el.getAttribute('data-floor') === 'queue')
+    await desk.poke(later)
+    assert.equal(desk.text('working-line'), 'New work lands on Home · Now.')
+    const button = desk.doc.getElementById('btn-work-here')
+    assert.equal(button.classList.contains('hidden'), false)
+    await desk.poke(button)
+    assert.deepEqual(desk.posts, [{
+      confirm: true,
+      action: 'work',
+      terminalId: 'away',
+      queueId: 'later',
+    }])
+    assert.equal(desk.text('working-line'), 'New work lands on Away · Later.')
+    assert.equal(button.classList.contains('hidden'), true)
+  } finally {
+    desk.cleanup()
+  }
+})
+
 test('U6 simulation Stop leaves a killed job killed', async () => {
   const desk = await loadDesk()
   try {
