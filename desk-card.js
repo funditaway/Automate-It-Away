@@ -385,6 +385,13 @@ async function openJob(id) {
   mountCardThread(j);
   mountBuildSteps(j);
   document.getElementById("sheet").classList.add("on");
+  try {
+    if (window.AIAJobOutput && typeof window.AIAJobOutput.attach === "function") {
+      var seatOwns = false;
+      try { seatOwns = localStorage.getItem("aia_role") === "owner" || localStorage.getItem("aia_kind") === "owner"; } catch (e1) {}
+      window.AIAJobOutput.attach(document.getElementById("sheet-card"), j, seatOwns);
+    }
+  } catch (e0) {}
 }
 function localClockInput(iso) {
   if (!iso) return "";
