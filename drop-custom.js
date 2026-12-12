@@ -20,7 +20,7 @@
   var FACE_OFF_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
   var FACE_TOO_BIG = "That's too big. Keep it under 1 MB.";
   var FACE_FULL = "Two hundred fifty custom faces is enough on one desk.";
-  var GUARD_KEY = "aia_face_guard";
+  var PREVIEW_GUARD_KEY = "aia_face_preview_guard";
   function esc(s) {
     return String(s || "").replace(/[&<>"']/g, function (c) {
       return ({ "&": "\u0026amp;", "<": "\u0026lt;", ">": "\u0026gt;", "\"": "\u0026quot;", "'": "\u0027" })[c];
@@ -207,7 +207,7 @@
     var bytes = utf8Bytes(faceText());
     var count = document.getElementById("custom-face-count");
     if (count) count.textContent = kbLabel(bytes);
-    showBig(bytes > FACE_MAX);
+    showBig(overCap(faceText()));
   }
   function pickButton(which) {
     var pane = document.getElementById("custom-face-box");
@@ -239,7 +239,7 @@
   }
   function writeGuard(text) {
     var h8 = shortHash(text);
-    try { localStorage.setItem(GUARD_KEY, JSON.stringify({ h: h8, at: Date.now() })); } catch (e) {}
+    try { localStorage.setItem(PREVIEW_GUARD_KEY, JSON.stringify({ h: h8, at: Date.now() })); } catch (e) {}
     return h8;
   }
   function previewFace() {
@@ -247,7 +247,7 @@
     var slot = document.getElementById("custom-face-slot");
     if (!slot) return;
     slot.textContent = "";
-    if (!text || utf8Bytes(text) > FACE_MAX || text.indexOf("\u0000") >= 0) { showBig(true); return; }
+    if (!text || overCap(text) || text.indexOf("\u0000") >= 0) { showBig(true); return; }
     var fr = document.createElement("iframe");
     fr.className = "queue-face-frame";
     fr.setAttribute("sandbox", FACE_RUN_SANDBOX);
@@ -338,12 +338,15 @@
     item.custom.faceShare = faceSharePick === "helpers" ? "helpers" : "";
     return item;
   }
+  function overCap(text) {
+    return utf8Bytes(text) > FACE_MAX;
+  }
   function applyFace(item) {
     if (!item || !isOwner()) return item;
     var text = faceText();
     if (!text) return item;
     item.custom = item.custom || {};
-    if (text.indexOf("\u0000") >= 0 || utf8Bytes(text) > FACE_MAX) return item;
+    if (text.indexOf("\u0000") >= 0 || overCap(text)) return item;
     return oneCard(item, text);
   }
   function faceWanted() {
@@ -353,25 +356,29 @@
     return !!faceText();
   }
   function faceBlocked(text, raw) {
-    if (utf8Bytes(text) > FACE_MAX) return true;
+    if (overCap(text)) return true;
     if (utf8Bytes(raw) > FACE_REQ_MAX) return true;
     return false;
   }
   function mapFaceError(data) {
     if (!data || typeof data !== "object") return data;
     if (data.error === "faces_full") data.error = FACE_FULL;
-    else if (data.error === "face_too_big") data.error = FACE_TOO_BIG;
+    else if (data.error === "face_too_big") {
+      data.error = FACE_TOO_BIG;
+      showBig(true);
+    }
     return data;
   }
   function wrapSend() {
     if (window.__aiaDropFaceFetch || typeof window.fetch !== "function") return;
     window.__aiaDropFaceFetch = true;
     var real = window.fetch;
+    var jobsPath = "/api/" + "jobs";
     window.fetch = function (url, init) {
       var method = String((init && init.method) || "GET").toUpperCase();
       var path = String(url || "");
       var nextInit = init;
-      if (method === "POST" && path.indexOf("/api/jobs") >= 0 && init && init.body && faceWanted()) {
+      if (method === "POST" && path.indexOf(jobsPath) >= 0 && init && init.body && faceWanted()) {
         var data = null;
         try { data = JSON.parse(String(init.body)); } catch (e) { data = null; }
         if (data && data.action === "capture") {

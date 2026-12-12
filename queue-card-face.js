@@ -43,7 +43,7 @@
   var windowLate = 0;
   var watchLate = false;
   var hideTimer = 0;
-  var frozenHash = readGuard();
+  var frozenSet = {};
 
   function each(list, fn) {
     if (!list) return;
@@ -86,32 +86,45 @@
     if (info.run) info.share = raw.share === "helpers" ? "helpers" : "";
     return info;
   }
-  function readGuard() {
+  function readGuards() {
     try {
       var raw = localStorage.getItem(GUARD_KEY);
-      if (!raw) return "";
+      if (!raw) return [];
       var o = JSON.parse(raw);
-      if (!o || typeof o.h !== "string" || !/^[0-9a-f]{8}$/.test(o.h)) return "";
-      return o.h;
-    } catch (e) { return ""; }
+      var list = Array.isArray(o) ? o : (o && typeof o === "object" ? [o] : []);
+      var out = [];
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        if (!item || typeof item.h !== "string" || !/^[0-9a-f]{8}$/.test(item.h) || typeof item.at !== "number") continue;
+        out.push({ h: item.h, at: item.at });
+      }
+      return out;
+    } catch (e) { return []; }
   }
+  function rememberFrozen() {
+    var list = readGuards();
+    for (var i = 0; i < list.length; i++) frozenSet[list[i].h] = true;
+  }
+  rememberFrozen();
   function frozen(h16) {
-    return !!(frozenHash && String(h16 || "").slice(0, 8) === frozenHash);
+    return !!frozenSet[String(h16 || "").slice(0, 8)];
   }
   function writeGuard(h16) {
     var h8 = String(h16 || "").slice(0, 8);
     if (!/^[0-9a-f]{8}$/.test(h8)) return;
-    try { localStorage.setItem(GUARD_KEY, JSON.stringify({ h: h8, at: Date.now() })); } catch (e) {}
+    var list = readGuards().filter(function (item) { return item.h !== h8; });
+    list.push({ h: h8, at: Date.now() });
+    try { localStorage.setItem(GUARD_KEY, JSON.stringify(list)); } catch (e) {}
   }
   function clearGuard(h16) {
     var h8 = String(h16 || "").slice(0, 8);
-    if (frozenHash && h8 && frozenHash !== h8) return;
+    if (!/^[0-9a-f]{8}$/.test(h8)) return;
+    var list = readGuards().filter(function (item) { return item.h !== h8; });
     try {
-      var raw = localStorage.getItem(GUARD_KEY);
-      var o = raw ? JSON.parse(raw) : null;
-      if (!o || !h8 || o.h === h8) localStorage.removeItem(GUARD_KEY);
+      if (list.length) localStorage.setItem(GUARD_KEY, JSON.stringify(list));
+      else localStorage.removeItem(GUARD_KEY);
     } catch (e) {}
-    if (!h8 || frozenHash === h8) frozenHash = "";
+    delete frozenSet[h8];
   }
   function framesWork() {
     try {

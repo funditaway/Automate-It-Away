@@ -68,6 +68,7 @@ function baseEl(tag) {
     return c;
   };
   el.replaceChildren = (...nodes) => { el.children.splice(0, el.children.length); nodes.forEach((n) => el.appendChild(n)); };
+  Object.defineProperty(el, "firstChild", { get: () => el.children[0] || null });
   Object.defineProperty(el, "nextSibling", {
     get() {
       if (!el.parentNode) return null;
@@ -183,6 +184,7 @@ function startPage(faceSrc, queueSrc, opts) {
     }
     return { status: 404, body: {} };
   }
+  const held = [];
   const sandbox = {
     URL, URLSearchParams, JSON, Object, Array, String, Number, Promise, Error, TypeError, Math,
     Date: { now: () => now },
@@ -202,7 +204,11 @@ function startPage(faceSrc, queueSrc, opts) {
       const call = { url: String(url), method: String((init && init.method) || "GET").toUpperCase(), headers: Object.assign({}, (init && init.headers) || {}), body: init && init.body ? String(init.body) : "" };
       calls.push(call);
       const r = answer(call);
-      return Promise.resolve({ ok: r.status >= 200 && r.status < 300, status: r.status, json: () => Promise.resolve(r.body) });
+      const done = { ok: r.status >= 200 && r.status < 300, status: r.status, json: () => Promise.resolve(r.body) };
+      if (opts.holdPost && call.method === "POST" && call.url.indexOf("/api/jobs") >= 0) {
+        return new Promise((resolve) => { held.push(() => resolve(done)); });
+      }
+      return Promise.resolve(done);
     },
     addEventListener(ev, fn) { (listeners.window[ev] = listeners.window[ev] || []).push(fn); },
     AIADesks: { slugify: (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40), list: () => [], add() {}, open() {} }
@@ -238,6 +244,7 @@ function startPage(faceSrc, queueSrc, opts) {
     fire(ms) { timers.filter((t) => !t.cleared && t.ms === ms).forEach((t) => { t.cleared = true; try { t.fn(); } catch (e) { sandbox._timerError = String(e && e.stack || e); } }); },
     fireIdle() { const fns = idles.splice(0, idles.length); fns.forEach((fn) => { try { fn(); } catch (e) { sandbox._timerError = String(e && e.stack || e); } }); },
     fireEvery() { intervals.filter((t) => !t.cleared).forEach((t) => { try { t.fn(); } catch (e) { sandbox._timerError = String(e && e.stack || e); } }); },
+    release() { const fns = held.splice(0, held.length); fns.forEach((fn) => fn()); },
     hide() { document.hidden = true; document.visibilityState = "hidden"; (docListeners.visibilitychange || []).forEach((fn) => fn()); },
     show() { document.hidden = false; document.visibilityState = "visible"; (docListeners.visibilitychange || []).forEach((fn) => fn()); },
     click(el) { (el.listeners.click || []).forEach((fn) => fn({ target: el })); }
@@ -266,6 +273,22 @@ function texts(card) {
   const out = [];
   walk(card, (el) => { if (!el.children.length && el.text) out.push(el.text); });
   return out;
+}
+function childIndex(card, pred) {
+  const kids = card ? card.children || [] : [];
+  for (let i = 0; i < kids.length; i++) if (pred(kids[i])) return i;
+  return -1;
+}
+function guardItems(raw) {
+  let o = null;
+  try { o = JSON.parse(raw || "null"); } catch (e) { return null; }
+  const list = Array.isArray(o) ? o : (o ? [o] : []);
+  return list;
+}
+function styleFixed(el) {
+  if (!el || !el.style) return false;
+  if (el.style.position === "fixed") return true;
+  return /position\s*:\s*fixed/i.test(String(el.style.cssText || ""));
 }
 const H = "abcdef0123456789";
 const HTML_FACE = "<p>Look</p><script>parent.location='http://evil'</script>";
@@ -322,6 +345,13 @@ async function suite(faceSrc, queueSrc) {
   ok(fr && fr.style.height === "min(40vh, 320px)", "[owner] the frame height is fixed");
   const yes = buttons(card).find((b) => b.getAttribute("data-queue-yes") !== null);
   ok(yes && yes.textContent === "Yes" && faceOf(card) && !inside(faceOf(card), yes) && fr.parentNode !== card, "[owner] Yes stays on the card, outside the frame");
+  const titleAt = childIndex(card, (el) => el.tagName === "H3");
+  const nextAt = childIndex(card, (el) => el.getAttribute && el.getAttribute("data-queue-next") === "1");
+  const faceAt = childIndex(card, (el) => el.getAttribute && el.getAttribute("data-queue-face") !== null);
+  const tapsAt = childIndex(card, (el) => el.getAttribute && el.getAttribute("data-queue-controls") !== null);
+  ok(titleAt >= 0 && nextAt > titleAt && faceAt > nextAt && tapsAt > faceAt, "[place] the face sits after the title and next step, and before Yes, Stop, and Kill (" + [titleAt, nextAt, faceAt, tapsAt].join(",") + ")");
+  const faceCss = (owner.document.getElementById("aia-card-face-css") || {}).textContent || "";
+  ok(!/position\s*:\s*fixed/i.test(faceCss) && !styleFixed(fr) && !styleFixed(box), "[place] the face does not use a fixed layer over the taps");
   ok(buttons(card).some((b) => b.textContent === "Stop") && buttons(card).some((b) => b.textContent === "Kill"), "[owner] Stop and Kill stay");
   ok(texts(box).indexOf("Custom face") >= 0 && texts(box).indexOf("Only me") >= 0 && texts(box).indexOf("Show to helpers") >= 0, "[owner] label and share choice");
   const only = buttons(box).find((b) => b.textContent === "Only me");
@@ -329,6 +359,7 @@ async function suite(faceSrc, queueSrc) {
   ok(!listenersOf(owner, "message"), "[owner] no message listener");
   const faceGets = owner.calls.filter((c) => c.url.indexOf("face=") >= 0);
   ok(faceGets.length === 1 && faceGets[0].method === "GET" && faceGets[0].headers["X-Workspace"] === "north", "[fetch] one face read for the hash (" + faceGets.length + ")");
+  ok(faceGets.every((c) => c.url.indexOf("Paint") < 0 && c.url.indexOf("secret") < 0 && c.url.indexOf("door") < 0), "[fetch] the face address has no card title or note");
   ok(!faceOf(owner.article("plain@north")), "[none] a card with no faceInfo has no face box");
 
   const beforeLive = frames(card)[0];
@@ -353,10 +384,12 @@ async function suite(faceSrc, queueSrc) {
   ok(fr2 && fr2 !== beforeLive && fr2._srcdoc.indexOf("<p>Next</p>") >= 0, "[live] a new hash mounts a new frame");
 
   const guard = owner.store.aia_face_guard;
-  let guardObj = null;
-  try { guardObj = JSON.parse(guard || "null"); } catch (e) { guardObj = { bad: true }; }
-  ok(guardObj && /^[0-9a-f]{8}$/.test(guardObj.h) && typeof guardObj.at === "number" && Object.keys(guardObj).join(",") === "h,at", "[note] the phone note is a short code and a time (" + guard + ")");
+  const guardList = guardItems(guard);
+  ok(guardList && guardList.length > 0 && guardList.every((item) => item && /^[0-9a-f]{8}$/.test(item.h) && typeof item.at === "number" && Object.keys(item).sort().join(",") === "at,h") && guardList.some((item) => item.h === nextH.slice(0, 8)), "[note] the phone note is short codes and times (" + guard + ")");
   ok(guard.indexOf("Paint") < 0 && guard.indexOf("secret") < 0, "[note] the phone note has no card text");
+  const kept = guard;
+  owner.fire(0);
+  ok(owner.store.aia_face_guard === kept, "[note] a healthy moment does not clear the freeze code at once");
 
   const hide = buttons(faceOf(owner.article("c1@north"))).find((b) => b.getAttribute("data-face-hide") !== null);
   const gets = owner.calls.filter((c) => c.method === "POST").length;
@@ -391,6 +424,24 @@ async function suite(faceSrc, queueSrc) {
   let shareBody = {};
   try { shareBody = JSON.parse(shareCall.body); } catch (e) { shareBody = {}; }
   ok(shareBody.action === "fill" && shareBody.id === "s1" && shareBody.custom && Object.keys(shareBody.custom).join(",") === "faceShare" && shareBody.custom.faceShare === "helpers", "[share] Show to helpers sends only that choice (" + JSON.stringify(shareBody) + ")");
+  const onlyBtn = buttons(faceOf(sharePage.article("s1@north"))).find((b) => b.textContent === "Only me");
+  sharePage.click(onlyBtn);
+  await settle();
+  const backCall = sharePage.calls.filter((c) => c.method === "POST" && c.url.indexOf("/api/jobs") >= 0).slice(-1)[0];
+  let backBody = {};
+  try { backBody = JSON.parse(backCall.body); } catch (e) { backBody = {}; }
+  ok(backBody.action === "fill" && backBody.custom && backBody.custom.faceShare === "" && JSON.stringify(backBody).indexOf("helpers") < 0, "[share] Only me sends the owner-only choice (" + JSON.stringify(backBody) + ")");
+
+  const held = startPage(faceSrc, queueSrc, { holdPost: true, jobs: [withFace("p1", H, true, "helpers")] });
+  await mount(held);
+  const heldOnly = buttons(faceOf(held.article("p1@north"))).find((b) => b.textContent === "Only me");
+  ok(heldOnly && heldOnly.getAttribute("aria-pressed") === "false", "[share] Show to helpers starts selected");
+  held.click(heldOnly);
+  await settle();
+  ok(heldOnly.getAttribute("aria-pressed") === "false", "[share] the choice waits until the save answers");
+  held.release();
+  await settle();
+  ok(heldOnly.getAttribute("aria-pressed") === "true", "[share] Only me is selected after the save");
 
   const helper = startPage(faceSrc, queueSrc, { role: "helper", own: false, jobs: [withFace("h1", H, false)] });
   await mount(helper);
@@ -468,6 +519,43 @@ async function suite(faceSrc, queueSrc) {
   await settle();
   ok(texts(refused.article("r1@north")).indexOf("Nothing changed.") >= 0, "[remove] a refused write leaves the card and says so");
 
+  const nav = startPage(faceSrc, queueSrc, { jobs: [withFace("n1", H, true, "")] });
+  await mount(nav);
+  const navFrame = frames(nav.article("n1@north"))[0];
+  const navLoads = (navFrame && navFrame.listeners && navFrame.listeners.load) || [];
+  ok(navLoads.length === 1, "[nav] the frame watches its own loads");
+  navLoads[0]();
+  ok(frames(nav.article("n1@north")).length === 1, "[nav] the first paint stays");
+  navLoads[0]();
+  ok(frames(nav.article("n1@north")).length === 0 && texts(faceOf(nav.article("n1@north"))).indexOf("Face stopped.") >= 0, "[nav] a second load stops the face");
+
+  const lie = job("lie");
+  lie.faceInfo = { n: 48, h: H, run: "false" };
+  const lied = startPage(faceSrc, queueSrc, { jobs: [lie] });
+  await mount(lied);
+  ok(!frames(lied.article("lie@north")).some((f) => f.getAttribute("sandbox") === "allow-scripts"), "[run] a text false does not run");
+
+  const bare = startPage(faceSrc, queueSrc, { jobs: [withFace("r2", H, true, "")] });
+  await mount(bare);
+  const sheet = bare.document.getElementById("sheet");
+  if (sheet && sheet.parentNode) sheet.parentNode.removeChild(sheet);
+  const bareRm = buttons(faceOf(bare.article("r2@north"))).find((b) => b.textContent === "Remove face");
+  const barePosts = bare.calls.filter((c) => c.method === "POST" && c.url.indexOf("/api/jobs") >= 0).length;
+  bare.click(bareRm);
+  await settle();
+  ok(bare.calls.filter((c) => c.method === "POST" && c.url.indexOf("/api/jobs") >= 0).length === barePosts, "[remove] Remove does nothing when the sheet is missing");
+
+  const prior = JSON.stringify([{ h: "11111111", at: 1 }]);
+  const keep = startPage(faceSrc, queueSrc, { jobs: [withFace("k1", H, true, "")], local: { aia_face_guard: prior } });
+  await mount(keep);
+  const mid = guardItems(keep.store.aia_face_guard);
+  ok(mid && mid.some((item) => item.h === "11111111") && mid.some((item) => item.h === H.slice(0, 8)), "[note] a new face does not wipe an older freeze code (" + keep.store.aia_face_guard + ")");
+  keep.fire(0);
+  ok(guardItems(keep.store.aia_face_guard).some((item) => item.h === H.slice(0, 8)), "[note] the freeze code stays through the first moment");
+  keep.fire(5000);
+  const later = guardItems(keep.store.aia_face_guard);
+  ok(later && later.some((item) => item.h === "11111111") && !later.some((item) => item.h === H.slice(0, 8)), "[note] five seconds clears only the face that stayed healthy (" + keep.store.aia_face_guard + ")");
+
   ok(queueSrc.indexOf("face=") < 0, "[split] the Queue painter does not read the face itself");
 }
 
@@ -500,7 +588,19 @@ const MUTANT_LIST = [
   ["only me flipped", "queue-card-face.js", "    var onlyMe = share !== \"helpers\";", "    var onlyMe = share === \"helpers\";"],
   ["controls shown to a helper", "queue-card-face.js", "    if (info.run === true) {\n      var row = document.createElement(\"div\");", "    if (true) {\n      var row = document.createElement(\"div\");"],
   ["share sends the face too", "queue-card-face.js", "    postFill(key, { faceShare: next }).then(function (out) {", "    postFill(key, { faceShare: next, faceHtml: \"x\" }).then(function (out) {"],
-  ["note stores the title", "queue-card-face.js", "    try { localStorage.setItem(GUARD_KEY, JSON.stringify({ h: h8, at: Date.now() })); } catch (e) {}", "    try { localStorage.setItem(GUARD_KEY, JSON.stringify({ h: h8, at: Date.now(), title: \"Paint the door\" })); } catch (e) {}"],
+  ["note stores the title", "queue-card-face.js", "    list.push({ h: h8, at: Date.now() });", "    list.push({ h: h8, at: Date.now(), title: \"Paint the door\" });"],
+  ["face appended after the taps", "queue-card-face.js", "    if (next) card.insertBefore(box, next.nextSibling || null);\n    else card.appendChild(box);", "    card.appendChild(box);"],
+  ["face inserted above the title", "queue-card-face.js", "    if (next) card.insertBefore(box, next.nextSibling || null);\n    else card.appendChild(box);", "    card.insertBefore(box, card.firstChild || null);"],
+  ["frame css is fixed", "queue-card-face.js", "height:min(40vh,320px);border:0;border-radius:8px;background:#0c1116}", "height:min(40vh,320px);border:0;border-radius:8px;background:#0c1116;position:fixed}"],
+  ["frame style is fixed", "queue-card-face.js", "    fr.style.height = \"min(40vh, 320px)\";", "    fr.style.height = \"min(40vh, 320px)\";\n    fr.style.position = \"fixed\";"],
+  ["freeze clears at once", "queue-card-face.js", "  }, 5000);", "  }, 0);"],
+  ["second load ignored", "queue-card-face.js", "      if (loads > 1) strike(key);", "      if (false) strike(key);"],
+  ["face address carries the title", "queue-card-face.js", "    var q = \"/api/jobs?face=\" + encodeURIComponent(parts.id) + \"&h=\" + encodeURIComponent(info.h);", "    var q = \"/api/jobs?face=\" + encodeURIComponent(parts.id) + \"&h=\" + encodeURIComponent(info.h) + \"&title=\" + encodeURIComponent(\"Paint the door\");"],
+  ["text false runs", "queue-card-face.js", "    if (raw.run !== true && raw.run !== false) return null;\n    var info = { n: n, h: h, run: raw.run === true };", "    if (raw.run == null) return null;\n    var info = { n: n, h: h, run: !!raw.run };"],
+  ["only me still shares", "queue-card-face.js", "    var next = share === \"helpers\" ? \"helpers\" : \"\";", "    var next = \"helpers\";"],
+  ["share paints before the save", "queue-card-face.js", "    postFill(key, { faceShare: next }).then(function (out) {", "    info.share = next;\n    var early = cardByKey(key);\n    if (early && faceBox(early)) paintShare(faceBox(early), next);\n    postFill(key, { faceShare: next }).then(function (out) {"],
+  ["remove without a sheet", "queue-card-face.js", "    if (!sheet || !host || typeof host.replaceChildren !== \"function\") return;", "    if (!sheet || !host || typeof host.replaceChildren !== \"function\") { doRemove(key); return; }"],
+  ["new face wipes the old code", "queue-card-face.js", "    var list = readGuards().filter(function (item) { return item.h !== h8; });\n    list.push({ h: h8, at: Date.now() });", "    var list = [];\n    list.push({ h: h8, at: Date.now() });"],
   ["remove skips the sheet", "queue-card-face.js", "      rm.addEventListener(\"click\", function () { askRemove(key); });", "      rm.addEventListener(\"click\", function () { doRemove(key); });"],
   ["remove kills the card", "queue-card-face.js", "    var body = { action: \"fill\", id: id, custom: custom };", "    var body = { action: \"kill\", id: id, custom: custom };"],
   ["client strips the copy", "queue-card-face.js", "    return \"<meta http-equiv=\\\"Content-Security-Policy\\\" content=\\\"\" + csp + \"\\\">\" + String(html);", "    return \"<meta http-equiv=\\\"Content-Security-Policy\\\" content=\\\"\" + csp + \"\\\">\" + String(html).replace(/<script[\\s\\S]*?<\\/script>/gi, \"\");"]
