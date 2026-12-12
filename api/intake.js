@@ -4,6 +4,7 @@ const {
 } = require("./_lib");
 const { qualifyJob } = require("./_engine");
 const { makeFanOutJobs, holdCapturedJob } = require("./_fields");
+const jobMask = require("./_job-mask");
 
 const STEPS = [
   { id: "work", ask: "What do you do by hand every week that should run without you sitting on it?" },
@@ -100,6 +101,12 @@ module.exports = async function handler(req, res) {
   if (!Array.isArray(mem.tickets)) mem.tickets = [];
   const workspace = workspaceOf(req);
   const { workspace: shop, person } = personOf(req, workspace);
+  // Owners keep job output. Every other caller gets a copy without it.
+  const sendJson = res.json.bind(res);
+  res.json = function (body) {
+    const out = jobMask.seatSeesJobOutput(person) ? body : jobMask.stripJobsOutput(body);
+    return sendJson(out);
+  };
 
   if (req.method === "GET") {
     const id = req.query.id;

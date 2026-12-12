@@ -295,11 +295,88 @@ function maskResponseNeeds(body, person, people) {
   });
 }
 
+// Job output is owner-only, same as the desk Output box. output, outputs,
+// result, and results are removed from the response copy for every caller
+// who is not the desk owner (helper, employee, family, friend, desk AI,
+// unknown role, or no seat). The stored card is not written.
+// A talk line's own output string stays. That slot is the card thread
+// (input beside output). Nested output on that line still goes.
+const OUTPUT_KEYS = { output: 1, outputs: 1, result: 1, results: 1 };
+
+function seatSeesJobOutput(person) {
+  return !!(person && isOwner(person));
+}
+
+function talkOutputSlot(node, key) {
+  if (key !== "output") return false;
+  if (!node || typeof node !== "object" || Array.isArray(node)) return false;
+  if (typeof node.output !== "string") return false;
+  if (node.workspace || node.title) return false;
+  if (typeof node.actorKind === "string" && node.actorKind) return true;
+  if (typeof node.input === "string" && (typeof node.text === "string" || typeof node.kind === "string")) return true;
+  return false;
+}
+
+function stripJobOutput(node, depth) {
+  const d = depth || 0;
+  if (!node || typeof node !== "object" || d > 24) return node;
+  if (Array.isArray(node)) {
+    let changed = false;
+    const list = node.map(function (item) {
+      const next = stripJobOutput(item, d + 1);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? list : node;
+  }
+  let out = node;
+  function own() {
+    if (out === node) out = Object.assign({}, node);
+    return out;
+  }
+  Object.keys(node).forEach(function (k) {
+    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k)) {
+      delete own()[k];
+      return;
+    }
+    const v = out[k];
+    if (!v || typeof v !== "object") return;
+    const next = stripJobOutput(v, d + 1);
+    if (next !== v) own()[k] = next;
+  });
+  return out;
+}
+
+function stripJobsOutput(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const one = ["job", "nextJob"];
+  const many = ["jobs", "cap"];
+  let out = body;
+  function own() {
+    if (out === body) out = Object.assign({}, body);
+    return out;
+  }
+  one.forEach(function (k) {
+    if (!body[k] || typeof body[k] !== "object" || Array.isArray(body[k])) return;
+    const next = stripJobOutput(body[k], 0);
+    if (next !== body[k]) own()[k] = next;
+  });
+  many.forEach(function (k) {
+    if (!Array.isArray(body[k])) return;
+    const next = stripJobOutput(body[k], 0);
+    if (next !== body[k]) own()[k] = next;
+  });
+  return out;
+}
+
 // Card, thread, and the other read rows are masked. For a non-owner, the
 // people list keeps only that caller's name, and you.name is only theirs.
 // Title, notes, draft, and thread reply text stay. Those are free text.
+// Output and result fields are removed here too, including for a stranger,
+// who otherwise skips the name mask. Owners keep every output field.
 function maskJobsResponse(body, person, people) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  if (!seatSeesJobOutput(person)) body = stripJobsOutput(body);
   if (seatSeesNames(person)) return body;
   const hadYou = Object.prototype.hasOwnProperty.call(body, "you");
   const hadPeople = Object.prototype.hasOwnProperty.call(body, "people");
@@ -676,6 +753,9 @@ function maskFaces(node, person, people, depth) {
 
 module.exports = {
   seatSeesNames,
+  seatSeesJobOutput,
+  stripJobOutput,
+  stripJobsOutput,
   maskJob,
   maskText,
   maskNeeds,

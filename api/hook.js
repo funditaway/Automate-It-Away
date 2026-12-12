@@ -75,6 +75,8 @@ function answer(res, code, req, workspace, event, job) {
     // desk-code and x-pin-only seats get none, the same as their ?face= 404.
     const seat = jobMask.faceViewerOf(req, workspace) || { person: null, workspace: deskSeat(req, workspace).workspace };
     job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);
+    const caller = deskSeat(req, workspace);
+    if (!jobMask.seatSeesJobOutput(caller && caller.person)) job = jobMask.stripJobOutput(job);
   }
   if (hasSeat(req, workspace)) return res.status(code).json({ ok: true, event: event, job: job });
   return res.status(code).json({ ok: true, id: job.id, status: job.status || "", event: event });
