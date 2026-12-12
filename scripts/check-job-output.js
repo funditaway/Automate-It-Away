@@ -202,16 +202,38 @@ function memStore(seed) {
   };
 }
 
+function fadesOut(v) {
+  if (v == null || v === "") return false;
+  const n = typeof v === "number" ? v : parseFloat(String(v));
+  return n === 0;
+}
+function scaledAway(v) {
+  return /scale[xy]?\(\s*0(?:\.0+)?(?:\s*,|\s*\))/i.test(String(v || ""));
+}
 function stillShown(el) {
   if (!el || el.hidden === true) return false;
   const s = el.style || {};
   if (s.display === "none") return false;
   const vis = String(s.visibility || "");
   if (vis === "hidden" || vis === "collapse") return false;
-  if (s.opacity === 0 || s.opacity === "0" || s.opacity === "0.0") return false;
+  if (fadesOut(s.opacity)) return false;
   const pe = s.pointerEvents != null ? s.pointerEvents : s["pointer-events"];
   if (pe === "none") return false;
+  const transform = s.transform != null ? s.transform : s["transform"];
+  if (scaledAway(transform)) return false;
   return true;
+}
+function ancestorsOf(el, card) {
+  const out = [];
+  for (let n = el && el.parentNode; n && n !== card; n = n.parentNode) out.push(n);
+  return out;
+}
+function stopChainShown(stop, card) {
+  if (!stillShown(stop) || !card) return false;
+  const chain = ancestorsOf(stop, card);
+  const controls = chain.find((n) => n.getAttribute && n.getAttribute("data-queue-controls") !== null);
+  const action = chain.find((n) => n.getAttribute && n.getAttribute("data-queue-part") === "action");
+  return !!(controls && action && chain.every(stillShown));
 }
 function cssFaults(css) {
   const text = String(css || "");
@@ -695,7 +717,7 @@ async function runQueue(jobSrc, queueSrc) {
   if (run) walk(run, (n) => { if (n.getAttribute && n.getAttribute("data-queue-part") === "output") clipped = n; });
   ok(clipped && clipped.hidden === true, "the short output line is tucked away so it is not shown twice");
   const stop = run && buttons(run).find((b) => b.getAttribute("data-queue-stop") !== null);
-  ok(stop && stop.parentNode !== runBox && !stop.disabled, "Stop on a running card stays outside Output and stays on");
+  ok(stop && stop.parentNode !== runBox && !stop.disabled && stopChainShown(stop, run), "Stop on a running card stays outside Output, and every part around it stays visible");
   ok(need && boxOf(need) && byClass(boxOf(need), "job-output-text").textContent === "Please check the door.", "a waiting card shows its text");
   const needBtns = need ? {
     yes: buttons(need).find((b) => b.getAttribute("data-queue-yes") !== null),
@@ -718,7 +740,7 @@ async function runQueue(jobSrc, queueSrc) {
   const repaintBody = repaintBox && byClass(repaintBox, "job-output-text");
   ok(repaintBody && repaintBody.textContent === newer, "a new poll shows the new output");
   const repaintStop = repainted && buttons(repainted).find((b) => b.getAttribute("data-queue-stop") !== null);
-  ok(stillShown(repaintStop) && repaintStop && repaintStop.parentNode !== repaintBox, "Stop stays visible after the new output");
+  ok(repaintStop && repaintStop.parentNode !== repaintBox && stopChainShown(repaintStop, repainted), "Stop and every part around it stay visible after the new output");
   if (needBtns.yes) await page.click(needBtns.yes);
   await settle(20);
   ok(state.posts.some((p) => p.indexOf('"action":"ship"') >= 0), "Yes still sends");
@@ -837,7 +859,10 @@ const MUTANT_LIST = [
   ["Output rule targets the decide row", "job-output.js", ".job-output-copy{display:inline-block;", ".edit{pointer-events:none}.sheet-decide{opacity:0}.job-output-copy{display:inline-block;"],
   ["taps are see-through and dead", "job-output.js", "    walk(card, function (el) {\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {", "    walk(card, function (el) {\n      if (el.getAttribute && el.getAttribute(\"data-queue-controls\") !== null && el.style) { el.style.opacity = 0; el.style.pointerEvents = \"none\"; }\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {"],
   ["taps are collapsed", "job-output.js", "    walk(card, function (el) {\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {", "    walk(card, function (el) {\n      if (el.style && /(^|\\s)(go|kill|edit)(\\s|$)/.test(el.className || \"\")) el.style.visibility = \"collapse\";\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {"],
-  ["repaint ignores the job status", "job-output.js", "    return view.phase + \"\\n\" + view.note + \"\\n\" + view.text;", "    return view.text;"]
+  ["repaint ignores the job status", "job-output.js", "    return view.phase + \"\\n\" + view.note + \"\\n\" + view.text;", "    return view.text;"],
+  ["running taps fade to zero", "job-output.js", "    walk(card, function (el) {\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {", "    walk(card, function (el) {\n      if (el.getAttribute && el.getAttribute(\"data-queue-controls\") !== null && el.style) el.style.opacity = \"0\";\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {"],
+  ["running taps fade to 0.00", "job-output.js", "    walk(card, function (el) {\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {", "    walk(card, function (el) {\n      if (el.getAttribute && el.getAttribute(\"data-queue-controls\") !== null && el.style) el.style.opacity = \"0.00\";\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {"],
+  ["running taps scale away", "job-output.js", "    walk(card, function (el) {\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {", "    walk(card, function (el) {\n      if (el.getAttribute && el.getAttribute(\"data-queue-controls\") !== null && el.style) el.style.transform = \"scale(0)\";\n      if (el !== card && el.getAttribute && el.getAttribute(\"data-queue-part\") === \"output\") {"]
 ];
 
 async function main() {
