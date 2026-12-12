@@ -112,7 +112,7 @@ function presentJob(j, person) {
   const tick = clock.clockOf(j);
   const people = peopleOf(j);
   const src = jobMask.maskJob(j, person, people);
-  const out = Object.assign({}, src, {
+  let out = Object.assign({}, src, {
     needs: jobMask.maskNeeds(needsActions(j, needs.actions), person, people, j),
     needLine: jobMask.maskText(needs.line, person, people, j),
     missing: needs.missing,
@@ -126,6 +126,9 @@ function presentJob(j, person) {
   const view = function (entry) { return talk.readTalk(entry, { redact: redact }); };
   if (Array.isArray(out.thread)) out.thread = out.thread.map(view);
   if (Array.isArray(out.replies)) out.replies = out.replies.map(view);
+  // Queue read (?queue= / ?desks=) returns this card and does not use the
+  // JSON wrapper below. Owners keep output. Everyone else gets a copy.
+  if (!jobMask.seatSeesJobOutput(person)) out = jobMask.stripJobOutput(out);
   return jobMask.maskFaces(out, person, people);
 }
 function tagQueueJob(card, slug) {
@@ -579,7 +582,8 @@ module.exports = async function handler(req, res) {
   const shop = found.workspace;
   const person = found.person;
   // Every JSON answer on this desk, including a write that echoes the card.
-  // Owner seats and strangers are unchanged. The stored row is not written.
+  // Owners keep output. Every other caller loses output and result fields
+  // on the copy. The stored row is not written.
   const sendJson = res.json.bind(res);
   // faceInfo only for the seat GET ?face= answers; PIN, desk-code and x-pin-only seats get none.
   const viewer = jobMask.faceViewerOf(req, workspace);

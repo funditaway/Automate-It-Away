@@ -39,7 +39,11 @@ const PIN = {
   "api/_mcp-tools.js": "63849b59d004502c2ebb5d0e8981ea8fc7a97359",
   "api/mcp.js": "bb9aed8f14e4e467b29e9baca3993dd149c7b36c",
   "api/auth.js": "8abbb9576d171e8f4bcf176392f470e4d32b52a8",
-  "api/_terminals.js": "1130d99ac1b7358d0b208fc63186daf15255a44a"
+  "api/_terminals.js": "1130d99ac1b7358d0b208fc63186daf15255a44a",
+  "api/_job-mask.js": "99ee56f74ee12d43b7c7119cb9fea09ddc559001",
+  "api/jobs.js": "97829bca0f63d3f1b0e7207e63f90cdad95455b3",
+  "api/hook.js": "c2a9c9848e21ad81fc1b9c620f6ddb78f5aee48a",
+  "api/intake.js": "3089bfb02ad7978072e39884a75e0ce9496768a6"
 };
 
 function lines(text) {
