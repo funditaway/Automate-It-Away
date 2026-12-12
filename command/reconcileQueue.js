@@ -27,6 +27,8 @@ export function ledgerActionToQueueStatus(actionOrDecision) {
   if (raw === 'DELEGATE' || raw === 'DELEGATED' || raw === 'DEFERRED') {
     return 'delegated'
   }
+  if (raw === 'STOP' || raw === 'STOPPED') return 'stopped'
+  if (raw === 'KILL' || raw === 'KILLED') return 'killed'
   return null
 }
 
@@ -57,6 +59,8 @@ export function loadLedgerDecisions(ledgerPath) {
     try {
       const rec = JSON.parse(line)
       if (!rec?.cardId) continue
+      const previous = decisions.get(rec.cardId)
+      if (previous && previous.status === 'killed') continue
       const status = ledgerActionToQueueStatus(rec.action || rec.decision)
       if (!status) continue
       decisions.set(rec.cardId, {
@@ -99,6 +103,7 @@ export function reconcileQueue(opts = {}) {
     if (!ledgerOutcome) return card
 
     const currentStatus = String(card.status || 'pending').toLowerCase()
+    if (currentStatus === 'killed') return card
     if (currentStatus !== ledgerOutcome.status) {
       changes.push({
         cardId: card.cardId,
