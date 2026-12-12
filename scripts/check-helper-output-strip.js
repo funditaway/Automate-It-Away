@@ -90,7 +90,16 @@ const MUTANTS = [
     "  if (d > 24) return node;"],
   ["queue uses the first desk for every card", "api/jobs.js",
     "      jobs.push(tagQueueJob(presentJob(j, found.person), slug));",
-    "      jobs.push(tagQueueJob(presentJob(j, rows[0].person), slug));"]
+    "      jobs.push(tagQueueJob(presentJob(j, rows[0].person), slug));"],
+  ["custom thread rows keep output", "api/_job-mask.js",
+    "    if (d === 0 && (k === \"thread\" || k === \"replies\") && Array.isArray(v)) {",
+    "    if ((k === \"thread\" || k === \"replies\") && Array.isArray(v)) {"],
+  ["talk row children keep output", "api/_job-mask.js",
+    "    } else {\n      next = stripJobOutput(v, d + 1, false);\n    }",
+    "    } else if (slot === true && (k === \"thread\" || k === \"replies\") && Array.isArray(v)) {\n      let changed = false;\n      const list = [];\n      v.forEach(function (item) {\n        const row = stripJobOutput(item, d + 1, true);\n        if (row === undefined) { changed = true; return; }\n        if (row !== item) changed = true;\n        list.push(row);\n      });\n      next = changed ? list : v;\n    } else {\n      next = stripJobOutput(v, d + 1, slot);\n    }"],
+  ["nested thread array keeps output", "api/_job-mask.js",
+    "      const next = stripJobOutput(item, d + 1, false);",
+    "      const next = stripJobOutput(item, d + 1, slot);"]
 ];
 
 function runMutants() {
@@ -189,7 +198,12 @@ if (MUTANTS_MODE) {
     MARK + " agent",
     MARK + " run",
     MARK + " six",
-    MARK + " twentyseven"
+    MARK + " twentyseven",
+    MARK + " customthread",
+    MARK + " customreplies",
+    MARK + " rowextra",
+    MARK + " rowthread",
+    MARK + " nestedarray"
   ];
 
   let failed = 0;
@@ -308,14 +322,19 @@ if (MUTANTS_MODE) {
         agent: { actorKind: "tool", output: MARK + " directagent" },
         steps: [{ kind: "note", input: "x", text: "y", output: MARK + " directsteps" }],
         run: { actorKind: "tool", output: MARK + " directrun" },
+        thread: [{ actorKind: "tool", output: MARK + " directcustomthread" }],
+        replies: [{ kind: "note", input: "a", text: "b", output: MARK + " directcustomreplies" }],
         deep6: bury(5, { output: MARK + " directsix", label: "deep6label" }),
         deep27: bury(26, { output: MARK + " direct27", label: "deep27label" })
       },
       thread: [{
         actorKind: "ai", input: "", text: "hi", kind: "rec", output: "keep slot",
         result: MARK + " directthread", outputs: [MARK + " directthreadlist"],
-        payload: { output: MARK + " directpayload" }
-      }, { kind: "note", text: "Bare", output: { summary: MARK + " directobject" } }]
+        payload: { output: MARK + " directpayload" },
+        extra: { actorKind: "tool", output: MARK + " directrowextra" },
+        thread: [{ actorKind: "tool", output: MARK + " directrowthread" }]
+      }, { kind: "note", text: "Bare", output: { summary: MARK + " directobject" } },
+      [{ actorKind: "tool", output: MARK + " directnestedarray" }]]
     };
     const stripped = jobMask.stripJobOutput(raw);
     ok(raw.output === MARK + " direct" && raw.custom.output === MARK + " directcustom" && raw.thread[0].result === MARK + " directthread", "strip does not write the stored card");
@@ -327,6 +346,10 @@ if (MUTANTS_MODE) {
     ok(textOf(stripped.custom.deep6).indexOf(MARK) < 0 && textOf(stripped.custom.deep6).indexOf("deep6label") >= 0, "strip drops output six levels down and keeps the field beside it");
     ok(textOf(stripped.custom.deep27).indexOf(MARK) < 0 && textOf(stripped.custom.deep27).indexOf("deep27label") < 0, "strip drops the branch past the depth limit");
     ok(raw.custom.agent.output === MARK + " directagent" && textOf(raw.custom.deep27).indexOf("deep27label") >= 0, "deep strip does not write the stored card");
+    ok(!stripped.custom.thread[0].output && !stripped.custom.replies[0].output, "strip drops output on custom.thread and custom.replies");
+    ok(!stripped.thread[0].extra.output && !stripped.thread[0].thread[0].output, "strip drops output nested inside a talk row");
+    ok(!stripped.thread[2][0].output, "strip drops output in a nested array inside thread");
+    ok(raw.custom.thread[0].output === MARK + " directcustomthread" && raw.thread[0].extra.output === MARK + " directrowextra" && raw.thread[2][0].output === MARK + " directnestedarray", "nested talk shapes are not written off the stored card");
     ok(stripped.thread[0].output === "keep slot" && !Object.prototype.hasOwnProperty.call(stripped.thread[0], "result") && !stripped.thread[0].payload.output, "strip drops nested thread output and keeps the talk slot");
     ok(!Object.prototype.hasOwnProperty.call(stripped.thread[1], "output"), "strip drops a thread output object");
     const wrapped = jobMask.stripJobsOutput({
@@ -429,6 +452,8 @@ if (MUTANTS_MODE) {
         steps: [{ kind: "note", input: "x", text: "y", output: MARK + " steps" }],
         agent: { actorKind: "tool", output: MARK + " agent" },
         run: { actorKind: "tool", output: MARK + " run" },
+        thread: [{ actorKind: "tool", output: MARK + " customthread" }],
+        replies: [{ kind: "note", input: "a", text: "b", output: MARK + " customreplies" }],
         deep6: bury(5, { output: MARK + " six", label: "deep6label" }),
         deep27: bury(26, { output: MARK + " twentyseven", label: "deep27label" })
       },
@@ -437,11 +462,15 @@ if (MUTANTS_MODE) {
         actorKind: "ai", actorLabel: "grok", input: "", output: "Rec line slot",
         result: MARK + " threadresult",
         outputs: [MARK + " threadoutputs"],
-        payload: { output: MARK + " threadnested" }
+        payload: { output: MARK + " threadnested" },
+        extra: { actorKind: "tool", output: MARK + " rowextra" },
+        thread: [{ actorKind: "tool", output: MARK + " rowthread" }]
       }, {
         at: now, from: "desk", text: "Bare object", kind: "note",
         output: { summary: MARK + " threadobject" }
-      }],
+      }, [
+        { actorKind: "tool", output: MARK + " nestedarray" }
+      ]],
       replies: [{
         at: now, from: "Ann", text: "Reply line", kind: "reply",
         actorKind: "human", actorLabel: "Ann", input: "Reply line", output: "Reply slot",
@@ -459,6 +488,9 @@ if (MUTANTS_MODE) {
     gone(helperCard, "helper list");
     ok(helperCard && helperCard.status === "waiting", "helper list leaves the card waiting");
     ok(textOf(helperList.body).indexOf(MARK + " steps") < 0 && textOf(helperList.body).indexOf(MARK + " agent") < 0 && textOf(helperList.body).indexOf(MARK + " run") < 0, "helper list drops talk-shaped output inside custom");
+    ok(textOf(helperList.body).indexOf(MARK + " customthread") < 0 && textOf(helperList.body).indexOf(MARK + " customreplies") < 0, "helper list drops output on custom.thread and custom.replies");
+    ok(textOf(helperList.body).indexOf(MARK + " rowextra") < 0 && textOf(helperList.body).indexOf(MARK + " rowthread") < 0, "helper list drops output nested inside a talk row");
+    ok(textOf(helperList.body).indexOf(MARK + " nestedarray") < 0, "helper list drops output in a nested array inside thread");
     ok(textOf(helperList.body).indexOf(MARK + " six") < 0 && textOf(helperList.body).indexOf("deep6label") >= 0, "helper list drops output six levels down and keeps the field beside it");
     ok(textOf(helperList.body).indexOf(MARK + " twentyseven") < 0 && textOf(helperList.body).indexOf("deep27label") < 0, "helper list drops output past the depth limit");
     ok(JSON.stringify(jobOf(lib)) === storedBefore, "helper list does not change the stored card");
