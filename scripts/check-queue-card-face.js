@@ -556,6 +556,26 @@ async function suite(faceSrc, queueSrc) {
   const later = guardItems(keep.store.aia_face_guard);
   ok(later && later.some((item) => item.h === "11111111") && !later.some((item) => item.h === H.slice(0, 8)), "[note] five seconds clears only the face that stayed healthy (" + keep.store.aia_face_guard + ")");
 
+  const frozenH = "cccccccccccccccc";
+  const healthyH = "dddddddddddddddd";
+  const both = startPage(faceSrc, queueSrc, {
+    jobs: [withFace("fa", frozenH, true, ""), withFace("fb", healthyH, true, "")],
+    local: { aia_face_guard: JSON.stringify([{ h: frozenH.slice(0, 8), at: 1 }]) }
+  });
+  await mount(both);
+  const frozenCard = both.article("fa@north");
+  const healthyCard = both.article("fb@north");
+  ok(frames(frozenCard)[0] && frames(frozenCard)[0].getAttribute("sandbox") === "", "[note] a face frozen at load stays scripts off");
+  ok(frames(healthyCard)[0] && frames(healthyCard)[0].getAttribute("sandbox") === "allow-scripts", "[note] a new face still runs");
+  both.fire(5000);
+  const hideFrozen = buttons(faceOf(frozenCard)).find((b) => b.getAttribute("data-face-hide") !== null);
+  both.click(hideFrozen);
+  both.click(hideFrozen);
+  await settle();
+  for (let i = 0; i < 4; i++) { both.fire(300); await settle(); }
+  const again = frames(both.article("fa@north"))[0];
+  ok(again && again.getAttribute("sandbox") === "", "[note] clearing the healthy face does not unfreeze the other one (" + (again && again.getAttribute("sandbox")) + ")");
+
   ok(queueSrc.indexOf("face=") < 0, "[split] the Queue painter does not read the face itself");
 }
 
@@ -601,6 +621,7 @@ const MUTANT_LIST = [
   ["share paints before the save", "queue-card-face.js", "    postFill(key, { faceShare: next }).then(function (out) {", "    info.share = next;\n    var early = cardByKey(key);\n    if (early && faceBox(early)) paintShare(faceBox(early), next);\n    postFill(key, { faceShare: next }).then(function (out) {"],
   ["remove without a sheet", "queue-card-face.js", "    if (!sheet || !host || typeof host.replaceChildren !== \"function\") return;", "    if (!sheet || !host || typeof host.replaceChildren !== \"function\") { doRemove(key); return; }"],
   ["new face wipes the old code", "queue-card-face.js", "    var list = readGuards().filter(function (item) { return item.h !== h8; });\n    list.push({ h: h8, at: Date.now() });", "    var list = [];\n    list.push({ h: h8, at: Date.now() });"],
+  ["frozen set wiped", "queue-card-face.js", "    delete frozenSet[h8];", "    frozenSet = {};"],
   ["remove skips the sheet", "queue-card-face.js", "      rm.addEventListener(\"click\", function () { askRemove(key); });", "      rm.addEventListener(\"click\", function () { doRemove(key); });"],
   ["remove kills the card", "queue-card-face.js", "    var body = { action: \"fill\", id: id, custom: custom };", "    var body = { action: \"kill\", id: id, custom: custom };"],
   ["client strips the copy", "queue-card-face.js", "    return \"<meta http-equiv=\\\"Content-Security-Policy\\\" content=\\\"\" + csp + \"\\\">\" + String(html);", "    return \"<meta http-equiv=\\\"Content-Security-Policy\\\" content=\\\"\" + csp + \"\\\">\" + String(html).replace(/<script[\\s\\S]*?<\\/script>/gi, \"\");"]

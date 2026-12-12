@@ -373,15 +373,23 @@
     if (window.__aiaDropFaceFetch || typeof window.fetch !== "function") return;
     window.__aiaDropFaceFetch = true;
     var real = window.fetch;
-    var jobsPath = "/api/" + "jobs";
+    var jobsPost = { method: "POST", url: "/api/jobs" };
+    function isCapture(method, url, data) {
+      if (method !== jobsPost.method) return false;
+      var path = String(url || "");
+      var q = path.indexOf("?");
+      if (q >= 0) path = path.slice(0, q);
+      if (path.length > 1 && path.charAt(path.length - 1) === "/") path = path.slice(0, -1);
+      if (path !== jobsPost.url) return false;
+      return !!(data && data.action === "capture");
+    }
     window.fetch = function (url, init) {
       var method = String((init && init.method) || "GET").toUpperCase();
-      var path = String(url || "");
       var nextInit = init;
-      if (method === "POST" && path.indexOf(jobsPath) >= 0 && init && init.body && faceWanted()) {
+      if (init && init.body && faceWanted()) {
         var data = null;
         try { data = JSON.parse(String(init.body)); } catch (e) { data = null; }
-        if (data && data.action === "capture") {
+        if (isCapture(method, url, data)) {
           var text = faceText();
           var next = stamp(data);
           var raw = JSON.stringify(next);

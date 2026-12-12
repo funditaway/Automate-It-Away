@@ -254,6 +254,25 @@ async function behavior(src, queueSrc) {
   const tooLine = tooBig.document.getElementById("custom-face-big").textContent;
   ok(tooBody.error === "That's too big. Keep it under 1 MB." && tooLine === "That's too big. Keep it under 1 MB." && tooBody.error.indexOf("face_too_big") < 0 && tooLine.indexOf("face_too_big") < 0, "[size] a too-big reply is the plain line (" + tooBody.error + " / " + tooLine + ")");
 
+  const gate = boot(src, "owner");
+  const gateTa = gate.document.getElementById("custom-face-html");
+  gateTa.value = "<p>Gate</p>";
+  async function attached(method, url, action) {
+    const n = gate.sent.length;
+    await gate.sandbox.fetch(url, { method: method, body: JSON.stringify({ action: action, title: "t", notes: "n", kind: "task", custom: {} }) });
+    if (gate.sent.length === n) return "";
+    let body = {};
+    try { body = JSON.parse(gate.sent[gate.sent.length - 1].body); } catch (e) { body = {}; }
+    return body.custom && body.custom.faceHtml ? body.custom.faceHtml : "";
+  }
+  ok(await attached("POST", "/api/jobs", "capture") === "<p>Gate</p>", "[gate] a capture on /api/jobs attaches the look");
+  ok(await attached("GET", "/api/jobs", "capture") === "", "[gate] a GET does not attach the look");
+  ok(await attached("PUT", "/api/jobs", "capture") === "", "[gate] a PUT does not attach the look");
+  ok(await attached("POST", "/api/other", "capture") === "", "[gate] another endpoint does not attach the look");
+  ok(await attached("POST", "/api/desk", "capture") === "", "[gate] a desk endpoint does not attach the look");
+  ok(await attached("POST", "/api/", "capture") === "", "[gate] an /api/ prefix does not attach the look");
+  ok(await attached("POST", "/api/jobs", "fill") === "", "[gate] a fill does not attach the look");
+
   await realOneCard(src);
 }
 
@@ -357,7 +376,10 @@ const MUTANT_LIST = [
   ["cap counts characters", "drop-custom.js", "    return utf8Bytes(text) > FACE_MAX;", "    return String(text || \"\").length > FACE_MAX;"],
   ["face_too_big stays a code", "drop-custom.js", "    else if (data.error === \"face_too_big\") {\n      data.error = FACE_TOO_BIG;\n      showBig(true);\n    }\n", ""],
   ["stranger is an owner", "drop-custom.js", "    try { return String(localStorage.getItem(\"aia_role\") || \"\").toLowerCase() === \"owner\"; }", "    try { return true || String(localStorage.getItem(\"aia_role\") || \"\").toLowerCase() === \"owner\"; }"],
-  ["helper can attach a look", "drop-custom.js", "    if (!item || !isOwner()) return item;", "    if (!item) return item;"]
+  ["helper can attach a look", "drop-custom.js", "    if (!item || !isOwner()) return item;", "    if (!item) return item;"],
+  ["any method attaches a look", "drop-custom.js", "      if (method !== jobsPost.method) return false;\n", ""],
+  ["any api path attaches a look", "drop-custom.js", "      if (path !== jobsPost.url) return false;\n", "      if (path.indexOf(\"/api/\") < 0) return false;\n"],
+  ["any action attaches a look", "drop-custom.js", "      return !!(data && data.action === \"capture\");", "      return true;"]
 ];
 
 function runMutants() {
