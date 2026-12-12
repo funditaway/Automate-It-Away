@@ -95,6 +95,7 @@ function requireHitl(req, res) {
 }
 
 async function planDispatch(card, ctx) {
+  ctx.dispatchCalls = (ctx.dispatchCalls || 0) + 1
   const url = String(card.payload?.targetEndpoint || '')
   const allowed = DISPATCH_ALLOW.some((rule) => rule.test(url))
   if (ctx.dryRun || !allowed) {
@@ -250,6 +251,7 @@ export function createCommandCenter(opts = {}) {
     now,
     lock,
     floor,
+    dispatchCalls: 0,
     broadcast: sse.broadcast,
   }
 
@@ -433,6 +435,11 @@ export function createCommandCenter(opts = {}) {
         const jobId = String(req.body?.jobId || req.body?.cardId || '')
         const card = queue.get(jobId)
         if (!card) return res.status(404).json({ ok: false, error: FLOOR_HINTS.noJob })
+        // A job that already settled (approved, rejected, delegated) stays off the floor.
+        // Only a pending job can be stopped, and only a pending or stopped job can be killed.
+        if (card.status !== 'pending' && card.status !== 'stopped' && card.status !== 'killed') {
+          return res.status(409).json({ ok: false, error: `Card is already ${card.status}` })
+        }
         if (card.status === 'killed' || (action === 'stop' && card.status === 'stopped')) {
           return res.json({
             ok: true,
@@ -524,7 +531,18 @@ export function createCommandCenter(opts = {}) {
   app.post('/queue/:cardId/reject', settle('reject'))
   app.post('/queue/:cardId/delegate', settle('delegate'))
 
-  return { app, ledger, queue, keypair, swarm, floor, dataDir, dryRun, broadcast: sse.broadcast }
+  return {
+    app,
+    ledger,
+    queue,
+    keypair,
+    swarm,
+    floor,
+    dataDir,
+    dryRun,
+    broadcast: sse.broadcast,
+    dispatchCalls: () => ctx.dispatchCalls,
+  }
 }
 
 export function startServer(opts = {}) {

@@ -25,6 +25,7 @@ export class CardQueue {
     const universal = toUniversalDecisionCard(partial, partial?.cardId || newCardId())
     const existing = this.cards.get(universal.cardId)
     if (existing && existing.status === 'killed') return existing
+    if (existing && existing.status === 'stopped') return existing
     const now = universal.payload.timestamp
     const card = {
       cardId: universal.cardId,
