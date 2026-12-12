@@ -299,16 +299,19 @@ function maskResponseNeeds(body, person, people) {
 // result, and results are removed from the response copy for every caller
 // who is not the desk owner (helper, employee, family, friend, desk AI,
 // unknown role, or no seat). The stored card is not written.
-// A talk line's own output string stays. That slot is the card thread
-// (input beside output). Nested output on that line still goes.
+// A talk line's own output string stays only when that line is a direct
+// element of the job's own thread or replies. The same shape inside custom,
+// or anywhere else, is output and goes. Nested output on a talk line still
+// goes. Past 24 levels the rest of that branch is left off the copy.
 const OUTPUT_KEYS = { output: 1, outputs: 1, result: 1, results: 1 };
 
 function seatSeesJobOutput(person) {
   return !!(person && isOwner(person));
 }
 
-function talkOutputSlot(node, key) {
+function talkOutputSlot(node, key, slot) {
   if (key !== "output") return false;
+  if (slot !== true) return false;
   if (!node || typeof node !== "object" || Array.isArray(node)) return false;
   if (typeof node.output !== "string") return false;
   if (node.workspace || node.title) return false;
@@ -317,15 +320,18 @@ function talkOutputSlot(node, key) {
   return false;
 }
 
-function stripJobOutput(node, depth) {
+function stripJobOutput(node, depth, slot) {
   const d = depth || 0;
-  if (!node || typeof node !== "object" || d > 24) return node;
+  if (d > 24) return undefined;
+  if (!node || typeof node !== "object") return node;
   if (Array.isArray(node)) {
     let changed = false;
-    const list = node.map(function (item) {
-      const next = stripJobOutput(item, d + 1);
+    const list = [];
+    node.forEach(function (item) {
+      const next = stripJobOutput(item, d + 1, false);
+      if (next === undefined) { changed = true; return; }
       if (next !== item) changed = true;
-      return next;
+      list.push(next);
     });
     return changed ? list : node;
   }
@@ -335,14 +341,28 @@ function stripJobOutput(node, depth) {
     return out;
   }
   Object.keys(node).forEach(function (k) {
-    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k)) {
+    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k, slot)) {
       delete own()[k];
       return;
     }
     const v = out[k];
     if (!v || typeof v !== "object") return;
-    const next = stripJobOutput(v, d + 1);
-    if (next !== v) own()[k] = next;
+    let next;
+    if (d === 0 && (k === "thread" || k === "replies") && Array.isArray(v)) {
+      let changed = false;
+      const list = [];
+      v.forEach(function (item) {
+        const row = stripJobOutput(item, d + 1, true);
+        if (row === undefined) { changed = true; return; }
+        if (row !== item) changed = true;
+        list.push(row);
+      });
+      next = changed ? list : v;
+    } else {
+      next = stripJobOutput(v, d + 1, false);
+    }
+    if (next === undefined) delete own()[k];
+    else if (next !== v) own()[k] = next;
   });
   return out;
 }
@@ -363,8 +383,14 @@ function stripJobsOutput(body) {
   });
   many.forEach(function (k) {
     if (!Array.isArray(body[k])) return;
-    const next = stripJobOutput(body[k], 0);
-    if (next !== body[k]) own()[k] = next;
+    let changed = false;
+    const list = body[k].map(function (item) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+      const next = stripJobOutput(item, 0, false);
+      if (next !== item) changed = true;
+      return next;
+    });
+    if (changed) own()[k] = list;
   });
   return out;
 }

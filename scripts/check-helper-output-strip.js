@@ -4,8 +4,9 @@ require("./_env-guard");
 // from the response copy. Desk owners still get it. The stored card is not
 // written. Stop and Kill stay as they are, and a killed card stays killed.
 // Fields removed: output, outputs, result, results, at the top of a job and
-// nested inside it (custom, thread, nextJob). A talk line's own output
-// string stays; that slot is the card thread, not the Output box.
+// nested inside it (custom, thread, nextJob), including past 24 levels.
+// A talk line's own output string stays only as a direct element of the
+// job's thread or replies. The same shape inside custom is removed.
 // Usage: node scripts/check-helper-output-strip.js
 //        node scripts/check-helper-output-strip.js --mutants
 const fs = require("fs");
@@ -31,14 +32,14 @@ const MUTANTS = [
     "  return !!(person && isOwner(person));",
     "  return false;"],
   ["nested output stays", "api/_job-mask.js",
-    "    const next = stripJobOutput(v, d + 1);",
-    "    const next = v;"],
+    "      next = stripJobOutput(v, d + 1, false);",
+    "      next = v;"],
   ["thread output stays", "api/_job-mask.js",
-    "    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k)) {\n      delete own()[k];",
-    "    if (k === \"thread\" || k === \"replies\") return;\n    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k)) {\n      delete own()[k];"],
+    "    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k, slot)) {\n      delete own()[k];",
+    "    if (k === \"thread\" || k === \"replies\") return;\n    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k, slot)) {\n      delete own()[k];"],
   ["strip writes the stored card", "api/_job-mask.js",
-    "    if (out === node) out = Object.assign({}, node);\n    return out;\n  }\n  Object.keys(node).forEach(function (k) {\n    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k)) {",
-    "    if (out === node) out = node;\n    return out;\n  }\n  Object.keys(node).forEach(function (k) {\n    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k)) {"],
+    "    if (out === node) out = Object.assign({}, node);\n    return out;\n  }\n  Object.keys(node).forEach(function (k) {\n    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k, slot)) {",
+    "    if (out === node) out = node;\n    return out;\n  }\n  Object.keys(node).forEach(function (k) {\n    if (OUTPUT_KEYS[k] && !talkOutputSlot(node, k, slot)) {"],
   ["outputs key stays", "api/_job-mask.js",
     "const OUTPUT_KEYS = { output: 1, outputs: 1, result: 1, results: 1 };",
     "const OUTPUT_KEYS = { output: 1, result: 1, results: 1 };"],
@@ -65,7 +66,31 @@ const MUTANTS = [
     "  const one = [\"job\"];"],
   ["killed card is un-killed", "api/jobs.js",
     "      job.status = \"killed\";",
-    "      job.status = \"killed\";\n      job.status = \"waiting\";"]
+    "      job.status = \"killed\";\n      job.status = \"waiting\";"],
+  ["family sees output", "api/_job-mask.js",
+    "  return !!(person && isOwner(person));",
+    "  return !!(person && (isOwner(person) || String(person.role || person.kind || \"\").toLowerCase() === \"family\"));"],
+  ["friend sees output", "api/_job-mask.js",
+    "  return !!(person && isOwner(person));",
+    "  return !!(person && (isOwner(person) || String(person.role || person.kind || \"\").toLowerCase() === \"friend\"));"],
+  ["empty role sees output", "api/_job-mask.js",
+    "  return !!(person && isOwner(person));",
+    "  return !!(person && (isOwner(person) || String(person.role || \"\") === \"\"));"],
+  ["kind owner is ignored", "api/_job-mask.js",
+    "  return !!(person && isOwner(person));",
+    "  return !!(person && String(person.role || \"\").toLowerCase() === \"owner\");"],
+  ["custom talk shape keeps output", "api/_job-mask.js",
+    "  if (slot !== true) return false;\n",
+    ""],
+  ["deep output stays after three levels", "api/_job-mask.js",
+    "  if (d > 24) return undefined;",
+    "  if (d > 3) return node;"],
+  ["output past the depth limit stays", "api/_job-mask.js",
+    "  if (d > 24) return undefined;",
+    "  if (d > 24) return node;"],
+  ["queue uses the first desk for every card", "api/jobs.js",
+    "      jobs.push(tagQueueJob(presentJob(j, found.person), slug));",
+    "      jobs.push(tagQueueJob(presentJob(j, rows[0].person), slug));"]
 ];
 
 function runMutants() {
@@ -159,7 +184,12 @@ if (MUTANTS_MODE) {
     MARK + " threadoutputs",
     MARK + " threadnested",
     MARK + " threadobject",
-    MARK + " replyresult"
+    MARK + " replyresult",
+    MARK + " steps",
+    MARK + " agent",
+    MARK + " run",
+    MARK + " six",
+    MARK + " twentyseven"
   ];
 
   let failed = 0;
@@ -255,7 +285,16 @@ if (MUTANTS_MODE) {
     ok(jobMask.seatSeesJobOutput({ role: "vendor", kind: "vendor" }) === false, "an unknown role does not see job output");
     ok(jobMask.seatSeesJobOutput({ role: "agent", deskAi: true }) === false, "a desk AI does not see job output");
     ok(jobMask.seatSeesJobOutput(null) === false && jobMask.seatSeesJobOutput(undefined) === false, "no seat does not see job output");
+    ok(jobMask.seatSeesJobOutput({ role: "family", kind: "family" }) === false, "family does not see job output");
+    ok(jobMask.seatSeesJobOutput({ role: "friend", kind: "friend" }) === false, "friend does not see job output");
+    ok(jobMask.seatSeesJobOutput({ role: "", kind: "" }) === false, "an empty role does not see job output");
+    ok(jobMask.seatSeesJobOutput({ role: "helper", kind: "owner" }) === true, "kind owner sees job output");
 
+    function bury(levels, leaf) {
+      let node = leaf;
+      for (let i = 0; i < levels; i++) node = { n: node };
+      return node;
+    }
     const raw = {
       id: "job_direct", title: "Direct", workspace: "desk", status: "killed",
       output: MARK + " direct",
@@ -263,7 +302,15 @@ if (MUTANTS_MODE) {
       result: MARK + " directresult",
       results: [MARK + " directresults"],
       draft: "Card draft stays",
-      custom: { output: MARK + " directcustom", nest: { result: MARK + " directnest", outputs: [MARK + " directcout"] } },
+      custom: {
+        output: MARK + " directcustom",
+        nest: { result: MARK + " directnest", outputs: [MARK + " directcout"] },
+        agent: { actorKind: "tool", output: MARK + " directagent" },
+        steps: [{ kind: "note", input: "x", text: "y", output: MARK + " directsteps" }],
+        run: { actorKind: "tool", output: MARK + " directrun" },
+        deep6: bury(5, { output: MARK + " directsix", label: "deep6label" }),
+        deep27: bury(26, { output: MARK + " direct27", label: "deep27label" })
+      },
       thread: [{
         actorKind: "ai", input: "", text: "hi", kind: "rec", output: "keep slot",
         result: MARK + " directthread", outputs: [MARK + " directthreadlist"],
@@ -276,6 +323,10 @@ if (MUTANTS_MODE) {
     ok(!Object.prototype.hasOwnProperty.call(stripped, "output") && !Object.prototype.hasOwnProperty.call(stripped, "outputs") && !Object.prototype.hasOwnProperty.call(stripped, "result") && !Object.prototype.hasOwnProperty.call(stripped, "results"), "strip drops top-level output and result fields");
     ok(stripped.draft === "Card draft stays", "strip leaves the card draft");
     ok(!stripped.custom.output && !stripped.custom.nest.result && !stripped.custom.nest.outputs, "strip drops nested custom output");
+    ok(!stripped.custom.agent.output && !stripped.custom.steps[0].output && !stripped.custom.run.output, "strip drops a talk-shaped output inside custom");
+    ok(textOf(stripped.custom.deep6).indexOf(MARK) < 0 && textOf(stripped.custom.deep6).indexOf("deep6label") >= 0, "strip drops output six levels down and keeps the field beside it");
+    ok(textOf(stripped.custom.deep27).indexOf(MARK) < 0 && textOf(stripped.custom.deep27).indexOf("deep27label") < 0, "strip drops the branch past the depth limit");
+    ok(raw.custom.agent.output === MARK + " directagent" && textOf(raw.custom.deep27).indexOf("deep27label") >= 0, "deep strip does not write the stored card");
     ok(stripped.thread[0].output === "keep slot" && !Object.prototype.hasOwnProperty.call(stripped.thread[0], "result") && !stripped.thread[0].payload.output, "strip drops nested thread output and keeps the talk slot");
     ok(!Object.prototype.hasOwnProperty.call(stripped.thread[1], "output"), "strip drops a thread output object");
     const wrapped = jobMask.stripJobsOutput({
@@ -332,6 +383,10 @@ if (MUTANTS_MODE) {
     shop.people.push(seat("p_ed", "Ed", "employee", "employee", "3333"));
     shop.people.push(seat("p_ven", "Ven", "vendor", "vendor", "4444"));
     shop.people.push(seat("p_bot", "Doer", "agent", "agent", "5555", { deskAi: true }));
+    shop.people.push(seat("p_fay", "Fay", "family", "family", "6661"));
+    shop.people.push(seat("p_gia", "Gia", "friend", "friend", "6662"));
+    shop.people.push(seat("p_empty", "Empty", "", "", "6663"));
+    shop.people.push(seat("p_kind_owner", "Kai", "helper", "owner", "6664"));
     const helperAcc = {
       id: "acct_outstrip_sam", name: "Sam", ownerName: "Sam", email: "sam@outstrip.test",
       desks: [slug], memberDesks: [], createdAt: now
@@ -348,6 +403,10 @@ if (MUTANTS_MODE) {
     const employeePin = { "x-workspace": slug, "x-pin": "3333" };
     const vendorPin = { "x-workspace": slug, "x-pin": "4444" };
     const botPin = { "x-workspace": slug, "x-pin": "5555" };
+    const familyPin = { "x-workspace": slug, "x-pin": "6661" };
+    const friendPin = { "x-workspace": slug, "x-pin": "6662" };
+    const emptyPin = { "x-workspace": slug, "x-pin": "6663" };
+    const kindOwnerPin = { "x-workspace": slug, "x-pin": "6664" };
 
     lib.mem.jobs.unshift({
       id: ID,
@@ -366,7 +425,12 @@ if (MUTANTS_MODE) {
       results: [MARK + " results"],
       custom: {
         output: MARK + " custom",
-        nest: { result: MARK + " nest", outputs: [MARK + " cout"] }
+        nest: { result: MARK + " nest", outputs: [MARK + " cout"] },
+        steps: [{ kind: "note", input: "x", text: "y", output: MARK + " steps" }],
+        agent: { actorKind: "tool", output: MARK + " agent" },
+        run: { actorKind: "tool", output: MARK + " run" },
+        deep6: bury(5, { output: MARK + " six", label: "deep6label" }),
+        deep27: bury(26, { output: MARK + " twentyseven", label: "deep27label" })
       },
       thread: [{
         at: now, from: "grok", text: "Rec line", kind: "rec",
@@ -394,6 +458,9 @@ if (MUTANTS_MODE) {
     const helperCard = cardOf(helperList.body);
     gone(helperCard, "helper list");
     ok(helperCard && helperCard.status === "waiting", "helper list leaves the card waiting");
+    ok(textOf(helperList.body).indexOf(MARK + " steps") < 0 && textOf(helperList.body).indexOf(MARK + " agent") < 0 && textOf(helperList.body).indexOf(MARK + " run") < 0, "helper list drops talk-shaped output inside custom");
+    ok(textOf(helperList.body).indexOf(MARK + " six") < 0 && textOf(helperList.body).indexOf("deep6label") >= 0, "helper list drops output six levels down and keeps the field beside it");
+    ok(textOf(helperList.body).indexOf(MARK + " twentyseven") < 0 && textOf(helperList.body).indexOf("deep27label") < 0, "helper list drops output past the depth limit");
     ok(JSON.stringify(jobOf(lib)) === storedBefore, "helper list does not change the stored card");
 
     const employeeList = await call(jobs, "GET", employeePin, null, {});
@@ -406,6 +473,21 @@ if (MUTANTS_MODE) {
 
     const botList = await call(jobs, "GET", botPin, null, {});
     ok(botList.statusCode === 200 && !leaked(botList.body), "desk AI list has no output payload");
+
+    const familyList = await call(jobs, "GET", familyPin, null, {});
+    ok(familyList.statusCode === 200 && !leaked(familyList.body), "family list has no output payload");
+    gone(cardOf(familyList.body), "family list");
+
+    const friendList = await call(jobs, "GET", friendPin, null, {});
+    ok(friendList.statusCode === 200 && !leaked(friendList.body), "friend list has no output payload");
+    gone(cardOf(friendList.body), "friend list");
+
+    const emptyList = await call(jobs, "GET", emptyPin, null, {});
+    ok(emptyList.statusCode === 200 && !leaked(emptyList.body), "empty role list has no output payload");
+    gone(cardOf(emptyList.body), "empty role list");
+
+    const kindOwnerList = await call(jobs, "GET", kindOwnerPin, null, {});
+    ok(kindOwnerList.statusCode === 200 && !missingBits(kindOwnerList.body).length, "kind owner list keeps every output field (" + kindOwnerList.statusCode + ")");
 
     const strangerList = await call(jobs, "GET", { "x-workspace": slug }, null, {});
     ok(strangerList.statusCode === 404 && !leaked(strangerList.body), "a stranger list is the missing-desk reply and has no output");
@@ -444,6 +526,42 @@ if (MUTANTS_MODE) {
 
     const ownerQueue = await call(jobs, "GET", { "x-workspace": slug, "x-session": ownerTok }, null, { queue: "1" });
     ok(ownerQueue.statusCode === 200 && !missingBits(ownerQueue.body).length, "owner queue read keeps every output field (" + ownerQueue.statusCode + ")");
+
+    const slugB = "outstrip-help";
+    const openedB = await call(auth, "POST", { "x-workspace": slugB }, {
+      action: "open", slug: slugB, biz: "Help Desk", name: "Bea", pin: "7777"
+    });
+    ok(openedB.statusCode === 201, "opened the second desk (" + openedB.statusCode + ")");
+    const shopB = (lib.mem.workspaces || []).find(function (w) { return w && w.slug === slugB; });
+    const annAccount = shop.accountId;
+    shopB.people.push(seat("p_ann_help", "Ann", "helper", "helper", "8888", { accountId: annAccount, email: "ann@outstrip.test" }));
+    lib.mem.jobs.push({
+      id: "job_helpdesk",
+      workspace: slugB,
+      title: "Help card",
+      status: "waiting",
+      output: MARK + " helpdesk",
+      result: MARK + " helpresult",
+      outputs: [MARK + " helplist"],
+      thread: [{ at: now, from: "grok", text: "Help rec", kind: "rec", actorKind: "ai", actorLabel: "grok", input: "", output: "Help slot" }],
+      createdAt: now,
+      log: ["Captured"]
+    });
+    function mixedOk(body, label) {
+      const rows = (body && body.jobs) || [];
+      const mine = rows.find(function (j) { return j && j.id === ID; });
+      const theirs = rows.find(function (j) { return j && j.id === "job_helpdesk"; });
+      ok(!!mine && mine.output === MARK + " top" && mine.result === MARK + " result", label + " keeps output on the owned desk");
+      ok(!!theirs && !Object.prototype.hasOwnProperty.call(theirs, "output") && !Object.prototype.hasOwnProperty.call(theirs, "result") && textOf(theirs).indexOf(MARK) < 0, label + " strips output on the helper desk");
+      ok(!!theirs && (theirs.thread || []).some(function (row) { return row && row.output === "Help slot"; }), label + " keeps the helper desk talk slot");
+    }
+    const mixedQueue = await call(jobs, "GET", { "x-session": ownerTok }, null, { queue: "1" });
+    ok(mixedQueue.statusCode === 200 && mixedQueue.body && mixedQueue.body.ok === true, "mixed queue read is 200 (" + mixedQueue.statusCode + " " + textOf(mixedQueue.body).slice(0, 140) + ")");
+    mixedOk(mixedQueue.body, "queue=1");
+    const mixedDesks = await call(jobs, "GET", { "x-session": ownerTok }, null, { desks: slug + "," + slugB });
+    ok(mixedDesks.statusCode === 200 && mixedDesks.body && mixedDesks.body.ok === true, "mixed desks read is 200 (" + mixedDesks.statusCode + " " + textOf(mixedDesks.body).slice(0, 140) + ")");
+    mixedOk(mixedDesks.body, "desks=");
+    ok(jobOf(lib).output === MARK + " top" && (lib.mem.jobs.find(function (j) { return j && j.id === "job_helpdesk"; }) || {}).output === MARK + " helpdesk", "mixed read does not strip either stored card");
 
     const helperHook = await call(hook, "POST", helperPin, { event: "update", id: ID, notes: "Helper looked" });
     ok(helperHook.statusCode === 200 && helperHook.body && helperHook.body.job, "helper hook echoes the card (" + helperHook.statusCode + ")");
