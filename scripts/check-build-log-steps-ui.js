@@ -363,7 +363,7 @@ function suiteRun(S) {
     must(nb.calls.mounts.length === 0 && nb.calls.scripts.length === 0, "no timeline box on the page: nothing happens");
   }
   const deskHtml = fs.readFileSync(path.join(root, "desk.html"));
-  must(deskHtml.length === 35485 && crypto.createHash("sha256").update(deskHtml).digest("hex") === "d84ad086270c2abf2e20e101488976b1db7abf82db0bef5d14747c83a749f8db", "desk.html is the pinned 35485 bytes (d84ad086...)");
+  must(deskHtml.length === 35501 && crypto.createHash("sha256").update(deskHtml).digest("hex") === "298edf01bbc34a87b97599eac58e10174e1c4821188655d3f2befa7299fca9f1", "desk.html is the pinned 35501 bytes (298edf01...)");
   must(deskHtml.toString("utf8").indexOf(MOD) < 0, "desk.html does not load the new file (desk-card.js does)");
   const par = S[PARENT];
   must(par.indexOf('spawnSync(process.execPath, [path.join(__dirname, "check-build-log-steps-ui.js")], { stdio: "inherit", env: process.env })') >= 0 && /if \(stepsUi\.status !== 0\) fail\(/.test(par) && par.indexOf("if (failed) { console.error(failed") > par.indexOf("stepsUi.status"), "check-card-timeline.js runs this check as a child and fails when it fails");

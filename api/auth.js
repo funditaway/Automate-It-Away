@@ -100,9 +100,21 @@ function wantsDesks(req) {
     || /\/api\/desks\/?$/.test(path) || /\/api\/desks\/?$/.test(invoke);
 }
 
+function wantsTerminals(req) {
+  req = req || {};
+  const q = req.query || {};
+  const url = String(req.url || "");
+  const path = url.split("?")[0];
+  const headers = req.headers || {};
+  const invoke = String(headers["x-invoke-path"] || headers["x-matched-path"] || "").split("?")[0];
+  return q.via === "terminals" || /[?&]via=terminals\b/.test(url)
+    || /\/api\/terminals\/?$/.test(path) || /\/api\/terminals\/?$/.test(invoke);
+}
+
 module.exports = async function handler(req, res) {
   if (wantsAccount(req)) return require("./_account-http")(req, res);
   if (wantsDesks(req)) return require("./_desks-http")(req, res);
+  if (wantsTerminals(req)) return require("./_terminals")(req, res);
   cors(res);
   if (req.method === "OPTIONS") return res.status(204).end();
   await ready();

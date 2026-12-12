@@ -52,7 +52,10 @@ function ok(cond, msg) {
 }
 
 function runCheck(dir, rel) {
-  return spawnSync(process.execPath, [path.join(dir, rel)], {
+  const args = [path.join(dir, rel)];
+  // The Queue check's own mutants are not what an api-pin mutant is proving.
+  if (rel === "scripts/check-queue-login-ui.js") args.push("--no-mutants");
+  return spawnSync(process.execPath, args, {
     cwd: dir,
     env: { PATH: process.env.PATH || "", HOME: dir, TMPDIR: os.tmpdir() },
     encoding: "utf8",

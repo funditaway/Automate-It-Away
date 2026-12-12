@@ -31,7 +31,7 @@
     if (name === "desk") return "queue";
     if (name === "widget" || name === "drop") return "drop";
     if (name === "more" || name === "rules" || name === "pipes" || name === "connections" || name === "people") return "more";
-    if (/^(help|admin|setup|support|chat|consign|desks|account|market|developer|rules)$/.test(name)) return "more";
+    if (/^(help|admin|setup|support|chat|consign|desks|account|market|developer|rules|terminals)$/.test(name)) return "more";
     return "";
   }
 
