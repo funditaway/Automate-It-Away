@@ -202,6 +202,21 @@ function memStore(seed) {
   };
 }
 
+function stillShown(el) {
+  return !!(el && el.hidden !== true && el.style.display !== "none" && el.style.visibility !== "hidden");
+}
+function cssCovers(css) {
+  const text = String(css || "");
+  const bad = [];
+  if (/\bposition\s*:/i.test(text)) bad.push("position");
+  if (/\binset\s*:/i.test(text)) bad.push("inset");
+  if (/z-index/i.test(text)) bad.push("z-index");
+  if (/display\s*:\s*none/i.test(text)) bad.push("display:none");
+  if (/visibility\s*:\s*hidden/i.test(text)) bad.push("visibility:hidden");
+  if (text.indexOf("~") >= 0) bad.push("sibling selector");
+  return bad;
+}
+
 function bootOutput(src, opts) {
   const document = opts.document || makeDocument();
   if (opts.ready) document.readyState = opts.ready;
@@ -224,6 +239,7 @@ function bootOutput(src, opts) {
   };
   sandbox.MutationObserver.prototype = { observe() {}, disconnect() {} };
   sandbox.window = sandbox;
+  if (typeof opts.card === "function") sandbox.card = opts.card;
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox, { filename: "job-output.js", timeout: 2000 });
   return { sandbox, document, fetches, api: sandbox.AIAJobOutput };
@@ -298,6 +314,7 @@ function runUnit(src) {
   const waiting = show({ id: "w", status: "waiting", title: "Oak dresser" }, true);
   ok(waiting.node && byClass(waiting.node, "job-output-note").textContent === "Waiting.", "waiting with nothing yet says Waiting.");
   ok(!byClass(waiting.node, "job-output-text") && !byClass(waiting.node, "job-output-copy"), "waiting with nothing yet has no body and no Copy");
+  ok(stillShown(waiting.shell.row) && stillShown(waiting.shell.yes) && stillShown(waiting.shell.stop) && stillShown(waiting.shell.kill), "Yes, Stop, and Kill stay visible beside Output");
 
   const running = show({ id: "r", status: "out", offDesk: true, awaiting: "writeback", title: "Flyers", output: "" }, true);
   ok(byClass(running.node, "job-output-note").textContent === "Still working.", "a running job with nothing yet says Still working.");
@@ -386,6 +403,8 @@ function runUnit(src) {
     ok(copyBtn.textContent === "Copied.", "Copy says Copied. after it works");
     const css = doc.getElementById("job-output-css");
     ok(css && css.textContent.indexOf(".kill") < 0 && css.textContent.indexOf("queue-controls") < 0 && css.textContent.indexOf("q-yes") < 0 && css.textContent.indexOf("q-stop") < 0, "Output styles do not touch Yes, Stop, or Kill");
+    const cover = cssCovers(css && css.textContent);
+    ok(!cover.length, "Output styles do not cover or hide the taps (" + cover.join(", ") + ")");
     ok(src.indexOf("innerHTML") < 0 && src.indexOf("insertAdjacentHTML") < 0, "output text is not written as markup");
     const shown = ["Output", "Still working.", "Waiting.", "Nothing back yet.", "Stopped.", "Copy", "Copied."];
     shown.forEach((s) => ok(src.indexOf(JSON.stringify(s)) >= 0, "visible words include " + JSON.stringify(s)));
@@ -415,6 +434,8 @@ function answerFor(state) {
 function startQueue(jobSrc, queueSrc, state, opts) {
   const document = makeDocument();
   const calls = [];
+  const timers = [];
+  let timerId = 0;
   const sandbox = {
     document,
     localStorage: memStore(opts.local || { aia_session: "sess-output", aia_name: "Ann", aia_role: "helper" }),
@@ -425,8 +446,12 @@ function startQueue(jobSrc, queueSrc, state, opts) {
     URL, URLSearchParams, JSON, Object, Array, String, Number, Promise, Error, TypeError, Math, Date,
     encodeURIComponent, decodeURIComponent, console,
     AbortController,
-    setTimeout() { return 1; },
-    clearTimeout() {},
+    setTimeout(fn, ms) {
+      const id = ++timerId;
+      timers.push({ id, fn, ms: ms || 0, cleared: false });
+      return id;
+    },
+    clearTimeout(id) { timers.forEach((t) => { if (t.id === id) t.cleared = true; }); },
     setInterval() { return 1; },
     clearInterval() {},
     queueMicrotask: typeof queueMicrotask === "function" ? queueMicrotask : (fn) => Promise.resolve().then(fn),
@@ -469,11 +494,132 @@ function startQueue(jobSrc, queueSrc, state, opts) {
     });
     return Promise.all(tasks);
   }
-  return { document, sandbox, calls, errors, articles, article, click };
+  return { document, sandbox, calls, errors, articles, article, click, timers };
 }
 
 const tick = () => new Promise((r) => setImmediate(r));
 async function settle(n) { for (let i = 0; i < (n || 40); i++) await tick(); }
+
+function plantCard(document, parent, id) {
+  const art = document.createElement("article");
+  art.setAttribute("data-job", id);
+  const row = document.createElement("div");
+  row.className = "queue-controls";
+  row.setAttribute("data-queue-controls", "yes,stop,kill");
+  ["Yes", "Stop", "Kill"].forEach((name) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = name;
+    b.className = name === "Yes" ? "go" : (name === "Stop" ? "kill" : "edit");
+    row.appendChild(b);
+  });
+  art.appendChild(row);
+  parent.appendChild(art);
+  return art;
+}
+
+async function runPainter(src) {
+  const bad = [];
+  function ok(cond, msg) { if (!cond) bad.push(msg); }
+  async function paintAs(local) {
+    const page = bootOutput(src, {
+      ready: "complete",
+      local: memStore(local),
+      card() { return ""; }
+    });
+    const doc = page.document;
+    const recent = doc.createElement("div");
+    recent.id = "recent";
+    doc.body.appendChild(recent);
+    const queue = doc.getElementById("queue");
+    const q = plantCard(doc, queue, "q1");
+    const r = plantCard(doc, recent, "r1");
+    page.sandbox.card({ id: "q1", status: "waiting", title: "Queue card", output: "QUEUE-SECRET" });
+    page.sandbox.card({ id: "r1", status: "shipped", title: "Recent card", output: "RECENT-SECRET" });
+    await settle(5);
+    return { q, r };
+  }
+  try {
+    const helper = await paintAs({ aia_role: "employee", aia_kind: "employee" });
+    [helper.q, helper.r].forEach((card) => {
+      const where = card.getAttribute("data-job") === "q1" ? "queue" : "recent";
+      ok(!boxOf(card), "a helper sees no Output on the " + where + " card");
+      ok(leafText(card).join("\n").indexOf("QUEUE-SECRET") < 0 && leafText(card).join("\n").indexOf("RECENT-SECRET") < 0, "a helper's " + where + " card has no output text");
+      const row = card.children.find((c) => c.getAttribute && c.getAttribute("data-queue-controls") !== null);
+      ok(stillShown(row), "a helper's " + where + " taps stay visible");
+    });
+    const owner = await paintAs({ aia_role: "owner", aia_kind: "owner" });
+    ok(boxOf(owner.q) && byClass(boxOf(owner.q), "job-output-text").textContent === "QUEUE-SECRET", "the owner sees Output on the queue card");
+    ok(boxOf(owner.r) && byClass(boxOf(owner.r), "job-output-text").textContent === "RECENT-SECRET", "the owner sees Output on the recent card");
+    [owner.q, owner.r].forEach((card) => {
+      const row = card.children.find((c) => c.getAttribute && c.getAttribute("data-queue-controls") !== null);
+      const yes = row && row.children.find((b) => b.textContent === "Yes");
+      const stop = row && row.children.find((b) => b.textContent === "Stop");
+      const kill = row && row.children.find((b) => b.textContent === "Kill");
+      ok(stillShown(row) && stillShown(yes) && stillShown(stop) && stillShown(kill), "owner taps stay visible on " + card.getAttribute("data-job"));
+      ok(boxOf(card).parentNode === card && row.parentNode === card, "Output does not sit inside the taps on " + card.getAttribute("data-job"));
+    });
+  } catch (e) {
+    bad.push("desk card painter did not run: " + (e && (e.stack || e.message || e)));
+  }
+  return bad;
+}
+
+async function runSheet(jobSrc, cardSrc) {
+  const bad = [];
+  function ok(cond, msg) { if (!cond) bad.push(msg); }
+  const secret = "SHEET-SECRET-OUTPUT";
+  async function openAs(storage, roleName) {
+    const document = makeDocument();
+    const sandbox = {
+      document,
+      localStorage: memStore(storage),
+      sessionStorage: memStore({}),
+      location: { href: "http://127.0.0.1/desk.html", pathname: "/desk.html", search: "", hash: "" },
+      URLSearchParams,
+      encodeURIComponent,
+      console,
+      setTimeout() { return 1; },
+      clearTimeout() {},
+      setInterval() { return 1; },
+      clearInterval() {},
+      queueMicrotask: typeof queueMicrotask === "function" ? queueMicrotask : (fn) => Promise.resolve().then(fn),
+      MutationObserver: function MutationObserver() {},
+      JSON, Object, Array, String, Number, Promise, Error, RegExp, Math, Date,
+      role: roleName,
+      JOBS: [{ id: "sheet1", title: "Sheet card", status: "waiting", draft: "plain draft", output: secret }],
+      FIELDS: [],
+      PEOPLE: [],
+      labelStatus(s) { return String(s || ""); },
+      esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      },
+      api: async () => ({ data: { workspace: { people: [] } } }),
+      load: async () => {}
+    };
+    sandbox.MutationObserver.prototype = { observe() {}, disconnect() {} };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(jobSrc, sandbox, { filename: "job-output.js", timeout: 2000 });
+    vm.runInContext(cardSrc, sandbox, { filename: "desk-card.js", timeout: 2000 });
+    await sandbox.openJob("sheet1");
+    const sheet = document.getElementById("sheet-card");
+    return { sheet, box: sheet && boxOf(sheet), text: sheet ? leafText(sheet).join("\n") : "" };
+  }
+  try {
+    const helper = await openAs({ aia_role: "employee", aia_kind: "employee" }, "employee");
+    ok(!helper.box && helper.text.indexOf(secret) < 0, "a helper's open card shows no Output");
+    const visitor = await openAs({}, "");
+    ok(!visitor.box && visitor.text.indexOf(secret) < 0, "a visitor's open card shows no Output");
+    const blankKind = await openAs({ aia_kind: "" }, "");
+    ok(!blankKind.box && blankKind.text.indexOf(secret) < 0, "an empty seat kind shows no Output");
+    const owner = await openAs({ aia_role: "owner", aia_kind: "owner" }, "owner");
+    ok(!!owner.box && byClass(owner.box, "job-output-text").textContent === secret, "the owner's open card shows Output");
+  } catch (e) {
+    bad.push("open card did not run: " + (e && (e.stack || e.message || e)));
+  }
+  return bad;
+}
 
 async function runQueue(jobSrc, queueSrc) {
   const bad = [];
@@ -519,6 +665,18 @@ async function runQueue(jobSrc, queueSrc) {
   ok(wait && boxOf(wait) && byClass(boxOf(wait), "job-output-note").textContent === "Waiting.", "a waiting card with nothing yet says Waiting.");
   const southText = south ? leafText(south).join("\n") : "";
   ok(south && !boxOf(south) && southText.indexOf("SECRET-SOUTH-OUTPUT") < 0, "a desk this seat does not own shows no Output");
+  const newer = "Flyers moved to the side door.";
+  state.jobs.forEach((j) => { if (j.id === "run1") j.output = newer; });
+  const live = (page.timers || []).filter((t) => !t.cleared && t.ms >= 15000);
+  ok(live.length > 0, "the queue schedules another read");
+  if (live.length) live[live.length - 1].fn();
+  await settle(40);
+  const repainted = page.article("run1@north");
+  const repaintBox = repainted && boxOf(repainted);
+  const repaintBody = repaintBox && byClass(repaintBox, "job-output-text");
+  ok(repaintBody && repaintBody.textContent === newer, "a new poll shows the new output");
+  const repaintStop = repainted && buttons(repainted).find((b) => b.getAttribute("data-queue-stop") !== null);
+  ok(stillShown(repaintStop) && repaintStop && repaintStop.parentNode !== repaintBox, "Stop stays visible after the new output");
   if (needBtns.yes) await page.click(needBtns.yes);
   await settle(20);
   ok(state.posts.some((p) => p.indexOf('"action":"ship"') >= 0), "Yes still sends");
@@ -581,9 +739,11 @@ function runWiring(files) {
 
 async function suite(files) {
   const unit = await runUnit(files["job-output.js"]);
+  const painter = await runPainter(files["job-output.js"]);
+  const sheet = await runSheet(files["job-output.js"], files["desk-card.js"]);
   const queue = await runQueue(files["job-output.js"], files["queue-login.js"]);
   const wiring = runWiring(files);
-  return unit.concat(queue, wiring);
+  return unit.concat(painter, sheet, queue, wiring);
 }
 
 function apply(text, find, repl) {
@@ -615,7 +775,19 @@ const MUTANT_LIST = [
   ["no seat is treated as the owner", "queue-login.js", "box.attach(card, j, ownsDesk(cardDesk(j)));", "box.attach(card, j, false);"],
   ["queue cards never ask for Output", "queue-login.js", "    noteJobOutput(card, j);\n", ""],
   ["desk loads the queue before Output", "desk-nav.js", "    loadQueue(\"job-output.js\", \"data-aia-job-output\");\n", ""],
-  ["open card never asks for Output", "desk-card.js", "      window.AIAJobOutput.attach(document.getElementById(\"sheet-card\"), j, seatOwns);\n", ""]
+  ["open card never asks for Output", "desk-card.js", "      window.AIAJobOutput.attach(document.getElementById(\"sheet-card\"), j, seatOwns);\n", ""],
+  ["open card treats every seat as the owner", "desk-card.js", "seatOwns = localStorage.getItem(\"aia_role\") === \"owner\" || localStorage.getItem(\"aia_kind\") === \"owner\";", "seatOwns = true;"],
+  ["open card treats anyone who is not staff as the owner", "desk-card.js", "localStorage.getItem(\"aia_role\") === \"owner\" || localStorage.getItem(\"aia_kind\") === \"owner\"", "localStorage.getItem(\"aia_role\") !== \"employee\""],
+  ["open card treats any seat kind as the owner", "desk-card.js", "localStorage.getItem(\"aia_role\") === \"owner\" || localStorage.getItem(\"aia_kind\") === \"owner\"", "!!localStorage.getItem(\"aia_kind\")"],
+  ["desk cards treat every seat as the owner", "job-output.js", "attach(cards[i], remembered[id], ownerHere());", "attach(cards[i], remembered[id], true);"],
+  ["desk cards drop Output for the owner", "job-output.js", "attach(cards[i], remembered[id], ownerHere());", "attach(cards[i], remembered[id], false);"],
+  ["desk cards forget the job", "job-output.js", "          try { remember(job); } catch (e) {}", ""],
+  ["recent cards are skipped", "job-output.js", "var roots = [\"queue\", \"recent\"];", "var roots = [\"queue\"];"],
+  ["Output covers the card", "job-output.js", ".job-output{margin:8px 0;", ".job-output{position:fixed;inset:0;z-index:9999;margin:8px 0;"],
+  ["Output hides the taps beside it", "job-output.js", ".job-output-copy{display:inline-block;", ".job-output~*{display:none}.job-output-copy{display:inline-block;"],
+  ["Yes is hidden", "job-output.js", ".job-output-copy{display:inline-block;", ".go{visibility:hidden}.job-output-copy{display:inline-block;"],
+  ["the tap row is hidden with the short output", "job-output.js", "el.getAttribute(\"data-queue-part\") === \"output\"", "el.getAttribute(\"data-queue-part\") === \"output\" || el.getAttribute(\"data-queue-controls\") !== null"],
+  ["a new poll keeps the old output", "queue-login.js", "    if (window.AIAJobOutput && typeof AIAJobOutput.fresh === \"function\") {\n      try { if (AIAJobOutput.fresh(el, j, ownsDesk(cardDesk(j))) === false) return false; } catch (e) {}\n    }\n", ""]
 ];
 
 async function main() {

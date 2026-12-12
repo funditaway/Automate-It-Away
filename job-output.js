@@ -288,17 +288,20 @@
     paintSoon = true;
     var run = function () {
       paintSoon = false;
-      var root = document.getElementById && document.getElementById("queue");
-      if (!root) return;
-      var cards = [];
-      walk(root, function (el) {
-        if (!el.getAttribute || el.getAttribute("data-job") == null) return;
-        var parent = el.parentNode;
-        if (parent && (parent.id === "queue" || parent.id === "recent")) cards.push(el);
-      });
-      for (var i = 0; i < cards.length; i++) {
-        var id = cards[i].getAttribute("data-job");
-        if (remembered[id]) attach(cards[i], remembered[id], ownerHere());
+      var roots = ["queue", "recent"];
+      for (var r = 0; r < roots.length; r++) {
+        var root = document.getElementById && document.getElementById(roots[r]);
+        if (!root) continue;
+        var cards = [];
+        walk(root, function (el) {
+          if (!el.getAttribute || el.getAttribute("data-job") == null) return;
+          var parent = el.parentNode;
+          if (parent && (parent.id === "queue" || parent.id === "recent")) cards.push(el);
+        });
+        for (var i = 0; i < cards.length; i++) {
+          var id = cards[i].getAttribute("data-job");
+          if (remembered[id]) attach(cards[i], remembered[id], ownerHere());
+        }
       }
     };
     if (typeof queueMicrotask === "function") queueMicrotask(run);
