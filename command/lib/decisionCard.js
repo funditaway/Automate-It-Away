@@ -142,7 +142,14 @@ export function toUniversalDecisionCard(partial = {}, cardId) {
 export function isUniversalDecisionCard(card) {
   if (!card || typeof card !== 'object') return false
   if (!/^[0-9a-f]+$/i.test(String(card.cardId || ''))) return false
-  if (card.status !== 'pending' && card.status !== 'signed' && card.status !== 'rejected' && card.status !== 'delegated') {
+  if (
+    card.status !== 'pending' &&
+    card.status !== 'signed' &&
+    card.status !== 'rejected' &&
+    card.status !== 'delegated' &&
+    card.status !== 'stopped' &&
+    card.status !== 'killed'
+  ) {
     return false
   }
   const p = card.payload
