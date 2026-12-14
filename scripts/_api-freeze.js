@@ -43,7 +43,8 @@ const PIN = {
   "api/_job-mask.js": "99ee56f74ee12d43b7c7119cb9fea09ddc559001",
   "api/jobs.js": "97829bca0f63d3f1b0e7207e63f90cdad95455b3",
   "api/hook.js": "c2a9c9848e21ad81fc1b9c620f6ddb78f5aee48a",
-  "api/intake.js": "3089bfb02ad7978072e39884a75e0ce9496768a6"
+  "api/intake.js": "3089bfb02ad7978072e39884a75e0ce9496768a6",
+  "api/_grok.js": "23e22bb6ba7c6c76a10e0bae4013e848f7be4cf9"
 };
 
 function lines(text) {

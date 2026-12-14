@@ -354,6 +354,27 @@ async function grokRecommend(job, shop, workspace) {
 
 const STUDIO_SYSTEM = "You draft thin JSON packs and named Desk AIs for Automate It Away Creators Studio — not MVP demo bots. Official term: Desk AI. Desk AIs that draft. Humans that decide. Draft ready. I cannot send, pay, or bind anything. You stay in control. Fill ais[].does and ais[].prompt (and bots[] aliases) with that canon: draft the next step and the words; nothing sent; Review then Copy / Text / Email / Hand to, or Stop; Collect HOLD; Doer / Worker / Rail / Packer / Mapper are desk crew, not captains. Never invent assistant-that-sends instructions. Return JSON only: {\"name\":\"\",\"aia\":\"your-shop.aia\",\"does\":\"\",\"niche\":\"\",\"fields\":\"who:text,when:text\",\"kinds\":\"task,idea\",\"rule\":\"\",\"workflows\":[{\"name\":\"\",\"delay\":null,\"branch\":\"\",\"rules\":[{\"when\":\"drop\",\"ifTag\":\"\",\"contains\":\"\",\"then\":\"draft\",\"tag\":\"\",\"text\":\"\"}]}],\"ask\":0,\"ais\":[{\"name\":\"\",\"aia\":\"yourname.aia\",\"role\":\"Doer\",\"does\":\"\",\"prompt\":\"\",\"steps\":\"qualify,do,follow\"}],\"bots\":[{\"name\":\"\",\"crew\":\"Doer\",\"does\":\"\",\"prompt\":\"\"}],\"dropHint\":\"\",\"queue\":{\"badge\":\"\",\"empty\":\"\",\"chips\":\"task,idea\"}}. AIA Internet uses the .aia TLD (yourname.aia, your-shop.aia). A rule is one When (drop|pipe|inbound|status) → If (Qualify/tag/word) → Then (draft|queue|notify|tag|escalate). Workflows/sequences string rules with optional delay/branch. Still thin JSON. Never invent on-chain ownership. Never invent money or $250. Never Send, Stop, or pay. Never auto-mail. Desk AIs are bound to one desk. They draft only. Human taps Yes / Stop / Kill. Collect stays HOLD. Draft only. Human taps Yes to save or install. Short local English. Open packs: thin JSON a world desk can install. Secure-by-design: no silent Collect. One account, many desks — help-the-world desk, not grandma.";
 
+// Speak a Pack. A Pack draft is a whole spec (3 Desk AIs, workflows, face, categories), so it needs a
+// higher output cap than a single Desk AI draft. Measured full Pack JSON: about 4.5 KB compact and
+// 5.7 KB pretty-printed with ais and bots both written out, which is roughly 1.4k to 1.8k tokens.
+// 2000 leaves headroom. kind "ai" (and any kind but "pack") keeps 500 and the original prompt.
+const STUDIO_AI_MAX_TOKENS = 500;
+const STUDIO_PACK_MAX_TOKENS = 2000;
+const STUDIO_BOTS_SCHEMA = "\"bots\":[{\"name\":\"\",\"crew\":\"Doer\",\"does\":\"\",\"prompt\":\"\"}],";
+const STUDIO_DROPHINT_SCHEMA = "\"dropHint\":\"\",";
+const STUDIO_FACE_SCHEMA = "\"face\":{\"who\":{\"key\":\"\",\"label\":\"\"},\"what\":{\"key\":\"\",\"label\":\"\"},\"when\":{\"key\":\"\",\"label\":\"\"},\"where\":{\"key\":\"\",\"label\":\"\"},\"how\":\"\"},\"useCategories\":[\"\"],";
+const STUDIO_PACK_NOTES = " Pack draft rules: one line of compact JSON, no indent, no code fence. At most 3 ais and 3 workflows. Leave bots out; they are copied from ais. face is the card face: who, what, when, where are each {key,label}, key is one name from fields, label is 1 to 3 plain words (40 max); how is one plain line (200 max) saying what the Desk AI drafts next, that you tap Yes or Stop, and that nothing sends. useCategories is 1 to 3 labels copied exactly from the AIA Use Categories list; any other label is dropped. ask stays 0.";
+
+function studioSystem(kind) {
+  if (kind !== "pack") return STUDIO_SYSTEM;
+  let labels = "";
+  try {
+    labels = require("./_use-categories").flatten().map(function (row) { return row.label; }).join(" | ");
+  } catch (e) { labels = ""; }
+  return STUDIO_SYSTEM.split(STUDIO_BOTS_SCHEMA).join("").split(STUDIO_DROPHINT_SCHEMA).join(STUDIO_FACE_SCHEMA + STUDIO_DROPHINT_SCHEMA) +
+    STUDIO_PACK_NOTES + (labels ? " AIA Use Categories: " + labels + "." : "");
+}
+
 async function studioDraft(brief, workspace, opts) {
   // Caller text only. Same 1000 cap as the Desk AI field. Not sent to the model.
   // A non-string is empty text, same as normalizeAi.
@@ -376,9 +397,9 @@ async function studioDraft(brief, workspace, opts) {
     const payload = {
       model: drafter.model || grokModel(),
       temperature: 0.2,
-      max_tokens: 500,
+      max_tokens: kind === "pack" ? STUDIO_PACK_MAX_TOKENS : STUDIO_AI_MAX_TOKENS,
       messages: [
-        { role: "system", content: STUDIO_SYSTEM },
+        { role: "system", content: studioSystem(kind) },
         { role: "user", content: JSON.stringify({ brief: text, kind: kind, never: ["send", "stop", "pay", "bind", "mail"], collect: "hold", aisBound: "desk", tld: ".aia", internet: "AIA Internet", chain: false }) }
       ]
     };
@@ -392,7 +413,7 @@ async function studioDraft(brief, workspace, opts) {
       url = "https://api.anthropic.com/v1/messages";
       headers["x-api-key"] = drafter.key;
       headers["anthropic-version"] = "2023-06-01";
-      body = { model: drafter.model, max_tokens: 500, temperature: 0.2, system: STUDIO_SYSTEM, messages: [{ role: "user", content: payload.messages[1].content }] };
+      body = { model: drafter.model, max_tokens: kind === "pack" ? STUDIO_PACK_MAX_TOKENS : STUDIO_AI_MAX_TOKENS, temperature: 0.2, system: studioSystem(kind), messages: [{ role: "user", content: payload.messages[1].content }] };
     } else if (drafter.provider === "gemini") {
       url = "https://generativelanguage.googleapis.com/v1beta/interactions";
       headers["x-goog-api-key"] = drafter.key;
@@ -400,7 +421,7 @@ async function studioDraft(brief, workspace, opts) {
       body = {
         model: normalizeGeminiModel(drafter.model || GEMINI_DEFAULT_MODEL),
         input: payload.messages[1].content,
-        system_instruction: STUDIO_SYSTEM,
+        system_instruction: studioSystem(kind),
         store: false
       };
     } else {
@@ -438,6 +459,14 @@ async function studioDraft(brief, workspace, opts) {
     }
     const parsed = parseGrok(raw);
     if (!parsed) return passRules({ ok: false, skipped: false, reason: "bad-json", provider: drafter.provider, text: clip(raw, 400) });
+    // A Pack draft is reviewed whole before Yes. Cut-off or stray JSON with no name is not a Pack: bad-json, so the local starter shows.
+    if (kind === "pack" && (typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.name !== "string" || !parsed.name.trim())) {
+      return passRules({ ok: false, skipped: false, reason: "bad-json", provider: drafter.provider, text: clip(raw, 400) });
+    }
+    if (kind === "pack") {
+      if (Array.isArray(parsed.ais)) parsed.ais = parsed.ais.slice(0, 3);
+      if (Array.isArray(parsed.bots)) parsed.bots = parsed.bots.slice(0, 3);
+    }
     if (parsed.ask != null) {
       const n = Number(parsed.ask);
       parsed.ask = Number.isFinite(n) && n >= 0 ? n : 0;
