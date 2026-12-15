@@ -765,17 +765,19 @@ async function n30Drive(mode, tag, dropRefusal) {
         if (nextLineParts(html).length !== 1) bad.push("N30 " + label + " must still be exactly one next-line");
       });
     }
-    // Kill, Reply (reopens the card), then hook do: the card goes off the desk as before.
+    // Kill, Reply (409, stays killed), a card an older build reopened, then hook do: the card goes off the desk as before.
     async function reopened(name, id) {
       seed(id);
       const codes = [];
-      const steps = [kill, reply, hookDo];
+      // A reply no longer reopens a killed card (409). A card an older build reopened is stored as waiting
+      // with its kill flow row, so that shape is seeded by hand before the hook do.
+      const steps = [kill, reply, function (cid) { get(cid).status = "waiting"; return hookDo(cid); }];
       for (let i = 0; i < steps.length; i++) {
         const r = await steps[i](id);
         codes.push(r.statusCode);
       }
       if (dropRefusal) return;
-      if (codes.some(function (c) { return c !== 200; })) {
+      if (codes[0] !== 200 || codes[1] !== 409 || codes[2] !== 200) {
         bad.push("N30 " + name + " handler codes " + JSON.stringify(codes));
         return;
       }

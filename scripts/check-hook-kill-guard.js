@@ -278,15 +278,18 @@ async function behavior() {
   check("pipeKilled", r.statusCode === 200 && r.body.ok === true && stored(p1.id).killReason === "Again",
     "a repeat pipe stop on a pipe-stopped card still works as before, got " + r.statusCode + " " + JSON.stringify(r.body));
 
-  // ---- A card a person killed and then reopened is alive again ----
+  // ---- A card a person killed and an older build reopened is alive again ----
+  // A reply no longer reopens a killed card (jobs.js answers 409). A card an older build already reopened
+  // is still stored with status waiting and its kill flow row, so that stored shape is seeded by hand.
   const v1 = await killedJob("job_kg_reopened");
   const rep = await call(jobs, "POST", owner, { action: "reply", id: v1.id, text: "Take it from here" }, {}, "/api/jobs");
-  check("revived", rep.statusCode === 200 && stored(v1.id).status !== "killed" && (stored(v1.id).flow || []).some((f) => f && f.step === "kill"),
-    "an owner reply reopens the killed card and its kill flow row stays, got " + rep.statusCode + " status " + stored(v1.id).status);
+  check("revived", rep.statusCode === 409 && stored(v1.id).status === "killed" && (stored(v1.id).flow || []).some((f) => f && f.step === "kill"),
+    "an owner reply no longer reopens the killed card, it answers 409 and its kill flow row stays, got " + rep.statusCode + " status " + stored(v1.id).status);
+  stored(v1.id).status = "waiting";
   before = state(v1.id);
   r = await call(hook, "POST", noSeat, { event: "update", id: v1.id, notes: "Back on" });
   check("revived", r.statusCode === 200 && r.body.ok === true && stored(v1.id).notes === "Back on",
-    "a pipe update on a reopened card works as before, got " + r.statusCode + " " + JSON.stringify(r.body));
+    "a pipe update on a card an older build reopened works as before, got " + r.statusCode + " " + JSON.stringify(r.body));
 
   // ---- Nothing outside the budget ----
   check("final", fetches.length === 0, "no outbound fetch happened in any run");

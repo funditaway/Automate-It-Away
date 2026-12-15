@@ -174,7 +174,14 @@ async function main() {
   const moneyLine = "Payments over $250 wait for the owner.";
   const addMoney = await call(rulesHandler, "POST", owner, { text: moneyLine });
   if (addMoney.statusCode !== 201) fail("could not add money-wait rule");
-  const hold = await call(jobsHandler, "POST", owner, { action: "ship", id: "job_hold250", amount: 250, confirm: false });
+  // A repeat Yes on the card that already went out returns that card and makes nothing (settled stays settled).
+  const again = await call(jobsHandler, "POST", owner, { action: "ship", id: "job_hold250", amount: 250, confirm: false });
+  const hold250 = mem.jobs.find((j) => j.id === "job_hold250");
+  if (again.statusCode !== 200 || !hold250 || hold250.status !== "out") fail("repeat Yes on the card that went out should return it unchanged, got " + again.statusCode + " " + (hold250 && hold250.status));
+  else pass("repeat Yes on a card that went out returns it unchanged");
+  // The owner money-wait rule is tested on a fresh card: the first ship above already sent job_hold250 out.
+  mem.jobs.unshift({ id: "job_hold250b", workspace: slug, title: "Payout", amount: 250, status: "exception", step: "Qualify", log: [] });
+  const hold = await call(jobsHandler, "POST", owner, { action: "ship", id: "job_hold250b", amount: 250, confirm: false });
   if (hold.statusCode !== 409 || !hold.body.job || hold.body.job.status !== "held") {
     fail("money-wait rule should 409, got " + hold.statusCode + " " + JSON.stringify(hold.body));
   } else pass("owner money-wait rule still 409s");
