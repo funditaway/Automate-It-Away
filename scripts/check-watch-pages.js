@@ -249,8 +249,8 @@ function secretLooking(src) {
 // browser: it notes what the recorder asks for and drives the request guard by hand.
 // A made-up code stands in for the desk owner code. The real one is never needed here.
 const FAKE_CODE = "6204";
-const STUB_INDEX = fs.readFileSync(path.join(__dirname, "check-watch-stub.js"), "utf8");
-const STUB_PRELOAD = fs.readFileSync(path.join(__dirname, "check-watch-preload.js"), "utf8");
+const STUB_INDEX = fs.readFileSync(path.join(__dirname, "watch-stand-in-browser.js"), "utf8");
+const STUB_PRELOAD = fs.readFileSync(path.join(__dirname, "watch-stand-in-preload.js"), "utf8");
 
 function runRecorder(tmp, n, slug, env) {
   const log = path.join(tmp, "stub-" + n + ".log");
