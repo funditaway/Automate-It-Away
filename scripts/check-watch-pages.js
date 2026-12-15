@@ -31,11 +31,17 @@ const PAGES = {
     "You can add up to 8 files.", "Tap Drop it.", "The files ride on the card."] },
   "draft-pack": { title: "How to draft a pack", steps: [
     "Open Create.", "Say or type what you want, in everyday words.", "Tap Draft a pack.",
-    "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] }
+    "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] },
+  "yes-stop": { title: "How to say Yes or Stop", steps: [
+    "Open Queue.", "Tap a card to open it.", "Read what it says.", "Tap Yes if it looks right.",
+    "Tap Stop to cancel it.", "Nothing goes out unless you send it yourself."] },
+  "sign-in": { title: "How to sign in to your desk", steps: [
+    "Open Sign in.", "Type your desk name.", "Type your desk code.", "Or use your email and password.",
+    "Tap sign in.", "Your Queue opens."] }
 };
 const WATCH_LABEL = "Watch how";
 // Pages that have their video (slice b). A page with a video shows it in place of the not-ready note.
-const VIDEOS = ["drop-work", "drop-file", "draft-pack"];
+const VIDEOS = ["drop-work", "drop-file", "draft-pack", "yes-stop", "sign-in"];
 const MAX_MP4 = 2200000, MAX_POSTER = 200000, MIN_SEC = 30, MAX_SEC = 60;
 // help.html as it is on main (281d4832). This change must not touch it.
 const HELP_SHA = "e0ea4516f4d03bc856b438d313e06f8c1bcec3c6f98f0dc267d0b4146db7a3a0";
@@ -45,7 +51,9 @@ const MAP = {
   "drop-phone": "drop-work", "drop-kind-when": "drop-work", "drop-outcome": "drop-work", "more-drop": "drop-work",
   "talk": "drop-work",
   "drop-photo": "drop-file",
-  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack"
+  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack",
+  "card-taps": "yes-stop", "yes-stop-kill": "yes-stop", "needs-you": "yes-stop", "more-queue": "yes-stop",
+  "desk-name": "sign-in", "desk-code": "sign-in", "email": "sign-in", "password": "sign-in", "open-desk": "sign-in"
 };
 // Every visible word allowed in the article part of a page (the approved strings for this slice).
 const APPROVED = [WATCH_LABEL, BACK, "Steps", NOTE, INTRO]
@@ -294,7 +302,7 @@ function rules(files, sink) {
   ok(/location\.href = askHref\(id\)/.test(tipSrc), "Ask AIA still opens Help chat", sink);
   // Behavior, in a stand-in page: one mapped tip per topic, and one tip with no page.
   const unmapped = info ? info.ids.filter(function (id) { return !MAP[id]; })[0] : "";
-  ["drop-kind", "drop-photo", "more-create", unmapped].forEach(function (id) {
+  ["drop-kind", "drop-photo", "more-create", "yes-stop-kill", "desk-code", unmapped].forEach(function (id) {
     let b = null;
     try { b = tipBehavior(tipSrc, id); } catch (e) { b = { error: e.message }; }
     const topic = MAP[id];

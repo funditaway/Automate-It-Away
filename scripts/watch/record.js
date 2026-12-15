@@ -118,8 +118,9 @@ const practice = { cards: [], n: 0 };
 function practiceCard(title, notes, kind, files) {
   practice.n += 1;
   const at = new Date(Date.now() - 60000 * practice.n).toISOString();
-  const card = { id: "practice-" + practice.n, slug: "aia", workspace: "aia", desk: "aia", title: title, status: "new",
-    notes: notes || "", kind: kind || "task", from: "Drop", createdAt: at, decide: true };
+  const card = { id: "practice-" + practice.n, slug: "aia", workspace: "aia", desk: "aia", title: title, status: "waiting",
+    notes: notes || "", kind: kind || "task", from: "Drop", createdAt: at, decide: true,
+    needs: [{ id: "yes" }, { id: "stop" }, { id: "kill" }] };
   if (files && files.length) card.files = files;
   return card;
 }
@@ -210,7 +211,6 @@ async function main() {
     if (m !== "GET" && m !== "HEAD" && m !== "OPTIONS") guard.passedNonGet.push("failed? " + m + " " + req.url());
   });
   await ctx.addInitScript(pageSetup, { blur: BLUR, card: CARD_TEXT });
-  if (t.signedOut) await ctx.addInitScript(function () { try { localStorage.clear(); } catch (e) {} });
 
   const page = await ctx.newPage();
   // Sharp frames: Chrome's own screencast at full phone pixels.
@@ -238,7 +238,7 @@ async function main() {
     const s = Date.now();
     marks.push((s - t0) / 1000);
     if (i > 0 && steps[i - 1]) {
-      try { await steps[i - 1](h); } catch (e) {
+      try { await steps[i - 1](h); if (process.env.WATCH_SHOTS) await page.screenshot({ path: path.join(work, "step-" + i + ".png") }); } catch (e) {
         await page.screenshot({ path: path.join(work, "fail.png") }).catch(function () {});
         throw e;
       }
@@ -365,6 +365,43 @@ const ACTIONS = {
       async function (h) { await h.tap(h.page.locator("#cs-pack-stop")); await h.sleep(300); await h.scrollTo(h.page.locator("#cs-words")); }
     ]
   }
+};
+
+ACTIONS["yes-stop"] = {
+  steps: [
+    async function (h) { await h.nav("Queue"); },
+    async function (h) { await h.tap(h.page.locator("article.item h3:visible").first()); await h.sleep(700); },
+    async function (h) { await h.ring(h.page.locator("article.item:visible").first(), false); },
+    async function (h) { await h.ring(h.page.locator("article.item button.q-yes:visible").first(), false); },
+    async function (h) { await h.ring(h.page.locator("article.item button.q-stop:visible").first(), false); },
+    async function (h) { await h.sleep(200); }
+  ]
+};
+ACTIONS["sign-in"] = {
+  steps: [
+    async function (h) {
+      const link = h.page.getByRole("link", { name: /^sign in$/i }).filter({ visible: true }).first();
+      if (await link.count()) { await h.tap(link); await h.page.waitForLoadState("networkidle").catch(function () {}); }
+      if (!/\/login/.test(h.page.url())) await h.page.goto(BASE + "/login", { waitUntil: "networkidle" }).catch(function () {});
+      await h.sleep(600);
+    },
+    async function (h) { await h.type(h.page.locator("input[name=slug]"), "your-shop"); },
+    async function (h) { await h.type(h.page.locator("input[name=pin]"), "1234"); },
+    async function (h) { await h.tap(h.page.locator("#door-email")); await h.sleep(400); await h.ring(h.page.locator("input[name=email]"), false); },
+    async function (h) {
+      await h.tap(h.page.locator("#door-desk")); await h.sleep(300);
+      await h.tap(h.page.locator("#open-queue"));
+      // The faked answer sends the page on to the account screen first; let that finish.
+      await h.page.waitForURL(function (u) { return !/\/login/.test(String(u)); }, { timeout: 4000 }).catch(function () {});
+      await h.page.waitForLoadState("networkidle").catch(function () {});
+      // That sign-in was faked. Open the Queue with the recorder's own saved session.
+      const saved = JSON.parse(fs.readFileSync(STATE, "utf8"));
+      const origin = (saved.origins || []).find(function (o) { return BASE.indexOf(o.origin) === 0; }) || { localStorage: [] };
+      await h.page.evaluate(function (items) { items.forEach(function (it) { localStorage.setItem(it.name, it.value); }); }, origin.localStorage);
+      await h.page.goto(BASE + "/desk", { waitUntil: "networkidle" }).catch(function () {});
+    },
+    async function (h) { await h.sleep(300); }
+  ]
 };
 
 const PRACTICE_FILES = [1, 2].map(function (n) {
