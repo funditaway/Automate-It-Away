@@ -328,7 +328,15 @@
       packBtn = make("button", "ghost", "cs-draft-pack", PACK_DRAFT_LABEL);
       packBtn.setAttribute("type", "button");
       row.appendChild(packBtn);
+      var packTip = make("button", "aia-tip", "", "?");
+      packTip.setAttribute("type", "button");
+      packTip.setAttribute("data-aia-tip", "draft-pack");
+      packTip.setAttribute("aria-label", "More about Draft a pack");
+      if (packTip.style) packTip.style.flex = "0 0 auto";
+      row.appendChild(packTip);
       parent.insertBefore(row, draftBtn.nextSibling || null);
+      var tipLib = typeof window !== "undefined" ? window.AIATip : null;
+      if (tipLib && typeof tipLib.paint === "function") tipLib.paint();
       packBtn.addEventListener("click", draftPack);
     }
     packReview = make("div", "", "cs-pack-review");

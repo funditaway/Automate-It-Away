@@ -41,6 +41,9 @@ const PAGES = {
 };
 const WATCH_LABEL = "Watch how";
 // Pages that have their video (slice b). A page with a video shows it in place of the not-ready note.
+// Slice d: the ? next to Draft a pack on Create (strings 47-49).
+const PACK_TIP = { label: "More about Draft a pack", title: "Draft a pack",
+  body: "Say or type what you want. Tap Draft a pack to see it first. Yes saves it on this desk. Stop clears the draft." };
 const VIDEOS = ["drop-work", "drop-file", "draft-pack", "yes-stop", "sign-in"];
 const MAX_MP4 = 2200000, MAX_POSTER = 200000, MIN_SEC = 30, MAX_SEC = 60;
 // help.html as it is on main (281d4832). This change must not touch it.
@@ -51,7 +54,7 @@ const MAP = {
   "drop-phone": "drop-work", "drop-kind-when": "drop-work", "drop-outcome": "drop-work", "more-drop": "drop-work",
   "talk": "drop-work",
   "drop-photo": "drop-file",
-  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack",
+  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack", "draft-pack": "draft-pack",
   "card-taps": "yes-stop", "yes-stop-kill": "yes-stop", "needs-you": "yes-stop", "more-queue": "yes-stop",
   "desk-name": "sign-in", "desk-code": "sign-in", "email": "sign-in", "password": "sign-in", "open-desk": "sign-in"
 };
@@ -193,6 +196,8 @@ function tipBehavior(tipSrc, id) {
   const items = pop.querySelectorAll("a, button");
   const head = items[0], tail = items[items.length - 1];
   out.labels = items.map(function (i) { return i.textContent; });
+  out.title = pop.querySelector("h3") ? pop.querySelector("h3").textContent : "";
+  out.body = pop.querySelector("p") ? pop.querySelector("p").textContent : "";
   out.focusIn = doc.activeElement === head;
   out.expanded = btn.getAttribute("aria-expanded");
   tail.focus(); key("Tab", false); out.tabWraps = doc.activeElement === head;
@@ -302,7 +307,7 @@ function rules(files, sink) {
   ok(/location\.href = askHref\(id\)/.test(tipSrc), "Ask AIA still opens Help chat", sink);
   // Behavior, in a stand-in page: one mapped tip per topic, and one tip with no page.
   const unmapped = info ? info.ids.filter(function (id) { return !MAP[id]; })[0] : "";
-  ["drop-kind", "drop-photo", "more-create", "yes-stop-kill", "desk-code", unmapped].forEach(function (id) {
+  ["drop-kind", "drop-photo", "more-create", "yes-stop-kill", "desk-code", "draft-pack", unmapped].forEach(function (id) {
     let b = null;
     try { b = tipBehavior(tipSrc, id); } catch (e) { b = { error: e.message }; }
     const topic = MAP[id];
@@ -312,6 +317,9 @@ function rules(files, sink) {
     ok(b.shiftTabWraps === true, "tip " + id + ": Shift+Tab on the first action goes to the last", sink);
     ok(b.escapeCloses === true && b.escapeFocus === true && b.escapeExpanded === "false", "tip " + id + ": Escape closes and gives focus back to the ? button", sink);
     ok(b.gotCloses === true && b.gotFocus === true, "tip " + id + ": Got it closes and gives focus back to the ? button", sink);
+    if (id === "draft-pack") {
+      ok(b.title === PACK_TIP.title && b.body === PACK_TIP.body, "the Draft a pack tip says the approved title and words", sink);
+    }
     if (topic) {
       ok(JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", WATCH_LABEL, "Got it"]), "tip " + id + ": actions are Ask AIA, Watch how, Got it", sink);
       ok(!!b.watch && b.watch.href === "/watch/" + topic, "tip " + id + ": Watch how goes to exactly /watch/" + topic, sink);
@@ -320,6 +328,10 @@ function rules(files, sink) {
       ok(JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", "Got it"]) && b.watch === null, "tip " + id + " (no page): no Watch how link", sink);
     }
   });
+  const csp = files["create-speak-pack.js"] || "";
+  ok(csp.indexOf('make("button", "aia-tip", "", "?")') > 0 && csp.indexOf('setAttribute("data-aia-tip", "draft-pack")') > 0 && csp.indexOf('setAttribute("aria-label", "' + PACK_TIP.label + '")') > 0, "Create puts a ? named More about Draft a pack next to Draft a pack", sink);
+  ok(csp.indexOf("row.appendChild(packTip)") > csp.indexOf("row.appendChild(packBtn)") && csp.indexOf("row.appendChild(packBtn)") > 0, "the ? sits right after the Draft a pack button", sink);
+  ok(/tipLib\.paint\(\)/.test(csp) && /paint: paintTips/.test(tipSrc), "the ? gets the same icon as every other tip", sink);
   const rec = files["scripts/watch/record.js"] || "";
   ok(/serviceWorkers: "block"/.test(rec), "the recorder blocks service workers, so no request skips the guard", sink);
   const readBlock = rec.indexOf('if (m === "GET" || m === "HEAD" || m === "OPTIONS") {');
@@ -355,7 +367,7 @@ function rules(files, sink) {
 function realFiles() {
   const files = {};
   Object.keys(PAGES).forEach(function (slug) { files["watch/" + slug + ".html"] = read("watch/" + slug + ".html"); });
-  ["aia-tip.js", "theme.css", "vercel.json", ".vercelignore", "package.json", "help.html"].forEach(function (n) { files[n] = read(n); });
+  ["aia-tip.js", "theme.css", "vercel.json", ".vercelignore", "package.json", "help.html", "create-speak-pack.js"].forEach(function (n) { files[n] = read(n); });
   files["api-list"] = fs.readdirSync(path.join(root, "api")).join("\n");
   files["scripts/watch/record.js"] = read("scripts/watch/record.js");
   files.tutorials = require("./watch/tutorials");
@@ -383,6 +395,10 @@ function swap(name, from, to) {
   };
 }
 const MUTANTS = [
+  ["the pack tip renamed", swap("create-speak-pack.js", "More about Draft a pack", "More about packs")],
+  ["the pack tip button removed", swap("create-speak-pack.js", "row.appendChild(packTip);", "")],
+  ["the pack tip words changed", swap("aia-tip.js", "Stop clears the draft.\"", "Stop clears it.\"")],
+  ["the pack tip has no Watch how", swap("aia-tip.js", "\"desk-ai\", \"draft-pack\"]", "\"desk-ai\"]")],
   ["M08 Got it gives no focus back", swap("aia-tip.js", "ev.stopPropagation();\n      close(true);", "ev.stopPropagation();\n      close();")],
   ["M09 Tab trap removed", swap("aia-tip.js", "else keep(ev);", "else void 0;")],
   ["M10 Shift+Tab escapes", swap("aia-tip.js", "if (ev.shiftKey && document.activeElement === head) { ev.preventDefault(); tail.focus(); }\n    else if", "if (false) {}\n    else if")],
