@@ -42,6 +42,8 @@ function refuseJobRead(res, found) {
   }
   return res.status(404).json({ ok: false, error: "No desk with that name." });
 }
+// Same words as terminals.js STAYS. A Kill or a finished card is final: a reply does not reopen it, a second Yes does not repeat.
+const STAYS = "A stopped job stays stopped.";
 function actorBlocked(person) {
   return ais.actorIsDeskAi(person);
 }
@@ -1007,6 +1009,7 @@ module.exports = async function handler(req, res) {
     if (action === "reply") {
       if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never reply as Yes. A person types on the card.", never: ais.NEVER.slice(), job });
       if (!person) return res.status(403).json({ ok: false, error: "Open this desk to reply.", job });
+      if (job.status === "killed" || job.status === "shipped") return res.status(409).json({ ok: false, error: STAYS, job });
       const text = String(body.text || body.notes || body.reply || "").trim();
       if (!text) return res.status(400).json({ error: "Type a reply on the card." });
       if (!(await faceStage(res, job, person, face))) return;
@@ -1104,6 +1107,10 @@ module.exports = async function handler(req, res) {
       return res.status(201).json({ ok: true, fields, workspace: shop.slug });
     }
     if (action === "ship") {
+      // Settled means settled. A Desk AI still gets its own refusal below; a person's Yes on a killed card is refused,
+      // and a repeat Yes on a card that already went (out or shipped) returns it as it is. held and waiting cards still go.
+      if (!actorBlocked(person) && job.status === "killed") return res.status(409).json({ ok: false, error: STAYS, job });
+      if (!actorBlocked(person) && (job.status === "shipped" || job.status === "out")) return res.status(200).json({ ok: true, job, awaiting: job.status === "out" ? "writeback" : undefined });
       if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never Yes themselves. No silent money or mail. A person taps Yes.", never: ais.NEVER.slice(), job });
       if (!(await faceMerge(res, job, body, person, face))) return;
       const amount = Number(body.amount || job.amount || job.ask || 0);
