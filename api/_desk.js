@@ -299,21 +299,20 @@ function wipeDesk(slug, person) {
     model: row.model || "",
     closed: deskClosed(row)
   };
+  // ABL-10 Slice 1: a saved delete record (who by role, the desk slug, a short hash and the size of what is
+  // removed). It holds no name, title or secret, and connected apps are never part of what is hashed. It is
+  // written first: when it cannot be written (moves-full, store-full) nothing is removed and the code comes back.
+  const seal = lib.moveSeal({
+    desk: row,
+    jobs: (mem().jobs || []).filter((j) => j && j.workspace === s),
+    inbox: (mem().inbox || []).filter((i) => i && i.workspace === s),
+    tickets: (mem().tickets || []).filter((t) => t && t.workspace === s),
+    intakes: Array.isArray(mem().intakes) ? mem().intakes.filter((i) => i && i.workspace === s) : [],
+    files: (mem().files || []).filter((f) => f && f.workspace === s)
+  });
+  const noted = lib.writeMove({ who: person && lib.MOVE_WHO.indexOf(person.role) >= 0 ? person.role : "system", did: "delete", kind: "desk", id: s, from: "desk:" + s, to: "gone", h: seal.h, n: seal.n });
+  if (!noted.ok) return { ok: false, code: noted.code };
   const ev = logDesk("delete", row, person, tombstone);
-  // ABL-10 Slice 1: a saved delete record (who by role, the desk id, a short hash and the size of what is
-  // removed). It holds no name, title or secret, and connected apps are never part of what is hashed.
-  // The desk is removed below exactly as before, whether or not this record could be written.
-  try {
-    const seal = lib.moveSeal({
-      desk: row,
-      jobs: (mem().jobs || []).filter((j) => j && j.workspace === s),
-      inbox: (mem().inbox || []).filter((i) => i && i.workspace === s),
-      tickets: (mem().tickets || []).filter((t) => t && t.workspace === s),
-      intakes: Array.isArray(mem().intakes) ? mem().intakes.filter((i) => i && i.workspace === s) : [],
-      files: (mem().files || []).filter((f) => f && f.workspace === s)
-    });
-    lib.noteMove({ who: person && lib.MOVE_WHO.indexOf(person.role) >= 0 ? person.role : "system", did: "delete", kind: "desk", id: s, from: "desk:" + s, to: "gone", h: seal.h, n: seal.n });
-  } catch (e) { /* the delete goes on without the record */ }
   mem().workspaces = (mem().workspaces || []).filter((w) => w && w.slug !== s);
   mem().jobs = (mem().jobs || []).filter((j) => j && j.workspace !== s);
   mem().inbox = (mem().inbox || []).filter((i) => i && i.workspace !== s);

@@ -46,7 +46,8 @@ const PIN = {
   "api/intake.js": "3089bfb02ad7978072e39884a75e0ce9496768a6",
   "api/_grok.js": "23e22bb6ba7c6c76a10e0bae4013e848f7be4cf9",
   "api/_lib.js": "56f6308de88ffda70f71dd49b55037d49ac3bf2f",
-  "api/_desk.js": "8fbd229e744efb154267d69e14cf322cb80d100e"
+  "api/_desk.js": "bdbafb9a9e07526dc63f558cd185e31ec1b0ddec",
+  "api/_desks-http.js": "c11f0f27c4921cc1c753a956366a86d6cc3e9a6e"
 };
 
 function lines(text) {

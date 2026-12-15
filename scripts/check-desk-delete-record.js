@@ -11,6 +11,10 @@ require("./_env-guard");
 //            connected apps are never part of it
 //   removed  the desk and everything on it is gone, other desks stay, the answer and the old deletion log are unchanged
 //   noleak   the record is exactly the 9 keys and holds no name, title, person, note, file name, pin or token
+//   slugs    a desk whose slug looks like a word from the secret filter (key-west-bakery, token-shop,
+//            secret-garden-florist) is a normal desk: 200 and one record (F1)
+//   refuse   when the record cannot be written (moves-full) the delete is refused with that code (409) and
+//            nothing is removed; the error is never swallowed
 // Fake keys only. Usage: node scripts/check-desk-delete-record.js
 //                        node scripts/check-desk-delete-record.js --mutants
 const fs = require("fs");
@@ -139,21 +143,44 @@ async function behavior() {
   check("noleak", ra.concat(rb).every(function (x) { return JSON.stringify(Object.keys(x)) === JSON.stringify(KEYS); }), "each record is exactly the 9 keys");
   const secrets = [NAMES.biz, NAMES.owner, NAMES.helper, NAMES.file, NAMES.email, NAMES.token, NAMES.note, PIN, "7777", lib.hashPin(PIN), lib.hashPin("7777")].concat(TITLES, ["Quartz", "Zebra", "Zinnia", "Zephyr", "Marchetti"]);
   secrets.forEach(function (s) { check("noleak", text.indexOf(s) < 0, "records and the store file's moves do not hold " + JSON.stringify(s.slice(0, 24))); });
+  for (const slug of ["key-west-bakery", "token-shop", "secret-garden-florist"]) {
+    const d = await build(slug, 1, true);
+    const res = await del(d, slug);
+    check("slugs", res.statusCode === 200 && res.body && res.body.deleted === slug, slug + ": the typed name deletes it (200)");
+    const rr = recs(slug);
+    check("slugs", rr.length === 1 && rr[0].from === "desk:" + slug && rr[0].to === "gone" && rr[0].who === "owner", slug + ": one delete record, from desk:" + slug + " to gone");
+  }
+
+  const F = await build("dd-full", 2, true);
+  const kept = mem.moves;
+  const stamp = new Date().toISOString();
+  const fullRows = [];
+  for (let i = 0; i < 2000; i++) fullRows.push({ at: stamp, who: "owner", did: "kill", kind: "card", id: "job_k" + i, from: "", to: "", h: "", n: "" });
+  mem.moves = fullRows;
+  const refused = await del(F, "dd-full");
+  check("refuse", refused.statusCode === 409 && refused.body && refused.body.ok === false && refused.body.code === "moves-full", "no room for the record: 409 with code moves-full (" + refused.statusCode + ")");
+  check("refuse", mem.workspaces.some(function (w) { return w.slug === "dd-full"; }) && mem.jobs.filter(function (j) { return j.workspace === "dd-full"; }).length === 2 && mem.connections.some(function (c) { return c.workspace === "dd-full"; }), "and nothing on the desk is removed");
+  check("refuse", mem.moves === fullRows && mem.moves.length === 2000 && recs("dd-full").length === 0, "and no record is written or dropped");
+  mem.moves = kept;
   try { fs.unlinkSync(store); } catch (e) { /* none */ }
 }
 
 const D = "api/_desk.js";
 const LIB = "api/_lib.js";
+const H = "api/_desks-http.js";
 const MUTS = [
-  { name: "wipeDesk skips the record", groups: ["hash", "saved"], file: D, from: "    lib.noteMove({ who: person", to: "    0 && lib.noteMove({ who: person" },
+  { name: "wipeDesk skips the record", groups: ["hash", "refuse", "saved", "slugs"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  const noted = { ok: true } || lib.writeMove({ who: person" },
   { name: "the record has no hash", groups: ["hash"], file: D, from: "h: seal.h, n: seal.n });", to: 'h: "", n: seal.n });' },
   { name: "the record has no size", groups: ["hash"], file: D, from: "h: seal.h, n: seal.n });", to: 'h: seal.h, n: "" });' },
   { name: "the desk is not removed", groups: ["removed", "saved"], file: D, from: "  mem().workspaces = (mem().workspaces || []).filter((w) => w && w.slug !== s);\n", to: "" },
   { name: "the cards are not removed", groups: ["removed"], file: D, from: "  mem().jobs = (mem().jobs || []).filter((j) => j && j.workspace !== s);\n", to: "" },
-  { name: "a name and the titles leak into the record", groups: ["noleak"], file: D, from: "    lib.noteMove({ who: person", to: "    mem().moves.unshift({ name: row.biz, titles: (mem().jobs || []).filter((j) => j && j.workspace === s).map((j) => j.title).join(), at: new Date().toISOString(), who: \"owner\", did: \"delete\", kind: \"desk\", id: s, from: \"desk:\" + s, to: \"gone\", h: seal.h, n: seal.n }); 0 && lib.noteMove({ who: person" },
-  { name: "a token leaks into the record", groups: ["noleak"], file: D, from: "    lib.noteMove({ who: person", to: "    mem().moves.unshift({ token: (mem().connections || []).map((c) => c.token).join(), at: new Date().toISOString(), who: \"owner\", did: \"delete\", kind: \"desk\", id: s, from: \"desk:\" + s, to: \"gone\", h: seal.h, n: seal.n }); 0 && lib.noteMove({ who: person" },
-  { name: "the record names the person as who", groups: ["hash", "saved"], file: D, from: 'who: person && lib.MOVE_WHO.indexOf(person.role) >= 0 ? person.role : "system"', to: "who: person.name" },
-  { name: "connected apps are hashed into the record", groups: ["hash"], file: D, from: "      files: (mem().files || []).filter((f) => f && f.workspace === s)\n    });", to: "      files: (mem().files || []).filter((f) => f && f.workspace === s),\n      connections: (mem().connections || []).filter((c) => c && c.workspace === s)\n    });" },
+  { name: "a name and the titles leak into the record", groups: ["noleak", "refuse"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  mem().moves.unshift({ name: row.biz, titles: (mem().jobs || []).filter((j) => j && j.workspace === s).map((j) => j.title).join(), at: new Date().toISOString(), who: \"owner\", did: \"delete\", kind: \"desk\", id: s, from: \"desk:\" + s, to: \"gone\", h: seal.h, n: seal.n }); const noted = { ok: true } || lib.writeMove({ who: person" },
+  { name: "a token leaks into the record", groups: ["noleak", "refuse"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  mem().moves.unshift({ token: (mem().connections || []).map((c) => c.token).join(), at: new Date().toISOString(), who: \"owner\", did: \"delete\", kind: \"desk\", id: s, from: \"desk:\" + s, to: \"gone\", h: seal.h, n: seal.n }); const noted = { ok: true } || lib.writeMove({ who: person" },
+  { name: "the record names the person as who", groups: ["hash", "refuse", "removed", "saved", "slugs"], file: D, from: 'who: person && lib.MOVE_WHO.indexOf(person.role) >= 0 ? person.role : "system"', to: "who: person.name" },
+  { name: "connected apps are hashed into the record", groups: ["hash"], file: D, from: "    files: (mem().files || []).filter((f) => f && f.workspace === s)\n  });", to: "    files: (mem().files || []).filter((f) => f && f.workspace === s),\n    connections: (mem().connections || []).filter((c) => c && c.workspace === s)\n  });" },
+  { name: "F1: desk ids use the secret-id filter", groups: ["slugs"], file: LIB, from: '  const id = rec.kind === "desk" ? moveSlug(rec.id) : moveId(rec.id);', to: "  const id = moveId(rec.id);" },
+  { name: "wipeDesk swallows a refused record and deletes anyway", groups: ["refuse"], file: D, from: "  if (!noted.ok) return { ok: false, code: noted.code };\n", to: "" },
+  { name: "the desk route ignores a refused wipe", groups: ["refuse"], file: H, from: "    if (!wiped.ok) return res.status(409).json(wiped);\n", to: "" },
   { name: "payload omits moves (the R1 bug): the record is lost on restart", groups: ["saved"], file: LIB, from: "    moves: Array.isArray(mem.moves) ? mem.moves : [],\n", to: "" }
 ];
 
@@ -182,7 +209,7 @@ async function mutants() {
   if (fs.existsSync(path.join(root, "terminals.js"))) fs.copyFileSync(path.join(root, "terminals.js"), path.join(dir, "terminals.js"));
   ["_env-guard.js", "check-desk-delete-record.js"].forEach(function (f) { fs.copyFileSync(path.join(root, "scripts", f), path.join(dir, "scripts", f)); });
   const snaps = {};
-  [D, LIB].forEach(function (f) { snaps[f] = fs.readFileSync(path.join(dir, f), "utf8"); });
+  [D, LIB, H].forEach(function (f) { snaps[f] = fs.readFileSync(path.join(dir, f), "utf8"); });
   const restore = function () { Object.keys(snaps).forEach(function (f) { fs.writeFileSync(path.join(dir, f), snaps[f]); }); };
   let caught = 0, exact = 0, drops = 0;
   try {
