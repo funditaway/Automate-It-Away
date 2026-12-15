@@ -234,7 +234,8 @@ function bigNumbers(src) { return (src.match(/(?<!\d)\d{4,}(?!\d)/g) || []); }
 // Ways to hide a number from the scan above. None of them has a reason to be in these files.
 // The one allowed use of base64 is the screencast frames from Chrome.
 const FRAME_B64 = 'Buffer.from(f.data, "base64")';
-function encodedForms(src) {
+function encodedForms(src0, name) {
+  const src = benign(name, src0);
   // The two plain uses these files have: the frame data from Chrome, and the video's background colour.
   const text = [FRAME_B64, "color=0x0d4f4f"].reduce(function (t, ok) { return t.split(ok).join(""); }, String(src));
   const found = [];
@@ -461,14 +462,24 @@ const WATCH_NUMBERS = {
   "build.js": { "100": "centiseconds per second", "150": "caption bar height in px, and audio delay in ms", "540": "video width in px", "1000": "milliseconds per second",
     "1024": "bytes per KB", "1168": "video height in px", "6000": "centiseconds per minute", "24000": "audio sample rate in Hz", "60000": "milliseconds per minute", "360000": "centiseconds per hour" },
   "gate.js": { "127": "the loopback address 127.0.0.1" },
-  "record.js": { "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
+  "record.js": { "600": "a wait in ms", "1234": "a made-up desk code typed in the sign-in clip (not a real code)", "8000": "a timeout in ms", "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
     "100": "a scroll offset in px", "120": "height of the bottom tab strip in px", "170": "bottom space kept clear of the tab bar in px",
     "300": "a wait in ms", "390": "phone width in px", "400": "a wait in ms", "450": "a wait in ms", "500": "a wait in ms", "700": "a wait in ms", "800": "a wait in ms", "844": "phone height in px",
     "1000": "milliseconds per second", "1200": "a wait in ms", "2200": "quiet time after a line, in ms", "5000": "a timeout in ms", "60000": "a minute in ms (age of a practice card)",
     "2147483647": "largest z-index, so the tap ring is on top" },
-  "tutorials.js": { "2800": "quiet time after a line, in ms" },
+  "tutorials.js": { "2800": "quiet time after a line, in ms", "3000": "quiet time after a line, in ms" },
   "voice.js": {}
 };
+// Exact text that is allowed even though it looks like a hidden number or a built name. A changed copy no longer matches and fails.
+const BENIGN_TEXT = {
+  "build.js": [
+    ["the JPEG marker bytes read to learn a frame's size", "function jpegSize(file) {\n  const b = fs.readFileSync(file);\n  for (let i = 2; i < b.length - 9;) {\n    if (b[i] !== 0xff) { i++; continue; }\n    const m = b[i + 1];\n    if (m >= 0xc0 && m <= 0xc3) return b.readUInt16BE(i + 7) + \"x\" + b.readUInt16BE(i + 5);\n    i += 2 + b.readUInt16BE(i + 2);\n  }\n  return \"\";\n}"],
+    ["a count of frames per size, keyed by the size text", "sizes[\"#\" + z] = (sizes[\"#\" + z] || 0) + 1;"]
+  ]
+};
+function benign(name, src) {
+  return (BENIGN_TEXT[name] || []).reduce(function (t, pair) { return t.split(pair[1]).join(""); }, String(src));
+}
 function stripComments(src) {
   return String(src).replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map(function (l) { return l.replace(/(^|\s)\/\/.*$/, "$1"); }).join("\n");
 }
@@ -497,7 +508,7 @@ function netProblems(name, src) {
 }
 function literalProblems(name, src) {
   // The one plain use of parseFloat: reading the length of a clip from ffprobe.
-  const text = stripComments(src).split('parseFloat(execFileSync("ffprobe", ').join('(execFileSync("ffprobe", '), bad = [];
+  const text = stripComments(benign(name, src)).split('parseFloat(execFileSync("ffprobe", ').join('(execFileSync("ffprobe", '), bad = [];
   const okNums = WATCH_NUMBERS[name] || {};
   (text.match(/(?<![A-Za-z_$#.\d])\d[\d_]*\d(?![A-Za-z_$])/g) || []).forEach(function (n) {
     if (n.indexOf("_") >= 0) bad.push("number with a separator " + n);
@@ -643,13 +654,13 @@ function rules(files, sink) {
     const lp = literalProblems(n, watchSrc[n]);
     ok(lp.length === 0, "scripts/watch/" + n + " has no unlisted number of 3+ digits, no escapes, no radix, no built names" + (lp.length ? ": " + lp.join(", ") : ""), sink);
   });
-  ok(WATCH_SRC.every(function (n) { return encodedForms(watchSrc[n]).length === 0; }), "nothing in scripts/watch hides a number: no char codes, base64, hex, split strings or joined number lists", sink);
+  ok(WATCH_SRC.every(function (n) { return encodedForms(watchSrc[n], n).length === 0; }), "nothing in scripts/watch hides a number: no char codes, base64, hex, split strings or joined number lists", sink);
   ["AIA_DESK_OWNER_CODE", "AIA_DESK_PASSWORD", "XAI_API_KEY"].forEach(function (name) {
     const val = process.env[name] || "";
     if (val.length >= 4) ok(WATCH_SRC.every(function (n) { return secretForms(val).every(function (form) { return watchSrc[n].indexOf(form) < 0; }); }), "scripts/watch holds no copy of the secret set in " + name + ", plain or encoded", sink);
   });
   // Every page.goto stays on the host the recorder started on: the one start page, built from the cleaned host.
-  ok((rec.match(/\.goto\(/g) || []).length === 1 && /page\.goto\(BASE \+ t\.start, /.test(rec), "the recorder has one page.goto, to the start page on the cleaned host, and nav() makes none", sink);
+  ok((rec.match(/\.goto\(/g) || []).length === 2 && /page\.goto\(BASE \+ t\.start, /.test(rec) && /h\.page\.goto\(BASE \+ "\/login", /.test(rec), "the recorder has two page.goto calls, the start page and the sign-in page, both on the cleaned host, and nav() makes none", sink);
   ok(/const LIVE = process\.env\.WATCH_ALLOW_LIVE === "1";/.test(rec) && /if \(!LIVE && !sameHost\(u\.hostname, gate\.host\)\) \{ guard\.blockedHosts\.push\(u\.hostname\); return route\.abort\("blockedbyclient"\); \}/.test(rec), "the recorder stops any read to another host unless WATCH_ALLOW_LIVE is exactly 1", sink);
   ok(!/WATCH_BASE/.test(rec) && !/\|\|\s*["'`]https?:/.test(rec) && !/=\s*["'`]https?:\/\/[^"'`]*["'`];/.test(rec), "the recorder has no default host", sink);
   const gateSrc = watchSrc["gate.js"];
