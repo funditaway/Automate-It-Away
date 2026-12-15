@@ -34,6 +34,9 @@ const PAGES = {
     "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] }
 };
 const WATCH_LABEL = "Watch how";
+// Pages that have their video (slice b). A page with a video shows it in place of the not-ready note.
+const VIDEOS = ["drop-work", "drop-file", "draft-pack"];
+const MAX_MP4 = 2200000, MAX_POSTER = 200000, MIN_SEC = 30, MAX_SEC = 60;
 // help.html as it is on main (281d4832). This change must not touch it.
 const HELP_SHA = "e0ea4516f4d03bc856b438d313e06f8c1bcec3c6f98f0dc267d0b4146db7a3a0";
 // The only tips that get a Watch how link, and where each goes. Everything else gets none.
@@ -198,6 +201,28 @@ function tipBehavior(tipSrc, id) {
   return out;
 }
 
+function vttCues(text) {
+  const out = [];
+  function sec(t) { const p = t.split(":").map(Number); return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]; }
+  String(text).replace(/\r/g, "").split(/\n\n+/).forEach(function (block) {
+    const lines = block.split("\n").filter(Boolean);
+    const at = lines.findIndex(function (l) { return l.indexOf("-->") > 0; });
+    if (at < 0) return;
+    const m = lines[at].split("-->").map(function (x) { return x.trim(); });
+    out.push({ start: sec(m[0]), end: sec(m[1]), text: lines.slice(at + 1).join(" ") });
+  });
+  return out;
+}
+// Length of an MP4 from its movie header, without any tool.
+function mp4Seconds(buf) {
+  const i = buf.indexOf("mvhd");
+  if (i < 0) return 0;
+  const v = buf[i + 4];
+  const scale = v === 1 ? buf.readUInt32BE(i + 24) : buf.readUInt32BE(i + 16);
+  const dur = v === 1 ? Number(buf.readBigUInt64BE(i + 28)) : buf.readUInt32BE(i + 20);
+  return scale ? dur / scale : 0;
+}
+
 function rules(files, sink) {
   Object.keys(PAGES).forEach(function (slug) {
     const rel = "watch/" + slug + ".html";
@@ -208,12 +233,34 @@ function rules(files, sink) {
     ok(!!t && t[1] === p.title, rel + " title is the approved title", sink);
     const main = mainOf(html);
     const lines = linesOf(main);
-    const want = [p.title, INTRO, NOTE, "Steps"].concat(p.steps, [BACK]);
+    const hasVideo = VIDEOS.indexOf(slug) >= 0;
+    const want = (hasVideo ? [p.title, INTRO, "Steps"] : [p.title, INTRO, NOTE, "Steps"]).concat(p.steps, [BACK]);
     ok(JSON.stringify(lines) === JSON.stringify(want), rel + " shows exactly the approved words, in order", sink);
     ok(lines.every(function (l) { return APPROVED.indexOf(l) >= 0; }), rel + " has no word outside the approved strings", sink);
-    ok(!/\b(alt|title|aria-label|placeholder|value)\s*=/.test(main), rel + " main has no hidden attribute words", sink);
-    ok(!/<(video|img|iframe|script|source|track)\b/i.test(main), rel + " main has no video or media yet", sink);
-    ok(new RegExp('<p class="watch-note"[^>]*role="status"[^>]*>' + NOTE.replace(/\./g, "\\.") + "</p>").test(main), rel + " shows the video-not-ready note as a status", sink);
+    const vlabel = ' aria-label="' + p.title + '"';
+    ok(!/\b(alt|title|aria-label|placeholder|value|label)\s*=/.test(main.split(vlabel).join("")), rel + " main has no hidden attribute words (the video's name is the title)", sink);
+    if (hasVideo) {
+      const vids = main.match(/<video\b[^>]*>/g) || [];
+      const vtag = vids[0] || "";
+      ok(vids.length === 1 && !/<(img|iframe|script|audio|embed|object)\b/i.test(main), rel + " main has one video and no other media", sink);
+      ok(/\scontrols\b/.test(vtag) && /\splaysinline\b/.test(vtag) && !/autoplay|muted|loop/i.test(vtag), rel + " video has controls and does not play on its own", sink);
+      ok(vtag.indexOf(vlabel) > 0 && vtag.indexOf(' poster="/watch/video/' + slug + '.jpg"') > 0, rel + " video is named by its title and has its poster", sink);
+      ok(main.indexOf('<source src="/watch/video/' + slug + '.mp4" type="video/mp4">') > 0, rel + " video plays /watch/video/" + slug + ".mp4", sink);
+      ok(main.indexOf('<track kind="captions" src="/watch/video/' + slug + '.vtt" srclang="en" default>') > 0, rel + " video has its captions on by default", sink);
+      ok(main.indexOf("watch-note") < 0 && main.indexOf(NOTE) < 0, rel + " no longer shows the not-ready note", sink);
+      const md = files["media:" + slug] || {};
+      ok(md.mp4 > 0 && md.mp4 <= MAX_MP4, rel + " video is under 2.2 MB", sink);
+      ok(md.seconds >= MIN_SEC && md.seconds <= MAX_SEC, rel + " video is 30 to 60 seconds", sink);
+      ok(md.poster > 0 && md.poster <= MAX_POSTER, rel + " poster is under 200 KB", sink);
+      const cues = vttCues(md.vtt || "");
+      ok(JSON.stringify(cues.map(function (c) { return c.text; })) === JSON.stringify([p.title].concat(p.steps)), rel + " captions say the title, then the steps, word for word", sink);
+      ok(cues.length > 0 && cues.every(function (c, i) { return c.end > c.start && (i === 0 || c.start >= cues[i - 1].end - 0.001); }) && cues[cues.length - 1].end <= md.seconds + 0.5, rel + " captions run in order inside the video", sink);
+      const tut = (files.tutorials || {})[slug] || {};
+      ok(tut.title === p.title && JSON.stringify(tut.steps) === JSON.stringify(p.steps), rel + " the recorder speaks the same words as the page", sink);
+    } else {
+      ok(!/<(video|img|iframe|script|source|track)\b/i.test(main), rel + " main has no video or media yet", sink);
+      ok(new RegExp('<p class="watch-note"[^>]*role="status"[^>]*>' + NOTE.replace(/\./g, "\\.") + "</p>").test(main), rel + " shows the video-not-ready note as a status", sink);
+    }
     ok(/<ol\b[^>]*>[\s\S]*<\/ol>/.test(main) && /<h2\b[^>]*>Steps<\/h2>/.test(main), rel + " lists the steps as a numbered list under Steps", sink);
     ok(new RegExp('<a class="edit" href="/desk">' + BACK + "</a>").test(main), rel + " links Back to the desk to /desk", sink);
     ok(!/\b(PASS|FAIL|Probe|Ramp|Switch|Counter|Build lead|SHA|HOLD|Collect)\b/.test(main), rel + " has no internal words", sink);
@@ -265,6 +312,12 @@ function rules(files, sink) {
       ok(JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", "Got it"]) && b.watch === null, "tip " + id + " (no page): no Watch how link", sink);
     }
   });
+  const rec = files["scripts/watch/record.js"] || "";
+  ok(/serviceWorkers: "block"/.test(rec), "the recorder blocks service workers, so no request skips the guard", sink);
+  const readBlock = rec.indexOf('if (m === "GET" || m === "HEAD" || m === "OPTIONS") {');
+  const fakeAt = rec.indexOf('return route.fulfill({ status: 200, contentType: "application/json", headers: { "x-watch-guard": "fake" }');
+  ok(readBlock > 0 && fakeAt > readBlock && rec.split("route.continue()").length === 2 && rec.indexOf("route.continue()") < fakeAt && rec.slice(rec.indexOf("route.continue()"), fakeAt).indexOf("guard.reads++") < 0 || false, "the recorder lets only reads through and fakes every other request", sink);
+  ok(/guard\.passedNonGet\.push/.test(rec) && /x-watch-guard/.test(rec), "the recorder proves no other request got through", sink);
   ok(require("crypto").createHash("sha256").update(files["help.html"] || "").digest("hex") === HELP_SHA, "help.html is byte for byte the same as main", sink);
 
   const css = files["theme.css"] || "";
@@ -296,6 +349,18 @@ function realFiles() {
   Object.keys(PAGES).forEach(function (slug) { files["watch/" + slug + ".html"] = read("watch/" + slug + ".html"); });
   ["aia-tip.js", "theme.css", "vercel.json", ".vercelignore", "package.json", "help.html"].forEach(function (n) { files[n] = read(n); });
   files["api-list"] = fs.readdirSync(path.join(root, "api")).join("\n");
+  files["scripts/watch/record.js"] = read("scripts/watch/record.js");
+  files.tutorials = require("./watch/tutorials");
+  VIDEOS.forEach(function (slug) {
+    const base = path.join(root, "watch", "video", slug);
+    const has = function (ext) { return fs.existsSync(base + ext); };
+    files["media:" + slug] = {
+      mp4: has(".mp4") ? fs.statSync(base + ".mp4").size : 0,
+      seconds: has(".mp4") ? mp4Seconds(fs.readFileSync(base + ".mp4")) : 0,
+      poster: has(".jpg") ? fs.statSync(base + ".jpg").size : 0,
+      vtt: has(".vtt") ? fs.readFileSync(base + ".vtt", "utf8") : ""
+    };
+  });
   return files;
 }
 
@@ -320,10 +385,20 @@ const MUTANTS = [
   ["M21b help.html heading changed", function (f) { f["help.html"] = f["help.html"].replace(/<h1([^>]*)>/, "<h1$1>X"); }],
   ["a step reworded", swap("watch/drop-work.html", "Give it a short title.", "Give it a title.")],
   ["a new line added to a page", swap("watch/drop-file.html", "<h2 id=\"watch-steps-h\">Steps</h2>", "<h2 id=\"watch-steps-h\">Steps</h2><p>New help.</p>")],
-  ["the note removed", swap("watch/draft-pack.html", NOTE, "")],
+  ["the note put back on a video page", swap("watch/draft-pack.html", "<figure class=\"watch-video\">", "<p class=\"watch-note\" id=\"watch-note\" role=\"status\">" + NOTE + "</p><figure class=\"watch-video\">")],
+  ["the video plays on its own", swap("watch/drop-work.html", "<video controls", "<video autoplay controls")],
+  ["the captions track removed", function (f) { f["watch/drop-file.html"] = f["watch/drop-file.html"].replace(/<track[^>]*>/, ""); }],
+  ["the poster removed", swap("watch/drop-work.html", " poster=\"/watch/video/drop-work.jpg\"", "")],
+  ["a caption reworded", function (f) { f["media:drop-work"].vtt = f["media:drop-work"].vtt.replace("Tap Drop it.", "Tap Send."); }],
+  ["a caption added", function (f) { f["media:drop-file"].vtt += "\n99\n00:00:27.000 --> 00:00:27.500\nThanks for watching!\n"; }],
+  ["a video too big", function (f) { f["media:draft-pack"].mp4 = 3000000; }],
+  ["a video too long", function (f) { f["media:draft-pack"].seconds = 75; }],
+  ["the recorder says other words", function (f) { f.tutorials["drop-work"].steps[0] = "Go to Drop."; }],
+  ["the recorder lets writes through", swap("scripts/watch/record.js", "return route.fulfill({ status: 200, contentType: \"application/json\", headers: { \"x-watch-guard\": \"fake\" }", "return route.continue(); route.fulfill({ status: 200, contentType: \"application/json\", headers: { \"x-watch-guard\": \"fake\" }")],
+  ["the recorder lets service workers run", swap("scripts/watch/record.js", "serviceWorkers: \"block\"", "serviceWorkers: \"allow\"")],
   ["the title changed", swap("watch/draft-pack.html", "<title>How to draft a pack</title>", "<title>Draft a pack</title>")],
   ["alt text added", swap("watch/drop-work.html", "<h1>", "<h1 title=\"Hello\">")],
-  ["a video added", swap("watch/drop-work.html", "<h2 id=\"watch-steps-h\">", "<video src=\"/watch/video/x.mp4\"></video><h2 id=\"watch-steps-h\">")],
+  ["a second video added", swap("watch/drop-work.html", "<h2 id=\"watch-steps-h\">", "<video src=\"/watch/video/x.mp4\"></video><h2 id=\"watch-steps-h\">")],
   ["a crew word on a page", swap("watch/drop-work.html", "Open Drop.", "Open Drop. Probe PASS.")],
   ["a relative asset path", swap("watch/drop-work.html", "href=\"/theme.css?v=20261008b\"", "href=\"theme.css?v=20261008b\"")],
   ["the focus ring removed", function (f) { f["watch/drop-file.html"] = f["watch/drop-file.html"].replace(/focus-visible/g, "focus"); }],
