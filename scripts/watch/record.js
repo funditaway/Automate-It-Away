@@ -168,13 +168,29 @@ function fakeAnswer(pathname, body) {
 const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
 
 async function main() {
-  const browser = await chromium.launch({ executablePath: CHROME, args: ["--no-sandbox"] });
+  // Reads are fetched here with redirects off, so Chrome never follows a redirect on its own and unseen.
+  // A redirect to another host is stopped; anything else is handed to the page as it came.
+  async function readThrough(route, q) {
+    const res = await route.fetch({ maxRedirects: 0 });
+    const st = res.status();
+    if (st >= 300 && st < 400 && !LIVE) {
+      let to = "";
+      try { to = new URL(res.headers()["location"] || q.url(), q.url()).hostname; } catch (e) { to = "?"; }
+      if (!sameHost(to, gate.host)) { guard.blockedHosts.push(to); guard.blockedRedirects.push(to); await route.abort("blockedbyclient"); return null; }
+    }
+    return res;
+  }
+  // Second net, in Chrome itself: unless WATCH_ALLOW_LIVE=1, no name except the recorded site's own can be looked up.
+  // A redirect that Chrome follows on its own can then not reach another host by name.
+  const chromeArgs = ["--no-sandbox"];
+  if (!LIVE) chromeArgs.push("--host-resolver-rules=" + require("./gate").resolverRules(gate.host));
+  const browser = await chromium.launch({ executablePath: CHROME, args: chromeArgs });
   const ctx = await browser.newContext({
     viewport: { width: W, height: H }, deviceScaleFactor: SCALE,
     storageState: t.signedOut ? undefined : STATE,
     serviceWorkers: "block"
   });
-  const guard = { intercepted: [], reads: 0, practiceReads: [], passedNonGet: [], blockedHosts: [] };
+  const guard = { intercepted: [], reads: 0, practiceReads: [], passedNonGet: [], blockedHosts: [], blockedRedirects: [] };
   practice.cards = practiceStart(slug);
   await ctx.route("**/*", async function (route) {
     const q = route.request();
@@ -196,14 +212,17 @@ async function main() {
       // Desk AI status: read it for real, then show it as able to draft on screen only.
       if (u.pathname === "/api/status" || u.pathname === "/api/health") {
         guard.practiceReads.push(u.pathname + " (Desk AI shown as on)");
-        const res = await route.fetch();
+        const res = await readThrough(route, q);
+        if (!res) return;
         let h = {};
         try { h = await res.json(); } catch (e) { h = {}; }
         h.automation = Object.assign({}, h.automation, { deskAi: { on: true, note: "A Desk AI can draft." } });
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(h) });
       }
       guard.reads++;
-      return route.continue();
+      const res = await readThrough(route, q);
+      if (!res) return;
+      return route.fulfill({ response: res });
     }
     const u = new URL(q.url());
     let action = "";
