@@ -133,6 +133,13 @@ function fakePage() {
     set innerHTML(html) { this.children = []; this.text = ""; addHtml(this, html); },
     insertAdjacentHTML: function (pos, html) { addHtml(this, html); },
     appendChild: function (c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; },
+    insertBefore: function (c, ref) {
+      if (c.parentNode) c.parentNode.removeChild(c);
+      c.parentNode = this;
+      const at = ref ? this.children.indexOf(ref) : -1;
+      if (at < 0) this.children.push(c); else this.children.splice(at, 0, c);
+      return c;
+    },
     removeChild: function (c) { this.children = this.children.filter(function (x) { return x !== c; }); c.parentNode = null; return c; },
     all: function () { const out = []; (function walk(n) { n.children.forEach(function (c) { out.push(c); walk(c); }); })(this); return out; },
     querySelectorAll: function (sel) { return this.all().filter(function (e) { return matches(e, sel); }); },
@@ -159,6 +166,7 @@ function fakePage() {
   const body = new El("body");
   doc.body = body; doc.documentElement = new El("html"); doc.activeElement = body;
   doc.createElement = function (t) { return new El(t); };
+  doc.getElementById = function (id) { return body.all().filter(function (e) { return e.id === id || e.attrs.id === id; })[0] || null; };
   doc.querySelectorAll = function (sel) { return body.querySelectorAll(sel); };
   doc.querySelector = function (sel) { return body.querySelector(sel); };
   doc.addEventListener = function (t, fn) { (doc.listeners[t] = doc.listeners[t] || []).push(fn); };
@@ -174,6 +182,42 @@ function fakePage() {
 }
 
 // Opens the popup for one tip id and reports what a keyboard or screen-reader person gets.
+// Slice d: tap the ? next to Draft a pack (and, as a control, Draft a pack itself) on a stand-in Create page.
+// Counts every request the page could make. The ? must make none and must not start a draft.
+function packTipTap(tipSrc, cspSrc, which) {
+  const page = fakePage();
+  const counts = { fetch: 0, xhr: 0, beacon: 0 };
+  const store = { aia_ws: "shop", aia_session: "session" };
+  const sandbox = { document: page.doc, location: { pathname: "/create", href: "", search: "" }, innerWidth: 390, innerHeight: 844,
+    addEventListener: function () {}, navigator: { userAgent: "check", sendBeacon: function () { counts.beacon += 1; return true; } },
+    localStorage: { getItem: function (k) { return store[k] || null; }, setItem: function () {} },
+    sessionStorage: { getItem: function () { return null; }, setItem: function () {} }, console: console,
+    fetch: function () { counts.fetch += 1; return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } }); },
+    XMLHttpRequest: function () { counts.xhr += 1; this.open = function () {}; this.send = function () {}; this.setRequestHeader = function () {}; } };
+  sandbox.window = sandbox;
+  const root = new page.El("div"); root.id = "cs";
+  const draft = new page.El("button"); draft.id = "cs-draft"; draft.textContent = "Draft it";
+  const words = new page.El("textarea"); words.id = "cs-words"; words.value = "Answer missed calls and text back";
+  root.appendChild(words); root.appendChild(draft);
+  page.body.appendChild(root);
+  vm.runInNewContext(tipSrc, sandbox, { filename: "aia-tip.js", timeout: 3000 });
+  vm.runInNewContext(cspSrc, sandbox, { filename: "create-speak-pack.js", timeout: 3000 });
+  const out = { counts: counts };
+  const tipBtn = page.body.querySelector("button[data-aia-tip=draft-pack]");
+  const packBtn = page.doc.getElementById("cs-draft-pack");
+  const review = page.doc.getElementById("cs-pack-review");
+  out.found = !!tipBtn && !!packBtn && !!review;
+  if (!out.found) return out;
+  out.reviewHiddenAtStart = review.hidden === true;
+  page.fire(which === "pack" ? packBtn : tipBtn, "click");
+  out.requests = counts.fetch + counts.xhr + counts.beacon;
+  out.popup = !!page.body.querySelector(".aia-tip-pop");
+  out.reviewHidden = review.hidden === true;
+  out.packBtnFree = packBtn.disabled !== true;
+  out.href = sandbox.location.href;
+  return out;
+}
+
 function tipBehavior(tipSrc, id, nowatch) {
   const page = fakePage();
   const sandbox = { document: page.doc, location: { pathname: "/drop", href: "", search: "" }, innerWidth: 390, innerHeight: 844,
@@ -343,6 +387,15 @@ function rules(files, sink) {
   ok(csp.indexOf('make("button", "aia-tip", "", "?")') > 0 && csp.indexOf('setAttribute("data-aia-tip", "draft-pack")') > 0 && csp.indexOf('setAttribute("aria-label", "' + PACK_TIP.label + '")') > 0, "Create puts a ? named More about Draft a pack next to Draft a pack", sink);
   ok(csp.indexOf("row.appendChild(packTip)") > csp.indexOf("row.appendChild(packBtn)") && csp.indexOf("row.appendChild(packBtn)") > 0, "the ? sits right after the Draft a pack button", sink);
   ok(/tipLib\.paint\(\)/.test(csp) && /paint: paintTips/.test(tipSrc), "the ? gets the same icon as every other tip", sink);
+  // Tapping the ? next to Draft a pack only opens the tip: no request, no draft.
+  ok((csp.match(/addEventListener\("click", draftPack\)/g) || []).length === 1 && /packBtn\.addEventListener\("click", draftPack\)/.test(csp) && !/packTip\.(addEventListener|onclick)/.test(csp), "only Draft a pack itself runs a draft; the ? has no draft action", sink);
+  ok(/row\.appendChild\(packTip\)/.test(csp) && !/packBtn\.appendChild\(packTip\)/.test(csp), "the ? is beside Draft a pack, not inside it", sink);
+  let ctl = null, tap = null;
+  try { ctl = packTipTap(tipSrc, csp, "pack"); tap = packTipTap(tipSrc, csp, "tip"); } catch (e) { ctl = { error: e.message }; tap = { error: e.message }; }
+  ok(ctl.found === true && ctl.requests >= 1 && ctl.packBtnFree === false, "stand-in Create: tapping Draft a pack itself does start a draft (the check can see one)", sink);
+  ok(tap.found === true && tap.reviewHiddenAtStart === true && tap.popup === true, "stand-in Create: tapping the ? opens its tip", sink);
+  ok(tap.requests === 0 && tap.counts && tap.counts.fetch === 0 && tap.counts.xhr === 0 && tap.counts.beacon === 0, "stand-in Create: tapping the ? makes no request", sink);
+  ok(tap.reviewHidden === true && tap.packBtnFree === true && tap.href === "", "stand-in Create: tapping the ? starts no draft and goes nowhere", sink);
   const rec = files["scripts/watch/record.js"] || "";
   ok(/serviceWorkers: "block"/.test(rec), "the recorder blocks service workers, so no request skips the guard", sink);
   const readBlock = rec.indexOf('if (m === "GET" || m === "HEAD" || m === "OPTIONS") {');
@@ -449,6 +502,10 @@ function swap(name, from, to) {
   };
 }
 const MUTANTS = [
+  ["the ? also runs Draft a pack", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", draftPack);")],
+  ["the ? sits inside the Draft a pack button", swap("create-speak-pack.js", "row.appendChild(packTip);", "packBtn.appendChild(packTip);")],
+  ["tapping any ? makes a request", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); fetch(\"/api/jobs\");")],
+  ["Draft a pack does nothing when tapped", swap("create-speak-pack.js", "packBtn.addEventListener(\"click\", draftPack);", "")],
   ["the pack tip renamed", swap("create-speak-pack.js", "More about Draft a pack", "More about packs")],
   ["the pack tip button removed", swap("create-speak-pack.js", "row.appendChild(packTip);", "")],
   ["the pack tip words changed", swap("aia-tip.js", "Stop clears the draft.\"", "Stop clears it.\"")],
