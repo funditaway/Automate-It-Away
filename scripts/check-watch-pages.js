@@ -210,8 +210,8 @@ function tipBehavior(tipSrc, id) {
 }
 
 // Numbers of four digits or more that the recorder files may hold: sizes, times, colours, one z-index.
-// A desk code or any other secret number is not on this list, so it fails the check.
-const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000"];
+// 1234 is the made-up code typed in the sign-in video. A desk code or any other secret number is not on this list, so it fails the check.
+const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000", "4000", "1234"];
 const WATCH_SRC = ["build.js", "record.js", "tutorials.js", "voice.js"];
 function bigNumbers(src) { return (src.match(/(?<![\w.])\d{4,}(?![\w])/g) || []); }
 function secretLooking(src) {

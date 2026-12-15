@@ -222,7 +222,6 @@ async function main() {
     if (m !== "GET" && m !== "HEAD" && m !== "OPTIONS") guard.passedNonGet.push("failed? " + m + " " + req.url());
   });
   await ctx.addInitScript(pageSetup, { blur: BLUR, card: CARD_TEXT, secret: SECRET });
-  if (t.signedOut) await ctx.addInitScript(function () { try { localStorage.clear(); } catch (e) {} });
 
   const page = await ctx.newPage();
   // Sharp frames: Chrome's own screencast at full phone pixels.
