@@ -56,6 +56,21 @@ function pageSetup(opts) {
     cardText + "{filter:blur(6px)!important}" +
     "#rec-ring{position:fixed;z-index:2147483647;pointer-events:none;border:4px solid #f59e0b;border-radius:14px;box-shadow:0 0 0 4px rgba(245,158,11,.35);transition:opacity .25s;opacity:0}" +
     "#rec-dot{position:fixed;z-index:2147483647;pointer-events:none;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:rgba(245,158,11,.55);border:3px solid #fff;opacity:0;transform:scale(.6);transition:opacity .2s,transform .2s}";
+  // The blur goes in at document start, before anything is painted, so no frame shows a name unblurred.
+  const blurStyle = document.createElement("style");
+  blurStyle.id = "rec-blur-style";
+  blurStyle.textContent = css;
+  function putStyle() {
+    const root = document.head || document.documentElement;
+    if (!root) return false;
+    root.appendChild(blurStyle);
+    return true;
+  }
+  // At the very first moment the page may have no root yet; wait for it, still before any paint.
+  if (!putStyle()) {
+    const waitRoot = new MutationObserver(function () { if (putStyle()) waitRoot.disconnect(); });
+    waitRoot.observe(document, { childList: true });
+  }
   // Words that name this desk or a person-made pack: wrap them so they blur.
   // The desk owner code is not written here. It is passed in from the environment by the recorder.
   const secret = String(opts.secret || "").replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
@@ -90,20 +105,18 @@ function pageSetup(opts) {
     });
   }
   function boot() {
-    const st = document.createElement("style");
-    st.textContent = css;
-    document.head.appendChild(st);
     const ring = document.createElement("div"); ring.id = "rec-ring";
     const dot = document.createElement("div"); dot.id = "rec-dot";
     document.body.appendChild(ring); document.body.appendChild(dot);
     wrap(document.body);
-    new MutationObserver(function (ms) {
-      ms.forEach(function (m) {
-        if (m.type === "characterData") wrap(m.target.parentElement);
-        else m.addedNodes.forEach(function (a) { if (a.nodeType === 1) wrap(a); else if (a.nodeType === 3) wrap(a.parentElement); });
-      });
-    }).observe(document.body, { childList: true, subtree: true, characterData: true });
   }
+  // Watch for new words from document start, not from DOMContentLoaded.
+  new MutationObserver(function (ms) {
+    ms.forEach(function (m) {
+      if (m.type === "characterData") wrap(m.target.parentElement);
+      else m.addedNodes.forEach(function (a) { if (a.nodeType === 1) wrap(a); else if (a.nodeType === 3) wrap(a.parentElement); });
+    });
+  }).observe(document, { childList: true, subtree: true, characterData: true });
   window.__recRing = function (x, y, w, h, tap) {
     const ring = document.getElementById("rec-ring");
     const dot = document.getElementById("rec-dot");
@@ -140,9 +153,21 @@ function practiceStart(slug) {
   return [practiceCard("Grocery list", "Milk, eggs, and bread for Friday.", "list")];
 }
 
+// A made-up sign-in answer so the clip goes straight to the Queue, like a real sign-in does.
+// It reuses the recorder's own saved session; nothing is sent anywhere.
+const loginAnswer = { value: null };
+function loadLoginAnswer() {
+  const saved = JSON.parse(fs.readFileSync(STATE, "utf8"));
+  const origin = (saved.origins || []).find(function (o) { return BASE.indexOf(o.origin) === 0; }) || { localStorage: [] };
+  const get = function (k) { const it = origin.localStorage.find(function (x) { return x.name === k; }); return it ? it.value : ""; };
+  loginAnswer.value = { ok: true, workspace: { slug: get("aia_ws"), biz: "Your shop", name: "Your shop" },
+    session: { token: get("aia_session") }, you: { role: "owner", name: "" } };
+}
+
 function fakeAnswer(pathname, body) {
   let a = {};
   try { a = JSON.parse(body || "{}"); } catch (e) { a = {}; }
+  if (pathname === "/api/auth" && a.action === "login" && loginAnswer.value) return loginAnswer.value;
   if (pathname === "/api/desks" && a.action === "mine") {
     return { ok: true, owned: [{ slug: "aia", name: "aia", role: "owner", yours: "own" }] };
   }
@@ -177,6 +202,7 @@ async function main() {
   });
   const guard = { intercepted: [], reads: 0, practiceReads: [], passedNonGet: [] };
   practice.cards = practiceStart(slug);
+  if (slug === "sign-in") loadLoginAnswer();
   await ctx.route("**/*", async function (route) {
     const q = route.request();
     const m = q.method();
@@ -402,14 +428,9 @@ ACTIONS["sign-in"] = {
     async function (h) {
       await h.tap(h.page.locator("#door-desk")); await h.sleep(300);
       await h.tap(h.page.locator("#open-queue"));
-      // The faked answer sends the page on to the account screen first; let that finish.
-      await h.page.waitForURL(function (u) { return !/\/login/.test(String(u)); }, { timeout: 4000 }).catch(function () {});
+      // The made-up sign-in answer sends the page straight to the Queue.
+      await h.page.waitForURL(function (u) { return /\/desk/.test(String(u)); }, { timeout: 8000 }).catch(function () {});
       await h.page.waitForLoadState("networkidle").catch(function () {});
-      // That sign-in was faked. Open the Queue with the recorder's own saved session.
-      const saved = JSON.parse(fs.readFileSync(STATE, "utf8"));
-      const origin = (saved.origins || []).find(function (o) { return BASE.indexOf(o.origin) === 0; }) || { localStorage: [] };
-      await h.page.evaluate(function (items) { items.forEach(function (it) { localStorage.setItem(it.name, it.value); }); }, origin.localStorage);
-      await h.page.goto(BASE + "/desk", { waitUntil: "networkidle" }).catch(function () {});
     },
     async function (h) { await h.sleep(300); }
   ]

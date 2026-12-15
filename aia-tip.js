@@ -429,7 +429,8 @@
     var tip = TIPS[id];
     if (!tip) return;
     close();
-    var watch = watchHref(id);
+    // A button marked data-aia-nowatch shows no Watch how (the page is for people who have no desk yet).
+    var watch = btn.hasAttribute("data-aia-nowatch") ? "" : watchHref(id);
     pop = document.createElement("div");
     pop.className = "aia-tip-pop";
     pop.setAttribute("role", "dialog");
