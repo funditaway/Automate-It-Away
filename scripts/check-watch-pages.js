@@ -457,8 +457,10 @@ function runBehavior(files) {
         routed: ev.filter(function (e) { return e.ev === "route"; }).length === 1 && ev.some(function (e) { return e.ev === "route" && e.pattern === "**/*"; }),
         finishedWatch: ev.some(function (e) { return e.ev === "on" && e.name === "requestfinished"; }),
         block: !!ctxEv && ctxEv.opts && ctxEv.opts.serviceWorkers === "block",
-        live: cs[0] === "the live site on purpose", host: cs[1], probes: probes, gotos: gotos, sockets: sockets, init: init || null, net: ev.some(function (e) { return e.ev === "net"; }),
-        guardFile: !!guard && Array.isArray(guard.passedNonGet) && guard.passedNonGet.length === 0 });
+        live: cs[0] === "the live site on purpose", host: cs[1], hostName: new URL(cs[1]).hostname, probes: probes, gotos: gotos, sockets: sockets, init: init || null, net: ev.some(function (e) { return e.ev === "net"; }),
+        guardFile: !!guard && Array.isArray(guard.passedNonGet) && guard.passedNonGet.length === 0,
+        launchArgs: (ev.filter(function (e) { return e.ev === "launch"; })[0] || {}).args || [],
+        blockedRedirects: guard && Array.isArray(guard.blockedRedirects) ? guard.blockedRedirects : null });
       if (cs[0] === "localhost") out.init = init || null;
     });
     // The code must not come out anywhere: not in what the recorder prints, nor in any file it writes.
@@ -520,11 +522,20 @@ function blurRun(init) {
     },
     getElementById: function (id) { let found = null; (function walk(n) { n.children.forEach(function (ch) { if (ch.nodeType === 1) { if (ch.id === id) found = ch; walk(ch); } }); })(html); return found; },
     addEventListener: function () {} };
+  // Places a page script could park or read a value: both storages, the title and cookies. The code may be in none of them.
+  const kept = { local: {}, session: {}, cookies: [], title: "" };
+  function storage(o) {
+    return { setItem: function (k, v) { o[k] = String(v); }, getItem: function (k) { return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null; },
+      removeItem: function (k) { delete o[k]; }, clear: function () { Object.keys(o).forEach(function (k) { delete o[k]; }); }, key: function (i) { return Object.keys(o)[i] || null; } };
+  }
+  Object.defineProperty(doc, "title", { get: function () { return kept.title; }, set: function (v) { kept.title = String(v); } });
+  Object.defineProperty(doc, "cookie", { get: function () { return kept.cookies.join("; "); }, set: function (v) { kept.cookies.push(String(v)); } });
   const p = el("p");
   const t1 = textNode("Your desk code is " + FAKE_CODE + " and stays private");
   const t2 = textNode("Write to me@example.com today");
   p.appendChild(t1); p.appendChild(t2); body.appendChild(p);
-  const box = { document: doc, NodeFilter: { SHOW_TEXT: 4 }, MutationObserver: function () { this.observe = function () {}; }, setTimeout: setTimeout, console: console };
+  const box = { document: doc, NodeFilter: { SHOW_TEXT: 4 }, MutationObserver: function () { this.observe = function () {}; }, setTimeout: setTimeout, console: console,
+    localStorage: storage(kept.local), sessionStorage: storage(kept.session) };
   box.window = box;
   const ctx = vm.createContext(box);
   const fn = vm.runInContext("(" + init.src + ")", ctx);
@@ -546,11 +557,12 @@ function blurRun(init) {
   if (holds(html.attrs, 0)) domLeak = true;
   (function walk(n) { n.children.forEach(function (ch) { if (ch.nodeType !== 1) return; if (holds(ch.attrs, 0) || String(ch.className).indexOf(FAKE_CODE) >= 0 && ch.className.indexOf("rec-blur") < 0 || String(ch.id).indexOf(FAKE_CODE) >= 0 || holds(ch.style, 0)) domLeak = true; walk(ch); }); })(html);
   if (css.indexOf(FAKE_CODE) >= 0) domLeak = true;
+  const storageLeak = holds(kept.local, 0) || holds(kept.session, 0) || holds(kept.cookies, 0) || kept.title.indexOf(FAKE_CODE) >= 0 || String(doc.title).indexOf(FAKE_CODE) >= 0 || String(doc.cookie).indexOf(FAKE_CODE) >= 0;
   const amounts = (css.match(/blur\((\d+(?:\.\d+)?)px\)/g) || []).map(function (x) { return parseFloat(x.slice(5)); });
   return {
     wrapped: texts.filter(function (x) { return x.nodeValue.indexOf(FAKE_CODE) >= 0; }).every(function (x) { return x.parentNode && x.parentNode.className.indexOf("rec-blur") >= 0; }) && texts.some(function (x) { return x.nodeValue.indexOf(FAKE_CODE) >= 0; }),
     emailWrapped: texts.some(function (x) { return x.nodeValue === "me@example.com" && x.parentNode.className.indexOf("rec-blur") >= 0; }),
-    amounts: amounts, css: css, ring: typeof box.__recRing === "function", globalsLeak: globalsLeak, domLeak: domLeak
+    amounts: amounts, css: css, ring: typeof box.__recRing === "function", globalsLeak: globalsLeak, domLeak: domLeak, storageLeak: storageLeak
   };
 }
 
@@ -598,6 +610,10 @@ function netProblems(name, src) {
     if (lit) { if (allowed.indexOf(lit[1]) < 0) bad.push("loads " + lit[1]); }
     else if (!(name === "record.js" && arg === "process.env.PLAYWRIGHT_CORE")) bad.push("loads something by a computed name");
   });
+  // require may only be called by name, with a plain text argument: no alias, no require passed around, no other road to a module.
+  if (/\brequire\b(?!\s*\()/.test(text)) bad.push("require used as a value (an alias, or passed around)");
+  if (/\b(createRequire|mainModule|module\s*\.\s*(require|constructor|children|parent)|process\s*\.\s*(binding|dlopen|mainModule))\b/.test(text)) bad.push("another road to load a module");
+  if (/\bimport\s*\(/.test(text)) bad.push("a dynamic import");
   if (text.indexOf('require("child_process")') >= 0 && text.indexOf('const { execFileSync } = require("child_process");') < 0) bad.push("child_process used for more than execFileSync");
   if (/\bimport\b\s*(\(|[\w{*"'])/.test(text)) bad.push("import");
   if (/\b(XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b/.test(text.replace(/ctx\.routeWebSocket|routeWebSocket/g, ""))) bad.push("a browser network name");
@@ -763,7 +779,7 @@ function rules(files, sink) {
   ok(/serviceWorkers: "block"/.test(rec), "the recorder blocks service workers, so no request skips the guard", sink);
   const readBlock = rec.indexOf('if (m === "GET" || m === "HEAD" || m === "OPTIONS") {');
   const fakeAt = rec.indexOf('return route.fulfill({ status: 200, contentType: "application/json", headers: { "x-watch-guard": "fake" }');
-  ok(readBlock > 0 && fakeAt > readBlock && rec.split("route.continue()").length === 2 && rec.indexOf("route.continue()") < fakeAt && rec.slice(rec.indexOf("route.continue()"), fakeAt).indexOf("guard.reads++") < 0 || false, "the recorder lets only reads through and fakes every other request", sink);
+  ok(readBlock > 0 && fakeAt > readBlock && !/route\.continue\(/.test(rec) && rec.split("route.fetch({ maxRedirects: 0 })").length === 2 && /route\.fulfill\(\{ response: res \}\)/.test(rec) && rec.indexOf("route.fulfill({ response: res })") > readBlock && rec.indexOf("route.fulfill({ response: res })") < fakeAt, "the recorder reads every page itself with redirects off and never hands a read to Chrome with route.continue()", sink);
   ok(/guard\.passedNonGet\.push/.test(rec) && /x-watch-guard/.test(rec), "the recorder proves no other request got through", sink);
   // The recorder is safe to keep in a public repo: no secret in it, no host default, writes always stopped, private words blurred.
   const watchSrc = {};
@@ -798,6 +814,13 @@ function rules(files, sink) {
   const afterLoose = probe.doc.activeElement;
   placed.focus();
   ok(afterLoose === probe.body && probe.doc.activeElement === placed, "the stand-in page gives focus only to a node that is in the page", sink);
+  // sameHost compares whole cleaned names: nothing that merely ends or starts like the host, and localhost is not 127.0.0.1.
+  let gm = null;
+  try { const mod = { exports: {} }; new Function("module", "exports", "require", files["scripts/watch/gate.js"] || "")(mod, mod.exports, require); gm = mod.exports; } catch (e) { gm = null; }
+  const same = function (a, b) { try { return gm.sameHost(a, b); } catch (e) { return "threw"; } };
+  ok(!!gm && [["localhost", "localhost"], ["LOCALHOST", "localhost"], ["localhost.", "localhost"], ["localhost%2E", "localhost"], ["127.0.0.1", "127.0.0.1"], ["127.0.0.1.", "127.0.0.1"]].every(function (p) { return same(p[0], p[1]) === true; }), "sameHost says yes to the same name in capitals, with a trailing dot or with %2E", sink);
+  ok(!!gm && [["evil-localhost", "localhost"], ["localhost.evil.com", "localhost"], ["xlocalhost", "localhost"], ["127.0.0.1.evil.com", "127.0.0.1"], ["x127.0.0.1", "127.0.0.1"], ["localhost", "127.0.0.1"], ["127.0.0.1", "localhost"], ["", "localhost"], ["localhost", ""], ["www.automateitaway.com", "localhost"]].every(function (p) { return same(p[0], p[1]) === false; }), "sameHost says no to a name that only ends or starts like the host, to localhost vs 127.0.0.1, and to empty names", sink);
+  ok(!!gm && gm.resolverRules("127.0.0.1") === "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" && gm.resolverRules("localhost") === "MAP * ~NOTFOUND, EXCLUDE localhost", "Chrome's name rule shuts every name except the recorded host", sink);
   const bh = behavior(files);
   ok(!bh.error, "the stand-in browser run worked" + (bh.error ? ": " + bh.error : ""), sink);
   GATE_CASES.forEach(function (cs) {
@@ -810,16 +833,23 @@ function rules(files, sink) {
     ok(a.finishedWatch && a.block, "the second net and the service-worker block are on for " + a.name, sink);
     const base = a.probes.filter(function (q) { return q.group === ""; }), other = a.probes.filter(function (q) { return q.group === "other"; }), mine = a.probes.filter(function (q) { return q.group === "own"; });
     ok(base.length === 7 && base.filter(function (q) { return q.method !== "GET"; }).length === 5 && base.every(function (q) { return q.method === "GET" || (q.fulfilled && q.mark === "fake" && !q.continued && !q.fetched); }), "the guard answers every POST, PUT, PATCH and DELETE with a fake and lets none through (" + a.name + ")", sink);
-    ok(base.filter(function (q) { return q.method === "GET" && q.path === "/desk"; }).every(function (q) { return q.continued && !q.fulfilled; }) && base.filter(function (q) { return q.path === "/api/jobs" && q.method === "GET"; }).every(function (q) { return q.fulfilled && !q.continued; }), "reads go through and card reads are answered with practice cards (" + a.name + ")", sink);
-    ok(other.length === 5 && mine.length === 1 && mine.every(function (q) { return q.continued && !q.aborted; }), "the guard treats the site being recorded as its own, whatever the port (" + a.name + ")", sink);
+    ok(base.filter(function (q) { return q.method === "GET" && q.path === "/desk"; }).every(function (q) { return q.fetched && q.fulfilled && q.fromResponse && !q.continued && q.maxRedirects === 0; }) && base.filter(function (q) { return q.path === "/api/jobs" && q.method === "GET"; }).every(function (q) { return q.fulfilled && !q.continued; }), "reads go through and card reads are answered with practice cards (" + a.name + ")", sink);
+    ok(other.length === 5 && mine.length === 1 && mine.every(function (q) { return q.fetched && q.fulfilled && !q.continued && !q.aborted; }), "the guard treats the site being recorded as its own, whatever the port (" + a.name + ")", sink);
     if (!a.live) {
       // Reads to any other host (prod, prod with a dot, a raw IP, another site, redirects land here too) are stopped; writes are faked.
       ok(other.filter(function (q) { return q.method !== "POST"; }).length === 4 && other.filter(function (q) { return q.method !== "POST"; }).every(function (q) { return q.aborted && !q.continued && !q.fetched && !q.fulfilled; }), "a read to any other host is stopped, so a redirect to prod cannot be followed (" + a.name + ")", sink);
       ok(other.filter(function (q) { return q.method === "POST"; }).every(function (q) { return q.fulfilled && q.mark === "fake" && !q.continued; }), "a write to another host gets a fake and goes nowhere (" + a.name + ")", sink);
+      // A read is always fetched here with redirects off. A redirect to anywhere but the recorded site (by name, dot, IP, //host, garbage, or a look-alike name) is stopped.
+      const rOther = a.probes.filter(function (q) { return q.group === "redir-other"; }), rOwn = a.probes.filter(function (q) { return q.group === "redir-own"; });
+      ok(rOther.length === 6 && rOther.every(function (q) { return q.fetched && q.maxRedirects === 0 && q.aborted && !q.fulfilled && !q.continued; }), "a redirect from the recorded site to prod, prod with a dot, an IP, //host, garbage or a look-alike name is stopped, not handed to Chrome (" + a.name + ")", sink);
+      ok(rOwn.length === 2 && rOwn.every(function (q) { return q.fetched && q.maxRedirects === 0 && q.fulfilled && !q.aborted && !q.continued; }), "a redirect inside the recorded site, or a reply with no Location, is passed on as it came (" + a.name + ")", sink);
+      ok(Array.isArray(a.blockedRedirects) && a.blockedRedirects.length === 6, "guard.json records each blocked redirect (" + a.name + ")", sink);
+      ok(a.launchArgs.indexOf("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE " + a.hostName) >= 0 && a.launchArgs.indexOf("--no-sandbox") >= 0, "Chrome is launched with every name shut except the recorded site (" + a.name + ")", sink);
       ok(a.sockets.length === 3 && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) !== 0; }).every(function (s) { return s.closed && !s.connected; }) && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) === 0; }).length === 1 && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) === 0; }).every(function (s) { return s.connected && !s.closed; }), "web sockets to another host are closed, and the site's own are let through (" + a.name + ")", sink);
-      ok(a.gotos.length >= 1 && a.gotos.every(function (g) { return g.continued && !g.aborted && g.url.indexOf(a.host) === 0; }), "every page.goto stays on the site being recorded, including the ones inside nav() (" + a.name + ")", sink);
+      ok(a.gotos.length >= 1 && a.gotos.every(function (g) { return g.passed && !g.continued && !g.aborted && g.url.indexOf(a.host) === 0; }), "every page.goto stays on the site being recorded, including the ones inside nav() (" + a.name + ")", sink);
     }
     ok(a.guardFile, "guard.json is written and shows nothing passed (" + a.name + ")", sink);
+    if (a.live) ok(!a.launchArgs.some(function (x) { return /host-resolver-rules/.test(x); }), "with WATCH_ALLOW_LIVE=1 on purpose the name lookup is left alone (" + a.name + ")", sink);
     ok(!a.net, "the recorder sends nothing from node itself (" + a.name + ")", sink);
   });
   bh.sinks.forEach(function (s) { ok(s.leaked === false && (s.count === undefined || s.count > 0), "the desk code never reaches " + s.name, sink); });
@@ -831,6 +861,7 @@ function rules(files, sink) {
   ok(!!br && br.amounts && br.amounts.length >= 2 && br.amounts.every(function (a) { return a > 0; }), "every blur is above 0px", sink);
   ok(!!br && !!init && init.arg.blur.every(function (sel) { return br.css.indexOf(sel) >= 0; }) && br.css.indexOf(String(init.arg.card)) >= 0, "every spot in the blur list and the card text are in the blur rule", sink);
   ok(!!br && br.globalsLeak === false && br.domLeak === false, "the page never holds the desk code: not on window, not in any attribute, class, id or style (only in the blur pattern)", sink);
+  ok(!!br && br.storageLeak === false, "the page never holds the desk code in localStorage, sessionStorage, document.title or a cookie", sink);
   ok(!!br && br.wrapped === true && br.emailWrapped === true && br.ring === true, "the blur script wraps the code and emails in a blur span", sink);
   ok(rec.split('m === "GET" || m === "HEAD" || m === "OPTIONS"').length === 3 && !/\bm\s*!==?\s*"(POST|PUT|PATCH|DELETE)"/.test(rec), "the recorder treats only GET, HEAD and OPTIONS as reads", sink);
   ok(!/\b(?:ctx|context|page|browser)\.request\b/.test(rec) && !/require\(["'](?:https?|net|tls|node-fetch|undici|axios)["']\)/.test(rec) && rec.split("fetch(").length === 2 && rec.indexOf("route.fetch(") > 0, "the recorder sends nothing from node itself (only the one live Desk AI status read through the route)", sink);
@@ -1070,6 +1101,31 @@ const MUTANTS = [
   ["the code is put in an attribute", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; document.documentElement.setAttribute(\"data-c\", opts.secret);")],
   ["the code is put in the style text", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card + \" /* \" + opts.secret + \" */\";")],
 
+  ["reads go to Chrome with route.continue()", swap("scripts/watch/record.js", "const res = await readThrough(route, q);\n      if (!res) return;\n      return route.fulfill({ response: res });", "return route.continue();")],
+  ["the name lookup is not shut in Chrome", swap("scripts/watch/record.js", "if (!LIVE) chromeArgs.push(\"--host-resolver-rules=\" + require(\"./gate\").resolverRules(gate.host));", "")],
+  ["the name lookup is shut for the wrong host", swap("scripts/watch/record.js", "resolverRules(gate.host)", "resolverRules(\"www.automateitaway.com\")")],
+  ["the Location of a redirect is not checked", swap("scripts/watch/record.js", "if (st >= 300 && st < 400 && !LIVE) {", "if (false) {")],
+  ["redirects are followed by the fetch", swap("scripts/watch/record.js", "route.fetch({ maxRedirects: 0 })", "route.fetch()")],
+  ["the Desk AI status read follows redirects", swap("scripts/watch/record.js", "const res = await readThrough(route, q);\n        if (!res) return;\n        let h = {};", "const res = await route.fetch();\n        let h = {};")],
+  ["a blocked redirect is not recorded", swap("scripts/watch/record.js", "guard.blockedRedirects.push(to); ", "")],
+  ["the redirect host is matched by its ending", swap("scripts/watch/record.js", "if (!sameHost(to, gate.host)) {", "if (to.slice(-gate.host.length) !== gate.host) {")],
+  ["a redirect with a garbage Location is let through", swap("scripts/watch/record.js", "to = \"?\"; }", "to = gate.host; }")],
+  ["a 3xx from the site is blocked even when it stays on the site", swap("scripts/watch/record.js", "if (!sameHost(to, gate.host)) {", "if (true) {")],
+  ["sameHost matches by the end of the name", swap("scripts/watch/gate.js", "return !!host && cleanHost(name) === host;", "return !!host && cleanHost(name).slice(-host.length) === host;")],
+  ["sameHost matches by the start of the name", swap("scripts/watch/gate.js", "return !!host && cleanHost(name) === host;", "return !!host && cleanHost(name).indexOf(host) === 0;")],
+  ["sameHost treats localhost and 127.0.0.1 as one", swap("scripts/watch/gate.js", "return !!host && cleanHost(name) === host;", "return !!host && cleanHost(name).replace(\"localhost\", \"127.0.0.1\") === host.replace(\"localhost\", \"127.0.0.1\");")],
+  ["the Chrome name rule has no EXCLUDE", swap("scripts/watch/gate.js", "return \"MAP * ~NOTFOUND, EXCLUDE \" + host;", "return \"MAP * ~NOTFOUND\";")],
+  ["the code goes to localStorage", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; try { localStorage.setItem(\"k\", opts.secret); } catch (e) {}")],
+  ["the code goes to sessionStorage", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; try { sessionStorage.setItem(\"k\", opts.secret); } catch (e) {}")],
+  ["the code goes to a property of localStorage", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; try { localStorage.k = opts.secret; } catch (e) {}")],
+  ["the code goes to document.title", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; document.title = \"x \" + opts.secret;")],
+  ["the code goes to a cookie", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; document.cookie = \"c=\" + opts.secret;")],
+  ["network: require through an alias (build.js)", function (f) { f["scripts/watch/build.js"] += "\nconst q = require; const h = q(\"ht\" + \"tp\");\n"; }],
+  ["network: require passed around (voice.js)", function (f) { f["scripts/watch/voice.js"] += "\n[require].forEach(function (r) { r(\"https\"); });\n"; }],
+  ["network: require through module (tutorials.js)", function (f) { f["scripts/watch/tutorials.js"] += "\nmodule.require(\"https\");\n"; }],
+  ["network: createRequire (gate.js)", function (f) { f["scripts/watch/gate.js"] += "\nconst mk = process.mainModule.require;\n"; }],
+  ["network: dynamic import with spacing (build.js)", function (f) { f["scripts/watch/build.js"] += "\nimport (\"node:https\");\n"; }],
+  ["network: require with a built name (voice.js)", function (f) { f["scripts/watch/voice.js"] += "\nrequire(\"ht\" + \"tp\");\n"; }],
   ["the live-site refusal removed", swap("scripts/watch/gate.js", "HERE.indexOf(host) < 0", "false")],
   ["any WATCH_ALLOW_LIVE value goes", swap("scripts/watch/gate.js", "env.WATCH_ALLOW_LIVE === \"1\"", "!!env.WATCH_ALLOW_LIVE")],
   ["the trailing dot is no longer stripped", swap("scripts/watch/gate.js", ".replace(/\\.+$/, \"\")", "")],
