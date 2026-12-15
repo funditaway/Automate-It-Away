@@ -8,6 +8,9 @@ require("./_env-guard");
 //  2. A repeat Yes on a card that already went (status out, or shipped) returns that card as it is: 200,
 //     the same job, no new "next" card, no second dispatch. The first Yes and a Yes after a rule hold
 //     (held, then confirm) still work. A reply on a live card still works.
+//  3. A Kill is final for every seat and every move: Needs a hand, Done and Carry on a killed card answer the
+//     same 409, staff included. Taps at the same time settle once: Kill and Yes together, the Kill wins; two
+//     or five Yes taps together (and through a live hook) make one next card and one send.
 // No new words, no new store, key or env. Collect stays on HOLD: no money row, charged false.
 // Fake keys and a stubbed fetch only.
 // Usage: node scripts/check-settled-stays-settled.js
@@ -73,6 +76,7 @@ async function behavior() {
     const c = await call(jobs, H, { action: "capture", title: title, notes: title + " please", kind: "task" });
     return c.body && c.body.job && c.body.job.id;
   }
+  function whole(id) { return JSON.stringify(stored(id)); }
   function refused(r) { return !!r && r.statusCode >= 400 && !!r.body && r.body.ok === false; }
   function snap(id) {
     const j = stored(id);
@@ -111,9 +115,11 @@ async function behavior() {
   if (refused(rd)) check("words", rd.body.error === STAYS, "that refusal says exactly the desk's own words, got " + JSON.stringify(rd.body.error));
   check("replyDoneStatus", stored(d).status === "shipped" && snap(d) === dBefore, "the finished card is untouched by the reply: status shipped, nothing written");
   const f1 = fetches;
-  const yd = await call(jobs, H, { action: "ship", id: d, amount: 0, confirm: true });
+  const dWhole = whole(d);
+  const yd = await call(jobs, H, { action: "ship", id: d, amount: 0, confirm: true, title: "Renamed by a repeat Yes" });
   check("yesOnceDone", yd.statusCode === 200 && yd.body && yd.body.ok === true && yd.body.job && yd.body.job.id === d && !yd.body.nextJob, "a repeat Yes on a finished card returns that card, no next card (" + yd.statusCode + ")");
   check("yesOnceDone", mine().length === cardsDone && snap(d) === dBefore && fetches === f1, "a repeat Yes on a finished card makes no card, no dispatch, and writes nothing");
+  check("yesOnceDone", whole(d) === dWhole, "a repeat Yes carrying a new title leaves the finished card byte for byte the same");
 
   // ---- Yes runs once ----
   const before = mine().length;
@@ -124,12 +130,14 @@ async function behavior() {
   const afterFirst = mine().length;
   check("liveYes", y1.statusCode === 200 && y1.body && y1.body.ok === true && stored(y).status === "out" && afterFirst === afterCapture + 1 && !!y1.body.nextJob, "the first Yes still works: 200, status out, exactly one next card (" + y1.statusCode + " " + stored(y).status + " cards " + (afterFirst - afterCapture) + ")");
   const ySnap = snap(y);
+  const yWhole = whole(y);
   const f2 = fetches;
-  const y2 = await call(jobs, H, { action: "ship", id: y, amount: 0, confirm: true });
+  const y2 = await call(jobs, H, { action: "ship", id: y, amount: 0, confirm: true, title: "Renamed by a repeat Yes" });
   const y3 = await call(jobs, H, { action: "ship", id: y, amount: 0, confirm: true });
   check("yesOnce", mine().length === afterFirst, "a second and third Yes make no new cards, jobs stay at " + afterFirst + ", got " + mine().length);
   check("yesOnce", y2.statusCode === 200 && y2.body && y2.body.ok === true && y2.body.job && y2.body.job.id === y && !y2.body.nextJob && y3.statusCode === 200, "a repeat Yes returns the same card as it is, no nextJob (" + y2.statusCode + ", " + y3.statusCode + ")");
   check("yesOnce", snap(y) === ySnap && fetches === f2, "a repeat Yes writes nothing and fires nothing (log, talk, dispatch, whoTapped unchanged)");
+  check("yesOnce", whole(y) === yWhole, "a repeat Yes carrying a new title leaves the card that is out byte for byte the same");
 
   // ---- Live cards still work ----
   const w = await card("Draft the notice");
@@ -163,6 +171,130 @@ async function behavior() {
   check("yesOnce", goneAgain.statusCode === 200 && stored(gone).status === "out", "a card that already went stays out when an owner rule is added and Yes is tapped again (" + goneAgain.statusCode + " " + stored(gone).status + ")");
   shop.rules = [{ id: "r1", text: "Draft the next step.", when: "do", then: "draft" }];
 
+
+  // ---- Round 2: a Kill is final for every seat and every move, and taps at the same time settle once ----
+  const staffPin = "7390";
+  shop.people.push({ id: "p_staff_settled", name: "Lee", role: "employee", pin: lib.hashPin(staffPin), createdAt: new Date().toISOString() });
+  const S = { "x-workspace": slug, "x-pin": staffPin };
+  shop.rules = [{ id: "r1", text: "Draft the next step.", when: "do", then: "draft" }];
+  // A Yes that carries a field leaves a killed card byte for byte as it was.
+  const kf = whole(k);
+  const ykf = await call(jobs, H, { action: "ship", id: k, amount: 0, confirm: true, title: "Send it anyway" });
+  check("yesKilled", refused(ykf) && whole(k) === kf, "a Yes carrying a new title on a killed card is refused and the stored card is byte for byte the same (" + ykf.statusCode + ")");
+  // Staff hand, then the owner's Yes.
+  const kh = await card("Staff hand card");
+  await call(jobs, H, { action: "kill", id: kh, confirm: true });
+  const khBefore = whole(kh);
+  const khCards = mine().length;
+  const sh = await call(jobs, S, { action: "hand", id: kh, text: "needs a hand" });
+  check("handKilled", refused(sh) && stored(kh).status === "killed" && whole(kh) === khBefore, "a staff Needs a hand on a killed card is refused and the card stays killed, untouched (" + sh.statusCode + " " + stored(kh).status + ")");
+  if (refused(sh)) check("code", sh.statusCode === 409 && sh.body.error === STAYS, "that refusal is exactly 409 with the desk's own words, got " + sh.statusCode + " " + JSON.stringify(sh.body.error));
+  const oh = await call(jobs, H, { action: "hand", id: kh });
+  check("handKilled", refused(oh) && stored(kh).status === "killed", "the owner's Needs a hand on a killed card is refused too (" + oh.statusCode + ")");
+  const ohy = await call(jobs, H, { action: "ship", id: kh, amount: 0, confirm: true });
+  check("handKilled", ohy.statusCode === 409 && stored(kh).status === "killed" && mine().length === khCards && !stored(kh).dispatch && whole(kh) === khBefore, "after the refused hand the owner's Yes is still 409: no next card, nothing sent (" + ohy.statusCode + " " + stored(kh).status + ")");
+  // Done and Carry on a killed card.
+  const kd = await card("Done on killed card");
+  await call(jobs, H, { action: "kill", id: kd, confirm: true });
+  const kdBefore = whole(kd);
+  const dk = await call(jobs, H, { action: "done", id: kd });
+  check("doneKilled", refused(dk) && stored(kd).status === "killed" && !stored(kd).doneAt && whole(kd) === kdBefore, "Done on a killed card is refused and the kill is not overwritten (" + dk.statusCode + " " + stored(kd).status + ")");
+  if (refused(dk)) check("code", dk.statusCode === 409 && dk.body.error === STAYS, "the Done refusal is exactly 409 with the desk's own words, got " + dk.statusCode);
+  const kc = await card("Carry on killed card");
+  await call(jobs, H, { action: "kill", id: kc, confirm: true });
+  const kcBefore = whole(kc);
+  const ck = await call(jobs, H, { action: "carry", id: kc, text: "did it by hand" });
+  check("carryKilled", refused(ck) && stored(kc).status === "killed" && !stored(kc).carried && whole(kc) === kcBefore, "Carry on a killed card is refused and the kill is not overwritten (" + ck.statusCode + " " + stored(kc).status + ")");
+  if (refused(ck)) check("code", ck.statusCode === 409 && ck.body.error === STAYS, "the Carry refusal is exactly 409 with the desk's own words, got " + ck.statusCode);
+  // A staff seat on a killed card (reply and Yes).
+  const ks = await card("Staff on killed card");
+  await call(jobs, H, { action: "kill", id: ks, confirm: true });
+  const ksBefore = whole(ks);
+  const ksCards = mine().length;
+  const sr = await call(jobs, S, { action: "reply", id: ks, text: "reopen it" });
+  const sy = await call(jobs, S, { action: "ship", id: ks, amount: 0, confirm: true });
+  check("staffKilled", sr.statusCode === 409 && sr.body && sr.body.error === STAYS && sy.statusCode === 409 && sy.body && sy.body.error === STAYS, "a staff reply and a staff Yes on a killed card are both 409 with the desk's own words (" + sr.statusCode + ", " + sy.statusCode + ")");
+  check("staffKilled", stored(ks).status === "killed" && whole(ks) === ksBefore && mine().length === ksCards, "the staff taps leave the killed card untouched and make no card");
+  // Moves on a live card still work.
+  const lh = await card("Hand on a card that is out");
+  await call(jobs, H, { action: "ship", id: lh, amount: 0, confirm: true });
+  const lhh = await call(jobs, S, { action: "hand", id: lh, text: "stuck" });
+  check("liveHand", lhh.statusCode === 200 && stored(lh).status === "exception", "Needs a hand on a card that is out still works (" + lhh.statusCode + " " + stored(lh).status + ")");
+  const ldd = await call(jobs, H, { action: "done", id: lh });
+  check("liveHand", ldd.statusCode === 200 && stored(lh).status === "shipped", "then Done on that card that needs a hand still works (" + ldd.statusCode + " " + stored(lh).status + ")");
+  const lc = await card("Carry on a live card");
+  const lcc = await call(jobs, H, { action: "carry", id: lc, text: "did it" });
+  check("liveHand", lcc.statusCode === 200 && stored(lc).status === "shipped", "Carry on a live card still works (" + lcc.statusCode + " " + stored(lc).status + ")");
+  // A live card that went, then needs a hand, can be sent again by the owner's Yes.
+  const ya = await card("Yes after a hand");
+  await call(jobs, H, { action: "ship", id: ya, amount: 0, confirm: true });
+  await call(jobs, S, { action: "hand", id: ya, text: "bounced" });
+  const yaCards = mine().length;
+  const ya2 = await call(jobs, H, { action: "ship", id: ya, amount: 0, confirm: true });
+  check("yesAfterHand", ya2.statusCode === 200 && !!ya2.body.nextJob && stored(ya).status === "out" && mine().length === yaCards + 1, "after Needs a hand on a card that went, the owner's Yes sends it again (" + ya2.statusCode + " " + stored(ya).status + ")");
+  // Two and five Yes taps at the same time make exactly one next card.
+  for (const n of [2, 5]) {
+    const p = await card("Parallel Yes x" + n);
+    const c0 = mine().length;
+    const rs = await Promise.all(Array.from({ length: n }, function () { return call(jobs, H, { action: "ship", id: p, amount: 0, confirm: true }); }));
+    const made = mine().length - c0;
+    check("raceYes", made === 1 && rs.every(function (r) { return r.statusCode === 200 && r.body && r.body.ok === true; }) && rs.filter(function (r) { return !!r.body.nextJob; }).length === 1 && stored(p).status === "out", n + " Yes taps at once: all 200, exactly one next card and one nextJob, got " + made + " cards (" + rs.map(function (r) { return r.statusCode; }).join(",") + ")");
+  }
+  // Same through a live webhook pipe, where the Yes waits on the send.
+  const realFetch = global.fetch;
+  let hookSends = 0;
+  global.fetch = function () { hookSends += 1; return new Promise(function (ok) { setTimeout(function () { ok({ status: 200, ok: true, json: async function () { return {}; }, text: async function () { return ""; } }); }, 30); }); };
+  lib.mem.connections.push({ id: "c_settled_hook", workspace: slug, provider: "webhook", label: "Hook", hook: "https://hook.example.test/settled", live: true });
+  const ph = await card("Parallel Yes through a hook");
+  const ch0 = mine().length;
+  const rh = await Promise.all([1, 2, 3].map(function () { return call(jobs, H, { action: "ship", id: ph, amount: 0, confirm: true, provider: "webhook" }); }));
+  check("raceYesHook", mine().length - ch0 === 1 && hookSends === 1 && rh.every(function (r) { return r.statusCode === 200; }) && stored(ph).status === "shipped", "3 Yes taps at once through a webhook: one send, one next card, all 200, got " + hookSends + " sends, " + (mine().length - ch0) + " cards (" + rh.map(function (r) { return r.statusCode; }).join(",") + ")");
+  const ph2 = await card("Yes again after a hook send");
+  await call(jobs, H, { action: "ship", id: ph2, amount: 0, confirm: true, provider: "webhook" });
+  const sendsAfter = hookSends;
+  const ph2b = await call(jobs, H, { action: "ship", id: ph2, amount: 0, confirm: true, provider: "webhook" });
+  check("raceYesHook", ph2b.statusCode === 200 && hookSends === sendsAfter, "a Yes after a hook send has finished sends nothing more (" + ph2b.statusCode + ")");
+  // A hook send that throws does not leave the card stuck: the next Yes still sends.
+  global.fetch = function () { hookSends += 1; return Promise.reject(new Error("hook down")); };
+  const pt = await card("Hook down then up");
+  const sendsT = hookSends;
+  let threw = false;
+  try { await call(jobs, H, { action: "ship", id: pt, amount: 0, confirm: true, provider: "webhook" }); } catch (e) { threw = true; }
+  global.fetch = function () { hookSends += 1; return Promise.resolve({ status: 200, ok: true, json: async function () { return {}; }, text: async function () { return ""; } }); };
+  const pt2 = await call(jobs, H, { action: "ship", id: pt, amount: 0, confirm: true, provider: "webhook" });
+  check("hookRetry", hookSends === sendsT + 2 && pt2.statusCode === 200 && stored(pt).status === "shipped", "after a hook send that failed (" + (threw ? "threw" : "answered") + "), the next Yes sends again and the card goes (" + pt2.statusCode + " " + stored(pt).status + ", sends " + (hookSends - sendsT) + ")");
+  lib.mem.connections = lib.mem.connections.filter(function (c) { return c.id !== "c_settled_hook"; });
+  global.fetch = realFetch;
+  // Kill and Yes at the same time: the Kill wins, in either order.
+  for (const order of ["yes-first", "kill-first"]) {
+    const r = await card("Kill and Yes " + order);
+    const c0 = mine().length;
+    const f0r = fetches;
+    const yesCall = function () { return call(jobs, H, { action: "ship", id: r, amount: 0, confirm: true }); };
+    const killCall = function () { return call(jobs, H, { action: "kill", id: r, confirm: true }); };
+    const got = order === "yes-first" ? await Promise.all([yesCall(), killCall()]) : (await Promise.all([killCall(), yesCall()])).reverse();
+    const yes = got[0], kill = got[1];
+    check("raceKill", kill.statusCode === 200 && yes.statusCode === 409 && yes.body && yes.body.error === STAYS, order + ": the Kill answers 200 and the Yes is refused 409 with the desk's own words (kill " + kill.statusCode + ", yes " + yes.statusCode + ")");
+    check("raceKill", stored(r).status === "killed" && mine().length === c0 && !stored(r).dispatch && fetches === f0r, order + ": the card ends killed, no next card, nothing sent (" + stored(r).status + ", cards +" + (mine().length - c0) + ")");
+  }
+  // A staff seat on a money-wait card: held, never sent by staff, and the owner's confirm still sends it.
+  shop.rules = [{ id: "r2", text: "Wait for the owner over $50.", when: "do", then: "wait" }];
+  const mw = await card("Pay the roofer");
+  const s1 = await call(jobs, S, { action: "ship", id: mw, amount: 400 });
+  const mwCards = mine().length;
+  const s2 = await call(jobs, S, { action: "ship", id: mw, amount: 400, confirm: true });
+  check("staffHeld", s1.statusCode === 409 && s2.statusCode === 403 && stored(mw).status === "held" && mine().length === mwCards && !stored(mw).dispatch, "a staff Yes on a money-wait card is held, and a staff confirm is 403: still held, no next card, nothing sent (" + s1.statusCode + ", " + s2.statusCode + " " + stored(mw).status + ")");
+  // A reply on a held card is not a reply on a stopped card.
+  const mr = await card("Pay the glazier");
+  await call(jobs, H, { action: "ship", id: mr, amount: 400 });
+  const hr = await call(jobs, S, { action: "reply", id: mr, text: "the invoice is attached" });
+  const hro = await call(jobs, H, { action: "reply", id: mr, text: "ok, looking" });
+  check("heldReply", hr.statusCode === 200 && hr.body && hr.body.ok === true && hro.statusCode === 200 && stored(mr).status === "held", "a staff and an owner reply on a held card still work: 200, still held (" + hr.statusCode + ", " + hro.statusCode + " " + stored(mr).status + ")");
+  const o1Cards = mine().length;
+  const o1 = await call(jobs, H, { action: "ship", id: mw, amount: 400, confirm: true });
+  check("staffHeld", o1.statusCode === 200 && stored(mw).status === "out" && mine().length === o1Cards, "then the owner's confirm sends it ($50 wait rule only, so no next card) (" + o1.statusCode + " " + stored(mw).status + ")");
+  shop.rules = [{ id: "r1", text: "Draft the next step.", when: "do", then: "draft" }];
+
   // ---- Collect HOLD, no new words ----
   check("collect", JSON.stringify(lib.mem.money) === money0 && lib.mem.money.length === 0, "no money row written by any Yes, reply or refusal");
   check("collect", mine().every(function (j) { return j.charged !== true; }), "no card is charged");
@@ -175,27 +307,55 @@ async function behavior() {
 // ---- Mutants: each is one edit to api/jobs.js ----
 const J = "api/jobs.js";
 const REPLY_GUARD = '      if (job.status === "killed" || job.status === "shipped") return res.status(409).json({ ok: false, error: STAYS, job });\n';
-const SHIP_KILLED = '      if (!actorBlocked(person) && job.status === "killed") return res.status(409).json({ ok: false, error: STAYS, job });\n';
+const SHIP_KILLED = '      if (!actorBlocked(person) && stopped(job)) return res.status(409).json({ ok: false, error: STAYS, job });\n';
+const GUARD = '      if (stopped(job)) return res.status(409).json({ ok: false, error: STAYS, job });\n';
+const TAP_DONE = '"Desk AIs never Yes. A person taps Done.", never: ais.NEVER.slice(), job });\n';
+const HAND_AT = '    if (action === "hand") {\n';
+const DONE_AT = '    if (action === "done") {\n      if (actorBlocked(person)) return res.status(403).json({ ok: false, error: ' + TAP_DONE;
+const CARRY_AT = '    if (action === "carry") {\n      if (actorBlocked(person)) return res.status(403).json({ ok: false, error: ' + TAP_DONE;
+const AFTER_MERGE = '      if (!(await faceMerge(res, job, body, person, face))) return;\n' + GUARD;
+const RECHECK = '      if (GOING.has(job) || job.status === "shipped" || job.status === "out") return res.status(200).json({ ok: true, job, awaiting: job.status === "out" ? "writeback" : undefined });\n';
+const CLAIM = '      GOING.add(job);\n';
+const KILL_MARK = '      if (body.confirm && (face.none || face.ignore)) STOPPING.add(job);\n';
+const STAFF_HELD = '      if ((stopHit || waitHit) && shop && !isOwner(person)) {\n';
 const SHIP_ONCE = '      if (!actorBlocked(person) && (job.status === "shipped" || job.status === "out")) return res.status(200).json({ ok: true, job, awaiting: job.status === "out" ? "writeback" : undefined });\n';
 const MUTS = [
-  { name: "guard 1 dropped: a reply re-opens a killed or finished card", groups: ["replyKilled", "replyKilledStatus", "replyDone", "replyDoneStatus", "yesKilled", "yesOnceDone"], file: J, from: REPLY_GUARD, to: "" },
+  { name: "guard 1 dropped: a reply re-opens a killed or finished card", groups: ["replyKilled", "replyKilledStatus", "replyDone", "replyDoneStatus", "yesKilled", "yesOnceDone", "staffKilled"], file: J, from: REPLY_GUARD, to: "" },
   { name: "guard 1 dropped for finished cards only", groups: ["replyDone", "replyDoneStatus", "yesOnceDone"], file: J, from: REPLY_GUARD, to: '      if (job.status === "killed") return res.status(409).json({ ok: false, error: STAYS, job });\n' },
-  { name: "guard 1 dropped for killed cards only", groups: ["replyKilled", "replyKilledStatus", "yesKilled"], file: J, from: REPLY_GUARD, to: '      if (job.status === "shipped") return res.status(409).json({ ok: false, error: STAYS, job });\n' },
+  { name: "guard 1 dropped for killed cards only", groups: ["replyKilled", "replyKilledStatus", "yesKilled", "staffKilled"], file: J, from: REPLY_GUARD, to: '      if (job.status === "shipped") return res.status(409).json({ ok: false, error: STAYS, job });\n' },
   { name: "guard 2 dropped: a repeat Yes makes more next cards", groups: ["yesOnce", "yesOnceDone"], file: J, from: SHIP_ONCE, to: "" },
   { name: "guard 2 only for finished cards (a card that is out can be Yes'd again)", groups: ["yesOnce"], file: J, from: SHIP_ONCE, to: '      if (!actorBlocked(person) && job.status === "shipped") return res.status(200).json({ ok: true, job });\n' },
   { name: "guard 2 only for cards that are out (a finished card can be Yes'd again)", groups: ["yesOnceDone"], file: J, from: SHIP_ONCE, to: '      if (!actorBlocked(person) && job.status === "out") return res.status(200).json({ ok: true, job, awaiting: "writeback" });\n' },
-  { name: "Yes on a killed card is not refused", groups: ["yesKilled"], file: J, from: SHIP_KILLED, to: "" },
-  { name: "reply refusal answers 400", groups: ["code"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace("status(409)", "status(400)") },
-  { name: "Yes refusal answers 403", groups: ["code"], file: J, from: SHIP_KILLED, to: SHIP_KILLED.replace("status(409)", "status(403)") },
-  { name: "reply refusal answers 200", groups: ["replyKilled", "replyDone"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace("status(409)", "status(200)") },
-  { name: "refusal words changed", groups: ["words"], file: J, from: 'const STAYS = "A stopped job stays stopped.";', to: 'const STAYS = "A stopped job stays stopped!";' },
-  { name: "refusal words reworded (new copy)", groups: ["words"], file: J, from: 'const STAYS = "A stopped job stays stopped.";', to: 'const STAYS = "This card is closed.";' },
+  { name: "Yes on a killed card is not refused", groups: ["yesKilled", "handKilled", "staffKilled"], file: J, from: SHIP_KILLED, to: "" },
+  { name: "reply refusal answers 400", groups: ["code", "staffKilled"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace("status(409)", "status(400)") },
+  { name: "Yes refusal answers 403", groups: ["code", "handKilled", "raceKill", "staffKilled"], file: J, from: SHIP_KILLED, to: SHIP_KILLED.replace("status(409)", "status(403)") },
+  { name: "reply refusal answers 200", groups: ["replyKilled", "replyDone", "staffKilled"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace("status(409)", "status(200)") },
+  { name: "refusal words changed", groups: ["words", "code", "raceKill", "staffKilled"], file: J, from: 'const STAYS = "A stopped job stays stopped.";', to: 'const STAYS = "A stopped job stays stopped!";' },
+  { name: "refusal words reworded (new copy)", groups: ["words", "code", "raceKill", "staffKilled"], file: J, from: 'const STAYS = "A stopped job stays stopped.";', to: 'const STAYS = "This card is closed.";' },
   { name: "over-block: a reply on a waiting card is refused too", groups: ["liveReply"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace('job.status === "shipped")', 'job.status === "shipped" || job.status === "waiting")') },
   { name: "over-block: a reply on a card that is out is refused too", groups: ["liveReply"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace('job.status === "shipped")', 'job.status === "shipped" || job.status === "out")') },
-  { name: "over-block: the first Yes on a waiting card is treated as a repeat", groups: ["liveYes", "heldYes", "liveReply", "yesOnce"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace('job.status === "out"))', 'job.status === "out" || job.status === "waiting"))') },
-  { name: "over-broad guard 2: a held card's Yes is treated as a repeat", groups: ["heldYes", "yesOnce"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace('job.status === "out"))', 'job.status === "out" || job.status === "held"))') },
-  { name: "over-broad guard 2: any card that is not waiting is treated as a repeat", groups: ["heldYes", "yesOnce"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace('(job.status === "shipped" || job.status === "out")', 'job.status !== "waiting"') },
-  { name: "repeat Yes answers ok false", groups: ["yesOnce", "yesOnceDone"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace("ok: true", "ok: false") }
+  { name: "over-block: the first Yes on a waiting card is treated as a repeat", groups: ["liveYes", "heldYes", "liveReply", "yesOnce", "heldReply", "raceKill", "raceYes", "raceYesHook", "staffHeld", "hookRetry"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace('job.status === "out"))', 'job.status === "out" || job.status === "waiting"))') },
+  { name: "over-broad guard 2: a held card's Yes is treated as a repeat", groups: ["heldYes", "yesOnce", "staffHeld"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace('job.status === "out"))', 'job.status === "out" || job.status === "held"))') },
+  { name: "over-broad guard 2: any card that is not waiting is treated as a repeat", groups: ["heldYes", "yesOnce", "staffHeld", "yesAfterHand"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace('(job.status === "shipped" || job.status === "out")', 'job.status !== "waiting"') },
+  { name: "repeat Yes answers ok false", groups: ["yesOnce", "yesOnceDone"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace("ok: true", "ok: false") },
+  // Round 2.
+  { name: "hand guard dropped: any seat's Needs a hand walks a Kill back", groups: ["handKilled"], file: J, from: HAND_AT + GUARD, to: HAND_AT },
+  { name: "hand refusal answers 200", groups: ["handKilled"], file: J, from: HAND_AT + GUARD, to: HAND_AT + GUARD.replace("status(409)", "status(200)").replace("ok: false", "ok: true") },
+  { name: "Done guard dropped: Done overwrites a Kill", groups: ["doneKilled"], file: J, from: DONE_AT + GUARD, to: DONE_AT },
+  { name: "Carry guard dropped: Carry overwrites a Kill", groups: ["carryKilled"], file: J, from: CARRY_AT + GUARD, to: CARRY_AT },
+  { name: "over-block: Needs a hand on a card that is out is refused", groups: ["liveHand", "yesAfterHand"], file: J, from: HAND_AT + GUARD, to: HAND_AT + GUARD.replace("stopped(job)", "stopped(job) || job.status === \"out\"") },
+  { name: "over-block: Done on a card that needs a hand is refused", groups: ["liveHand"], file: J, from: DONE_AT + GUARD, to: DONE_AT + GUARD.replace("stopped(job)", "stopped(job) || job.status === \"exception\"") },
+  { name: "over-block: Carry on a live card is refused", groups: ["liveHand"], file: J, from: CARRY_AT + GUARD, to: CARRY_AT + GUARD.replace("stopped(job)", "stopped(job) || job.status !== \"killed\"") },
+  { name: "no Kill re-check after the Yes awaits: a Yes in flight beats a Kill", groups: ["raceKill"], file: J, from: AFTER_MERGE, to: '      if (!(await faceMerge(res, job, body, person, face))) return;\n' },
+  { name: "Kill on its way not marked: a Yes in flight beats a Kill", groups: ["raceKill"], file: J, from: KILL_MARK, to: "" },
+  { name: "no repeat re-check after the Yes awaits: taps at once make one card each", groups: ["raceYes", "raceYesHook"], file: J, from: RECHECK, to: "" },
+  { name: "re-check skips a Yes in flight: taps at once through a hook send twice", groups: ["raceYesHook"], file: J, from: RECHECK, to: RECHECK.replace("GOING.has(job) || ", "") },
+  { name: "Yes in flight not claimed: taps at once through a hook send twice", groups: ["raceYesHook"], file: J, from: CLAIM, to: "" },
+  { name: "Yes in flight never released: a card that needs a hand again can't be sent", groups: ["yesAfterHand"], file: J, from: '      GOING.delete(job);\n      if (!pipeWroteBack(job.dispatch)) {\n', to: '      if (!pipeWroteBack(job.dispatch)) {\n' },
+  { name: "Yes in flight not released when the hook send throws", groups: ["hookRetry"], file: J, from: '.catch((e) => { GOING.delete(job); throw e; });', to: ';' },
+  { name: "Kill guard owner-only: a staff reply or Yes walks a Kill back (P14/P15)", groups: ["staffKilled"], file: J, from: REPLY_GUARD + "", to: REPLY_GUARD.replace('if (job.status === "killed"', 'if (isOwner(person) && job.status === "killed"').replace('|| job.status === "shipped")', '|| isOwner(person) && job.status === "shipped")') , also: [SHIP_KILLED, SHIP_KILLED.replace("!actorBlocked(person) && stopped(job)", "isOwner(person) && stopped(job)")] },
+  { name: "a staff confirm sends a money-wait card (P09/P17)", groups: ["staffHeld"], file: J, from: STAFF_HELD, to: '      if ((stopHit || waitHit) && shop && false) {\n' },
+  { name: "over-block: a reply on a held card is refused (P19)", groups: ["heldReply"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace('job.status === "shipped")', 'job.status === "shipped" || job.status === "held")') }
 ];
 
 function applyMutant(dir, m) {
@@ -204,7 +364,12 @@ function applyMutant(dir, m) {
   if (src.indexOf(m.from) < 0) return "anchor missing: " + m.name;
   if (src.indexOf(m.from) !== src.lastIndexOf(m.from)) return "anchor not unique: " + m.name;
   if (m.from === m.to) return "mutant changes nothing: " + m.name;
-  fs.writeFileSync(full, src.split(m.from).join(m.to));
+  let out = src.split(m.from).join(m.to);
+  if (m.also) {
+    if (out.indexOf(m.also[0]) < 0 || out.indexOf(m.also[0]) !== out.lastIndexOf(m.also[0])) return "second anchor missing or not unique: " + m.name;
+    out = out.split(m.also[0]).join(m.also[1]);
+  }
+  fs.writeFileSync(full, out);
   return "";
 }
 function runCopy(dir, args) {
