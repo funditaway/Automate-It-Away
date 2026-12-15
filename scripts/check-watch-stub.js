@@ -1,0 +1,77 @@
+// Stand-in for playwright-core, used only by scripts/check-watch-pages.js.
+// It opens no browser. It notes what the recorder asks for, answers like a page would, and drives the
+// recorder's request guard by hand: reads and writes to its own site and to other sites, redirects,
+// web sockets, and every page.goto the recorder makes.
+"use strict";
+const fs = require("fs");
+function log(o) { fs.appendFileSync(process.env.STUB_LOG, JSON.stringify(o) + "\n"); }
+const START = new URL(process.env.WATCH_HOST || "http://localhost:8123");
+function own(port) { const u = new URL(START.href); if (port) u.port = port; return u.origin; }
+function urlOf(p) { if (p === "@own") return own("9999") + "/ok"; if (p[0] === "/") return own("") + p; return p; }
+const CASES = [
+  ["GET", "/api/jobs", ""], ["GET", "/desk", ""], ["POST", "/api/desks", ""], ["POST", "/api/jobs", ""], ["PUT", "/api/jobs", ""],
+  ["PATCH", "/api/desks", ""], ["DELETE", "/api/jobs", ""],
+  ["GET", "http://www.automateitaway.com/desk", "other"], ["GET", "http://automateitaway.com./desk", "other"], ["GET", "http://other-site.example/x", "other"],
+  ["HEAD", "http://76.76.21.21/x", "other"], ["POST", "http://www.automateitaway.com/api/jobs", "other"], ["GET", "@own", "own"]
+];
+async function call(handler, method, url) {
+  const seen = { method: method, url: url, fulfilled: false, continued: false, fetched: false, aborted: false, mark: "" };
+  const route = {
+    request: function () { return { method: function () { return method; }, url: function () { return url; }, postData: function () { return "{}"; } }; },
+    fulfill: async function (o) { seen.fulfilled = true; seen.mark = (o.headers || {})["x-watch-guard"] || ""; },
+    continue: async function () { seen.continued = true; },
+    abort: async function () { seen.aborted = true; },
+    fetch: async function () { seen.fetched = true; return { json: async function () { return {}; } }; }
+  };
+  await handler(route);
+  return seen;
+}
+async function drive(handler) {
+  for (const c of CASES) {
+    const seen = await call(handler, c[0], urlOf(c[1]));
+    log(Object.assign({ ev: "probe", path: c[1], group: c[2] }, seen));
+  }
+}
+async function driveSockets(wsHandler) {
+  for (const u of [own("") .replace("http", "ws") + "/live", "ws://www.automateitaway.com/live", "ws://other-site.example/x"]) {
+    const seen = { ev: "ws", url: u, closed: false, connected: false };
+    await wsHandler({ url: function () { return u; }, close: function () { seen.closed = true; }, connectToServer: function () { seen.connected = true; } });
+    log(seen);
+  }
+}
+// A page that says yes to anything the recorder's steps ask for.
+function loc() {
+  const base = { count: async function () { return 1; }, boundingBox: async function () { return { x: 10, y: 800, width: 100, height: 40 }; },
+    nth: function () { return loc(); }, first: function () { return loc(); }, last: function () { return loc(); }, elementHandle: async function () { return {}; } };
+  return new Proxy(base, { get: function (o, k) { if (k in o) return o[k]; if (k === "then") return undefined; return async function () { return undefined; }; } });
+}
+exports.chromium = { launch: async function () {
+  log({ ev: "launch" });
+  return { newContext: async function (opts) {
+    log({ ev: "context", opts: opts });
+    let handler = null, wsHandler = null;
+    const cdp = { cb: null, on: function (n, cb) { if (n === "Page.screencastFrame") this.cb = cb; },
+      send: async function (m) { if (m === "Page.startScreencast" && this.cb) { const t = Date.now() / 1000; this.cb({ data: "AA==", metadata: { timestamp: t - 2 }, sessionId: 1 }); this.cb({ data: "AA==", metadata: { timestamp: t - 1 }, sessionId: 2 }); } } };
+    return {
+      route: async function (p, h) { handler = h; log({ ev: "route", pattern: p }); },
+      routeWebSocket: async function (p, h) { wsHandler = h; log({ ev: "wsroute" }); },
+      on: function (n) { log({ ev: "on", name: n }); },
+      addInitScript: async function (fn, arg) { log({ ev: "init", src: String(fn), arg: arg === undefined ? null : arg }); },
+      newPage: async function () {
+        if (handler) await drive(handler);
+        if (wsHandler) await driveSockets(wsHandler);
+        return {
+          goto: async function (url) {
+            const seen = handler ? await call(handler, "GET", String(url)) : { aborted: false };
+            log({ ev: "goto", url: String(url), aborted: !!seen.aborted, continued: !!seen.continued });
+            if (seen.aborted) throw new Error("net::ERR_BLOCKED_BY_CLIENT");
+          },
+          evaluate: async function () {}, on: function () {}, screenshot: async function () {}, mainFrame: function () { return {}; },
+          locator: function () { return loc(); }, getByRole: function () { return loc(); }, waitForLoadState: async function () {}, url: function () { return own(""); }
+        };
+      },
+      newCDPSession: async function () { return cdp; },
+      close: async function () {}
+    };
+  }, close: async function () {} };
+} };

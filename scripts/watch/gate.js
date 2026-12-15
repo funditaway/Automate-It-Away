@@ -33,4 +33,9 @@ function hostGate(raw, env) {
   return { ok: true, say: "", host: host, base: u.protocol + "//" + u.host };
 }
 
-module.exports = { hostGate: hostGate, cleanHost: cleanHost };
+// Is this host name the host the recorder was started on? Same cleaning as the gate, port ignored.
+function sameHost(name, host) {
+  return !!host && cleanHost(name) === host;
+}
+
+module.exports = { hostGate: hostGate, cleanHost: cleanHost, sameHost: sameHost };

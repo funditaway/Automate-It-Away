@@ -222,7 +222,7 @@ function encodedForms(src) {
     ["atob or btoa", /\b(atob|btoa)\s*\(/],
     ["base64, hex or other encoded text", /["'`](base64|base64url|hex|latin1|binary|ucs2|utf16le)["'`]/],
     ["Buffer.from", /\bBuffer\s*\.\s*from\s*\(/],
-    ["a hex number", /\b0x[0-9a-f]{3,}\b/i],
+    ["a hex, octal or binary number", /\b0[xob][0-9a-f]+\b/i],
     ["short digit strings glued with +", /["'`]\d{1,3}["'`]\s*\+|\+\s*["'`]\d{1,3}["'`]/],
     ["short digit strings with concat", /["'`]\d{1,3}["'`]\s*\.\s*concat\s*\(/],
     ["a list of numbers joined", /\[\s*["'`]?\d+["'`]?\s*(,\s*["'`]?\d+["'`]?\s*)+,?\s*\]\s*\.\s*join\b/],
@@ -249,53 +249,8 @@ function secretLooking(src) {
 // browser: it notes what the recorder asks for and drives the request guard by hand.
 // A made-up code stands in for the desk owner code. The real one is never needed here.
 const FAKE_CODE = "6204";
-const STUB_INDEX = [
-  '"use strict";',
-  'const fs = require("fs");',
-  'function log(o) { fs.appendFileSync(process.env.STUB_LOG, JSON.stringify(o) + "\\n"); }',
-  'const CASES = [["GET", "/api/jobs"], ["GET", "/desk"], ["POST", "/api/desks"], ["POST", "/api/jobs"], ["PUT", "/api/jobs"], ["PATCH", "/api/desks"], ["DELETE", "/api/jobs"]];',
-  'async function drive(handler) {',
-  '  for (const c of CASES) {',
-  '    const seen = { ev: "probe", method: c[0], path: c[1], fulfilled: false, continued: false, fetched: false, mark: "" };',
-  '    const route = {',
-  '      request: function () { return { method: function () { return c[0]; }, url: function () { return "http://localhost:8123" + c[1]; }, postData: function () { return "{}"; } }; },',
-  '      fulfill: async function (o) { seen.fulfilled = true; seen.mark = (o.headers || {})["x-watch-guard"] || ""; },',
-  '      continue: async function () { seen.continued = true; },',
-  '      fetch: async function () { seen.fetched = true; return { json: async function () { return {}; } }; }',
-  '    };',
-  '    await handler(route);',
-  '    log(seen);',
-  '  }',
-  '}',
-  'exports.chromium = { launch: async function () {',
-  '  log({ ev: "launch" });',
-  '  return { newContext: async function (opts) {',
-  '    log({ ev: "context", opts: opts });',
-  '    let handler = null;',
-  '    const cdp = { cb: null, on: function (n, cb) { if (n === "Page.screencastFrame") this.cb = cb; },',
-  '      send: async function (m) { if (m === "Page.startScreencast" && this.cb) { const t = Date.now() / 1000; this.cb({ data: "AA==", metadata: { timestamp: t - 2 }, sessionId: 1 }); this.cb({ data: "AA==", metadata: { timestamp: t - 1 }, sessionId: 2 }); } } };',
-  '    return {',
-  '      route: async function (p, h) { handler = h; log({ ev: "route", pattern: p }); },',
-  '      on: function (n) { log({ ev: "on", name: n }); },',
-  '      addInitScript: async function (fn, arg) { log({ ev: "init", src: String(fn), arg: arg === undefined ? null : arg }); },',
-  '      newPage: async function () { if (handler) await drive(handler);',
-  '        return { goto: async function () {}, evaluate: async function () {}, on: function () {}, screenshot: async function () {}, mainFrame: function () { return {}; } }; },',
-  '      newCDPSession: async function () { return cdp; },',
-  '      close: async function () {}',
-  '    };',
-  '  }, close: async function () {} };',
-  '} };'
-].join("\n");
-const STUB_PRELOAD = [
-  '"use strict";',
-  'const fs = require("fs");',
-  'function note(via) { try { fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ ev: "net", via: via }) + "\\n"); } catch (e) {} }',
-  'globalThis.fetch = function () { note("fetch"); return Promise.reject(new Error("blocked")); };',
-  '["http", "https"].forEach(function (m) { const x = require(m); x.request = x.get = function () { note(m); throw new Error("blocked"); }; });',
-  'require("net").Socket.prototype.connect = function () { note("net"); throw new Error("blocked"); };',
-  'require("dns").lookup = function () { note("dns"); throw new Error("blocked"); };',
-  'const st = globalThis.setTimeout; globalThis.setTimeout = function (fn, ms) { return st.apply(this, [fn, 0].concat([].slice.call(arguments, 2))); };'
-].join("\n");
+const STUB_INDEX = fs.readFileSync(path.join(__dirname, "check-watch-stub.js"), "utf8");
+const STUB_PRELOAD = fs.readFileSync(path.join(__dirname, "check-watch-preload.js"), "utf8");
 
 function runRecorder(tmp, n, slug, env) {
   const log = path.join(tmp, "stub-" + n + ".log");
@@ -345,7 +300,9 @@ function runBehavior(files) {
     fs.writeFileSync(path.join(tmp, "stub", "preload.js"), STUB_PRELOAD);
     ["drop-file"].forEach(function (slug) {
       fs.mkdirSync(path.join(tmp, "work", slug), { recursive: true });
-      fs.writeFileSync(path.join(tmp, "work", slug, "voice.json"), JSON.stringify([{ dur: 0.1 }]));
+      // One line for the title and one for each step, so every step of the video runs against the stand-in page.
+      const lines = [{ dur: 0.05 }].concat(files.tutorials[slug].steps.map(function () { return { dur: 0.05 }; }));
+      fs.writeFileSync(path.join(tmp, "work", slug, "voice.json"), JSON.stringify(lines));
     });
     const all = [];
     let n = 0;
@@ -357,11 +314,13 @@ function runBehavior(files) {
       all.push(r);
       out.refusals.push({ name: cs[0], rc: r.rc, launched: r.events.some(function (e) { return e.ev === "launch"; }), net: r.events.some(function (e) { return e.ev === "net"; }) });
     });
-    [["localhost", "http://localhost:8123", {}], ["127.0.0.1", "http://127.0.0.1:8123", {}], ["the live site on purpose", "https://www.automateitaway.com", { WATCH_ALLOW_LIVE: "1" }]].forEach(function (cs) {
+    [["localhost", "http://localhost:8123", {}], ["127.0.0.1", "http://127.0.0.1:8123", {}], ["localhost with WATCH_ALLOW_LIVE=true", "http://localhost:8123", { WATCH_ALLOW_LIVE: "true" }], ["the live site on purpose", "https://www.automateitaway.com", { WATCH_ALLOW_LIVE: "1" }]].forEach(function (cs) {
       const r = runRecorder(tmp, ++n, "drop-file", Object.assign({ WATCH_HOST: cs[1], AIA_DESK_OWNER_CODE: FAKE_CODE }, cs[2]));
       all.push(r);
       const ev = r.events;
       const probes = ev.filter(function (e) { return e.ev === "probe"; });
+      const gotos = ev.filter(function (e) { return e.ev === "goto"; });
+      const sockets = ev.filter(function (e) { return e.ev === "ws"; });
       const ctxEv = ev.filter(function (e) { return e.ev === "context"; })[0];
       const init = ev.filter(function (e) { return e.ev === "init"; })[0];
       let guard = null;
@@ -370,7 +329,7 @@ function runBehavior(files) {
         routed: ev.filter(function (e) { return e.ev === "route"; }).length === 1 && ev.some(function (e) { return e.ev === "route" && e.pattern === "**/*"; }),
         finishedWatch: ev.some(function (e) { return e.ev === "on" && e.name === "requestfinished"; }),
         block: !!ctxEv && ctxEv.opts && ctxEv.opts.serviceWorkers === "block",
-        probes: probes, init: init || null, net: ev.some(function (e) { return e.ev === "net"; }),
+        live: cs[0] === "the live site on purpose", host: cs[1], probes: probes, gotos: gotos, sockets: sockets, init: init || null, net: ev.some(function (e) { return e.ev === "net"; }),
         guardFile: !!guard && Array.isArray(guard.passedNonGet) && guard.passedNonGet.length === 0 });
       if (cs[0] === "localhost") out.init = init || null;
     });
@@ -447,12 +406,90 @@ function blurRun(init) {
   const styleText = [];
   (function walk(n) { n.children.forEach(function (ch) { if (ch.nodeType === 1) { if (ch.tagName === "STYLE") styleText.push(ch.textContent); walk(ch); } }); })(html);
   const css = styleText.join("\n");
+  // The code may live only inside the blur pattern's closure: not on any global, not in any attribute, class, id or style.
+  function holds(v, depth) {
+    if (v === null || v === undefined) return false;
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || typeof v === "function") return String(v).indexOf(FAKE_CODE) >= 0;
+    if (typeof v === "object" && depth < 3) { try { return Object.keys(v).some(function (k) { return holds(v[k], depth + 1); }); } catch (e) { return false; } }
+    return false;
+  }
+  const globalsLeak = Object.getOwnPropertyNames(box).filter(function (k) { return ["document", "window", "console", "NodeFilter", "MutationObserver", "setTimeout"].indexOf(k) < 0; }).some(function (k) { return holds(box[k], 0); });
+  let domLeak = false;
+  if (holds(html.attrs, 0)) domLeak = true;
+  (function walk(n) { n.children.forEach(function (ch) { if (ch.nodeType !== 1) return; if (holds(ch.attrs, 0) || String(ch.className).indexOf(FAKE_CODE) >= 0 && ch.className.indexOf("rec-blur") < 0 || String(ch.id).indexOf(FAKE_CODE) >= 0 || holds(ch.style, 0)) domLeak = true; walk(ch); }); })(html);
+  if (css.indexOf(FAKE_CODE) >= 0) domLeak = true;
   const amounts = (css.match(/blur\((\d+(?:\.\d+)?)px\)/g) || []).map(function (x) { return parseFloat(x.slice(5)); });
   return {
     wrapped: texts.filter(function (x) { return x.nodeValue.indexOf(FAKE_CODE) >= 0; }).every(function (x) { return x.parentNode && x.parentNode.className.indexOf("rec-blur") >= 0; }) && texts.some(function (x) { return x.nodeValue.indexOf(FAKE_CODE) >= 0; }),
     emailWrapped: texts.some(function (x) { return x.nodeValue === "me@example.com" && x.parentNode.className.indexOf("rec-blur") >= 0; }),
-    amounts: amounts, css: css, ring: typeof box.__recRing === "function"
+    amounts: amounts, css: css, ring: typeof box.__recRing === "function", globalsLeak: globalsLeak, domLeak: domLeak
   };
+}
+
+// ---- scripts/watch: no network, and no numbers or text built to hide a code ----
+// Each file may load only these modules. child_process is for the local programs ffmpeg, ffprobe and piper (no network).
+const WATCH_REQUIRES = {
+  "build.js": ["fs", "path", "child_process", "./tutorials"],
+  "voice.js": ["fs", "path", "child_process", "./tutorials"],
+  "record.js": ["fs", "path", "./tutorials", "./gate", "playwright-core"],
+  "tutorials.js": [],
+  "gate.js": []
+};
+// Numbers of three or more digits that may appear (comments aside), each with its reason. Anything else fails.
+const WATCH_NUMBERS = {
+  "build.js": { "100": "centiseconds per second", "150": "caption bar height in px, and audio delay in ms", "540": "video width in px", "1000": "milliseconds per second",
+    "1024": "bytes per KB", "1168": "video height in px", "6000": "centiseconds per minute", "24000": "audio sample rate in Hz", "60000": "milliseconds per minute", "360000": "centiseconds per hour" },
+  "gate.js": { "127": "the loopback address 127.0.0.1" },
+  "record.js": { "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
+    "100": "a scroll offset in px", "120": "height of the bottom tab strip in px", "170": "bottom space kept clear of the tab bar in px",
+    "300": "a wait in ms", "390": "phone width in px", "400": "a wait in ms", "450": "a wait in ms", "500": "a wait in ms", "700": "a wait in ms", "800": "a wait in ms", "844": "phone height in px",
+    "1000": "milliseconds per second", "1200": "a wait in ms", "2200": "quiet time after a line, in ms", "5000": "a timeout in ms", "60000": "a minute in ms (age of a practice card)",
+    "2147483647": "largest z-index, so the tap ring is on top" },
+  "tutorials.js": { "2800": "quiet time after a line, in ms" },
+  "voice.js": {}
+};
+function stripComments(src) {
+  return String(src).replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map(function (l) { return l.replace(/(^|\s)\/\/.*$/, "$1"); }).join("\n");
+}
+function netProblems(name, src) {
+  const text = stripComments(src), bad = [];
+  const allowed = WATCH_REQUIRES[name] || [];
+  (text.match(/\brequire\s*\(([^)]*)\)/g) || []).forEach(function (m) {
+    const arg = m.replace(/^require\s*\(\s*/, "").replace(/\s*\)$/, "");
+    const lit = arg.match(/^["']([^"']+)["']$/);
+    if (lit) { if (allowed.indexOf(lit[1]) < 0) bad.push("loads " + lit[1]); }
+    else if (!(name === "record.js" && arg === "process.env.PLAYWRIGHT_CORE")) bad.push("loads something by a computed name");
+  });
+  if (text.indexOf('require("child_process")') >= 0 && text.indexOf('const { execFileSync } = require("child_process");') < 0) bad.push("child_process used for more than execFileSync");
+  if (/\bimport\b\s*(\(|[\w{*"'])/.test(text)) bad.push("import");
+  if (/\b(XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b/.test(text.replace(/ctx\.routeWebSocket|routeWebSocket/g, ""))) bad.push("a browser network name");
+  if (/\bfetch\b/.test(text.split("route.fetch(").join(""))) bad.push("fetch");
+  if (/\b(eval|Function)\s*\(|new\s+Function\b|process\.(binding|dlopen)/.test(text)) bad.push("eval or Function");
+  if (/\b(globalThis|global|window|self)\s*\[/.test(text)) bad.push("a global looked up by name");
+  if (/\b(spawn|spawnSync|execSync|execFile|fork)\b/.test(text) || /(?<![\w.])exec\s*\(/.test(text)) bad.push("a program started by another call than execFileSync");
+  (text.match(/execFileSync\s*\(\s*[^,)]*/g) || []).forEach(function (m) {
+    const first = m.replace(/^execFileSync\s*\(\s*/, "");
+    if (["\"ffmpeg\"", "\"ffprobe\"", "piper"].indexOf(first) < 0) bad.push("runs " + first);
+  });
+  (text.match(/https?:\/\/[^\s"'`)]+/g) || []).forEach(function (u) { if (!/^http:\/\/(localhost|127\.0\.0\.1)/.test(u)) bad.push("the address " + u); });
+  return bad;
+}
+function literalProblems(name, src) {
+  // The one plain use of parseFloat: reading the length of a clip from ffprobe.
+  const text = stripComments(src).split('parseFloat(execFileSync("ffprobe", ').join('(execFileSync("ffprobe", '), bad = [];
+  const okNums = WATCH_NUMBERS[name] || {};
+  (text.match(/(?<![A-Za-z_$#.\d])\d[\d_]*\d(?![A-Za-z_$])/g) || []).forEach(function (n) {
+    if (n.indexOf("_") >= 0) bad.push("number with a separator " + n);
+    else if (n.length >= 3 && !Object.prototype.hasOwnProperty.call(okNums, n)) bad.push("number " + n);
+  });
+  if (/\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F{]/.test(text)) bad.push("an \\x or \\u escape");
+  if (/\b(parseInt|parseFloat|BigInt)\b|\.toString\(\s*\d|\bNumber\s*\(\s*["'`]/.test(text)) bad.push("a number read from text or written in another base");
+  if (/\[\s*["'`][^"'`\]]*["'`]\s*\+|\+\s*["'`][^"'`\]]*["'`]\s*\]/.test(text)) bad.push("a name built by joining strings");
+  if (/\$\{\s*\d+\s*\}|\$\{\s*["'`]/.test(text)) bad.push("a number or text built inside a template");
+  if (/(?<![\w"'`\\])(["'`])\1\s*\+\s*[A-Za-z_$(]|[\w$)\]]\s*\+\s*(["'`])\2(?![\w"'`])\s*\+/.test(text)) bad.push("digits glued with an empty string");
+  if (/\b\d+\.\d{2,}/.test(text)) bad.push("a decimal number with two or more decimals");
+  if (/\.\s*reverse\s*\(/.test(text)) bad.push("reverse()");
+  return bad;
 }
 
 function vttCues(text) {
@@ -579,11 +616,20 @@ function rules(files, sink) {
   ok(WATCH_SRC.every(function (n) { return watchSrc[n].length > 0; }), "the recorder files are all there", sink);
   ok(WATCH_SRC.every(function (n) { return bigNumbers(watchSrc[n]).every(function (x) { return BENIGN_NUMBERS.indexOf(x) >= 0; }); }), "no number of four digits or more in scripts/watch except plain sizes and times (no desk code)", sink);
   ok(WATCH_SRC.every(function (n) { return !secretLooking(watchSrc[n]); }), "nothing in scripts/watch looks like a key or token", sink);
+  WATCH_SRC.forEach(function (n) {
+    const np = netProblems(n, watchSrc[n]);
+    ok(np.length === 0, "scripts/watch/" + n + " makes no network request of its own and loads only what it needs" + (np.length ? ": " + np.join(", ") : ""), sink);
+    const lp = literalProblems(n, watchSrc[n]);
+    ok(lp.length === 0, "scripts/watch/" + n + " has no unlisted number of 3+ digits, no escapes, no radix, no built names" + (lp.length ? ": " + lp.join(", ") : ""), sink);
+  });
   ok(WATCH_SRC.every(function (n) { return encodedForms(watchSrc[n]).length === 0; }), "nothing in scripts/watch hides a number: no char codes, base64, hex, split strings or joined number lists", sink);
   ["AIA_DESK_OWNER_CODE", "AIA_DESK_PASSWORD", "XAI_API_KEY"].forEach(function (name) {
     const val = process.env[name] || "";
     if (val.length >= 4) ok(WATCH_SRC.every(function (n) { return secretForms(val).every(function (form) { return watchSrc[n].indexOf(form) < 0; }); }), "scripts/watch holds no copy of the secret set in " + name + ", plain or encoded", sink);
   });
+  // Every page.goto stays on the host the recorder started on: the one start page, built from the cleaned host.
+  ok((rec.match(/\.goto\(/g) || []).length === 1 && /page\.goto\(BASE \+ t\.start, /.test(rec), "the recorder has one page.goto, to the start page on the cleaned host, and nav() makes none", sink);
+  ok(/const LIVE = process\.env\.WATCH_ALLOW_LIVE === "1";/.test(rec) && /if \(!LIVE && !sameHost\(u\.hostname, gate\.host\)\) \{ guard\.blockedHosts\.push\(u\.hostname\); return route\.abort\("blockedbyclient"\); \}/.test(rec), "the recorder stops any read to another host unless WATCH_ALLOW_LIVE is exactly 1", sink);
   ok(!/WATCH_BASE/.test(rec) && !/\|\|\s*["'`]https?:/.test(rec) && !/=\s*["'`]https?:\/\/[^"'`]*["'`];/.test(rec), "the recorder has no default host", sink);
   const gateSrc = watchSrc["gate.js"];
   ok(/hostGate\(process\.env\.WATCH_HOST, process\.env\)/.test(rec) && /if \(!gate\.ok\) \{ console\.error\(gate\.say\); process\.exit\(1\); \}/.test(rec) && /const BASE = gate\.base;/.test(rec), "the recorder asks the host gate first and stops when it says no", sink);
@@ -607,8 +653,17 @@ function rules(files, sink) {
     ok(a.rc === 0 && a.launched, "the recorder runs on " + a.name, sink);
     ok(a.routed, "the request guard is installed on " + a.name + " (one route for every request)", sink);
     ok(a.finishedWatch && a.block, "the second net and the service-worker block are on for " + a.name, sink);
-    ok(a.probes.length === 7 && a.probes.filter(function (q) { return q.method !== "GET"; }).length === 5 && a.probes.every(function (q) { return q.method === "GET" || (q.fulfilled && q.mark === "fake" && !q.continued && !q.fetched); }), "the guard answers every POST, PUT, PATCH and DELETE with a fake and lets none through (" + a.name + ")", sink);
-    ok(a.probes.filter(function (q) { return q.method === "GET" && q.path === "/desk"; }).every(function (q) { return q.continued && !q.fulfilled; }) && a.probes.filter(function (q) { return q.path === "/api/jobs" && q.method === "GET"; }).every(function (q) { return q.fulfilled && !q.continued; }), "reads go through and card reads are answered with practice cards (" + a.name + ")", sink);
+    const base = a.probes.filter(function (q) { return q.group === ""; }), other = a.probes.filter(function (q) { return q.group === "other"; }), mine = a.probes.filter(function (q) { return q.group === "own"; });
+    ok(base.length === 7 && base.filter(function (q) { return q.method !== "GET"; }).length === 5 && base.every(function (q) { return q.method === "GET" || (q.fulfilled && q.mark === "fake" && !q.continued && !q.fetched); }), "the guard answers every POST, PUT, PATCH and DELETE with a fake and lets none through (" + a.name + ")", sink);
+    ok(base.filter(function (q) { return q.method === "GET" && q.path === "/desk"; }).every(function (q) { return q.continued && !q.fulfilled; }) && base.filter(function (q) { return q.path === "/api/jobs" && q.method === "GET"; }).every(function (q) { return q.fulfilled && !q.continued; }), "reads go through and card reads are answered with practice cards (" + a.name + ")", sink);
+    ok(other.length === 5 && mine.length === 1 && mine.every(function (q) { return q.continued && !q.aborted; }), "the guard treats the site being recorded as its own, whatever the port (" + a.name + ")", sink);
+    if (!a.live) {
+      // Reads to any other host (prod, prod with a dot, a raw IP, another site, redirects land here too) are stopped; writes are faked.
+      ok(other.filter(function (q) { return q.method !== "POST"; }).length === 4 && other.filter(function (q) { return q.method !== "POST"; }).every(function (q) { return q.aborted && !q.continued && !q.fetched && !q.fulfilled; }), "a read to any other host is stopped, so a redirect to prod cannot be followed (" + a.name + ")", sink);
+      ok(other.filter(function (q) { return q.method === "POST"; }).every(function (q) { return q.fulfilled && q.mark === "fake" && !q.continued; }), "a write to another host gets a fake and goes nowhere (" + a.name + ")", sink);
+      ok(a.sockets.length === 3 && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) !== 0; }).every(function (s) { return s.closed && !s.connected; }) && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) === 0; }).length === 1 && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) === 0; }).every(function (s) { return s.connected && !s.closed; }), "web sockets to another host are closed, and the site's own are let through (" + a.name + ")", sink);
+      ok(a.gotos.length >= 1 && a.gotos.every(function (g) { return g.continued && !g.aborted && g.url.indexOf(a.host) === 0; }), "every page.goto stays on the site being recorded, including the ones inside nav() (" + a.name + ")", sink);
+    }
     ok(a.guardFile, "guard.json is written and shows nothing passed (" + a.name + ")", sink);
     ok(!a.net, "the recorder sends nothing from node itself (" + a.name + ")", sink);
   });
@@ -620,6 +675,7 @@ function rules(files, sink) {
   ok(!!br && !br.error, "the blur script runs in the stand-in page" + (br && br.error ? ": " + br.error : ""), sink);
   ok(!!br && br.amounts && br.amounts.length >= 2 && br.amounts.every(function (a) { return a > 0; }), "every blur is above 0px", sink);
   ok(!!br && !!init && init.arg.blur.every(function (sel) { return br.css.indexOf(sel) >= 0; }) && br.css.indexOf(String(init.arg.card)) >= 0, "every spot in the blur list and the card text are in the blur rule", sink);
+  ok(!!br && br.globalsLeak === false && br.domLeak === false, "the page never holds the desk code: not on window, not in any attribute, class, id or style (only in the blur pattern)", sink);
   ok(!!br && br.wrapped === true && br.emailWrapped === true && br.ring === true, "the blur script wraps the code and emails in a blur span", sink);
   ok(rec.split('m === "GET" || m === "HEAD" || m === "OPTIONS"').length === 3 && !/\bm\s*!==?\s*"(POST|PUT|PATCH|DELETE)"/.test(rec), "the recorder treats only GET, HEAD and OPTIONS as reads", sink);
   ok(!/\b(?:ctx|context|page|browser)\.request\b/.test(rec) && !/require\(["'](?:https?|net|tls|node-fetch|undici|axios)["']\)/.test(rec) && rec.split("fetch(").length === 2 && rec.indexOf("route.fetch(") > 0, "the recorder sends nothing from node itself (only the one live Desk AI status read through the route)", sink);
@@ -738,6 +794,44 @@ const MUTANTS = [
   ["a key prefix in the recorder", function (f) { f["scripts/watch/voice.js"] += "\nconst k = 'sk-abcdefghijklmnop1234';\n"; }],
   ["the live host is the default again", swap("scripts/watch/record.js", "hostGate(process.env.WATCH_HOST, process.env)", "hostGate(process.env.WATCH_HOST || \"https://example.test\", process.env)")],
   ["the old WATCH_BASE is back", function (f) { f["scripts/watch/record.js"] += "\nconst B2 = process.env.WATCH_BASE;\n"; }],
+  ["hidden code: template of two numbers", function (f) { f["scripts/watch/record.js"] += "\nconst d1 = `${58}${31}`;\n"; }],
+  ["hidden code: number and empty template", function (f) { f["scripts/watch/record.js"] += "\nconst d2 = `58${\"\"}31`;\n"; }],
+  ["hidden code: arithmetic", function (f) { f["scripts/watch/record.js"] += "\nconst d3 = 583 * 10 + 1;\n"; }],
+  ["hidden code: decimal times a listed number", function (f) { f["scripts/watch/record.js"] += "\nconst d4 = 58.31 * 100;\n"; }],
+  ["hidden code: char-code name built from parts", function (f) { f["scripts/watch/record.js"] += "\nconst d5 = String[\"fromChar\" + \"Code\"](52, 56);\n"; }],
+  ["hidden code: reversed list joined", function (f) { f["scripts/watch/voice.js"] += "\nconst d6 = [1, 3, 8, 5].reverse().join(\"\");\n"; }],
+  ["hidden code: \\x escapes", function (f) { f["scripts/watch/voice.js"] += "\nconst d7 = \"\\x35\\x38\";\n"; }],
+  ["hidden code: small hex numbers as text", function (f) { f["scripts/watch/voice.js"] += "\nconst d8 = String(0x3a) + String(0x1f);\n"; }],
+  ["hidden code: numeric separator", function (f) { f["scripts/watch/tutorials.js"] += "\nconst d9 = 5_831;\n"; }],
+  ["hidden code: parseInt in base 36", function (f) { f["scripts/watch/tutorials.js"] += "\nconst d10 = parseInt(\"4hz\", 36);\n"; }],
+  ["hidden code: two vars glued with an empty string", function (f) { f["scripts/watch/tutorials.js"] += "\nconst A1 = 58, B1 = 31; const d11 = A1 + \"\" + B1;\n"; }],
+  ["hidden code: number in a template with text", function (f) { f["scripts/watch/gate.js"] += "\nconst d12 = `x${12}y${34}`;\n"; }],
+  ["hidden code: unicode escape", function (f) { f["scripts/watch/gate.js"] += "\nconst d13 = \"\\u0035\";\n"; }],
+  ["network: https required in build.js", function (f) { f["scripts/watch/build.js"] += "\nrequire(\"https\");\n"; }],
+  ["network: http required in voice.js", function (f) { f["scripts/watch/voice.js"] += "\nconst hh = require(\"http\");\n"; }],
+  ["network: net required in gate.js", function (f) { f["scripts/watch/gate.js"] += "\nrequire(\"net\");\n"; }],
+  ["network: fetch in tutorials.js", function (f) { f["scripts/watch/tutorials.js"] += "\nfetch(\"http://localhost:1/\");\n"; }],
+  ["network: a computed require", function (f) { f["scripts/watch/build.js"] += "\nconst nm = \"ht\" + \"tp\"; require(nm);\n"; }],
+  ["network: curl run from build.js", function (f) { f["scripts/watch/build.js"] += "\nexecFileSync(\"curl\", [\"http://localhost:1\"]);\n"; }],
+  ["network: spawn in voice.js", function (f) { f["scripts/watch/voice.js"] += "\nconst sp = require(\"child_process\").spawn;\n"; }],
+  ["network: an outside address in gate.js", function (f) { f["scripts/watch/gate.js"] += "\nconst ou = \"https://example.org/x\";\n"; }],
+  ["network: import in tutorials.js", function (f) { f["scripts/watch/tutorials.js"] += "\nimport(\"https\");\n"; }],
+  ["network: eval in record.js", function (f) { f["scripts/watch/record.js"] += "\neval(\"1\");\n"; }],
+  ["network: a global looked up by name", function (f) { f["scripts/watch/record.js"] += "\nconst gf = globalThis[\"x\"];\n"; }],
+  ["network: WebSocket in record.js", function (f) { f["scripts/watch/record.js"] += "\nconst wsx = new WebSocket(\"ws://localhost:1\");\n"; }],
+  ["reads to other hosts continue", swap("scripts/watch/record.js", "if (!LIVE && !sameHost(u.hostname, gate.host)) { guard.blockedHosts.push(u.hostname); return route.abort(\"blockedbyclient\"); }", "")],
+  ["only the www live host is stopped", swap("scripts/watch/record.js", "!sameHost(u.hostname, gate.host)", "u.hostname === \"www.automateitaway.com\"")],
+  ["any WATCH_ALLOW_LIVE value lifts the host guard", swap("scripts/watch/record.js", "const LIVE = process.env.WATCH_ALLOW_LIVE === \"1\";", "const LIVE = !!process.env.WATCH_ALLOW_LIVE;")],
+  ["the host guard is always lifted", swap("scripts/watch/record.js", "const LIVE = process.env.WATCH_ALLOW_LIVE === \"1\";", "const LIVE = true;")],
+  ["web sockets let through", swap("scripts/watch/record.js", "{ guard.blockedHosts.push(host); ws.close(); }", "{ guard.blockedHosts.push(host); ws.connectToServer(); }")],
+  ["no web socket guard", swap("scripts/watch/record.js", "if (typeof ctx.routeWebSocket === \"function\") {", "if (false) {")],
+  ["an extra jump to prod inside nav()", swap("scripts/watch/record.js", "async function nav(name) {", "async function nav(name) {\n    await page.goto(\"https://www.automateitaway.com/desk\").catch(function () {});")],
+  ["an extra jump through BASE inside nav()", swap("scripts/watch/record.js", "async function nav(name) {", "async function nav(name) {\n    await page.goto(BASE + \"/x\").catch(function () {});")],
+  ["the start page uses the raw host", swap("scripts/watch/record.js", "page.goto(BASE + t.start, ", "page.goto(process.env.WATCH_HOST + t.start, ")],
+  ["the code is put on window", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; window.__deskCode = opts.secret;")],
+  ["the code is put in an attribute", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; document.documentElement.setAttribute(\"data-c\", opts.secret);")],
+  ["the code is put in the style text", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card + \" /* \" + opts.secret + \" */\";")],
+
   ["the live-site refusal removed", swap("scripts/watch/gate.js", "HERE.indexOf(host) < 0", "false")],
   ["any WATCH_ALLOW_LIVE value goes", swap("scripts/watch/gate.js", "env.WATCH_ALLOW_LIVE === \"1\"", "!!env.WATCH_ALLOW_LIVE")],
   ["the trailing dot is no longer stripped", swap("scripts/watch/gate.js", ".replace(/\\.+$/, \"\")", "")],
