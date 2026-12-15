@@ -38,4 +38,9 @@ function sameHost(name, host) {
   return !!host && cleanHost(name) === host;
 }
 
-module.exports = { hostGate: hostGate, cleanHost: cleanHost, sameHost: sameHost };
+// Chrome's own name lookup, shut for every name except the recorded site's.
+function resolverRules(host) {
+  return "MAP * ~NOTFOUND, EXCLUDE " + host;
+}
+
+module.exports = { hostGate: hostGate, cleanHost: cleanHost, sameHost: sameHost, resolverRules: resolverRules };
