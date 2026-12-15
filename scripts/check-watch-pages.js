@@ -148,7 +148,8 @@ function fakePage() {
     querySelector: function (sel) { return this.querySelectorAll(sel)[0] || null; },
     closest: function (sel) { let n = this; while (n && n.tagName) { if (matches(n, sel)) return n; n = n.parentNode; } return null; },
     addEventListener: function (t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); },
-    focus: function () { doc.activeElement = this; },
+    // Like a browser: a node that is not in the page cannot take focus.
+    focus: function () { let n = this; while (n && n !== body) n = n.parentNode; if (n !== body) return; doc.activeElement = this; },
     blur: function () { if (doc.activeElement === this) doc.activeElement = body; },
     getBoundingClientRect: function () { return { left: 20, top: 100, right: 44, bottom: 124, width: 24, height: 24 }; }
   };
@@ -662,6 +663,14 @@ function rules(files, sink) {
   ok(/hostGate\(process\.env\.WATCH_HOST, process\.env\)/.test(rec) && /if \(!gate\.ok\) \{ console\.error\(gate\.say\); process\.exit\(1\); \}/.test(rec) && /const BASE = gate\.base;/.test(rec), "the recorder asks the host gate first and stops when it says no", sink);
   ok(/env\.WATCH_ALLOW_LIVE === "1"/.test(gateSrc) && /HERE\.indexOf\(host\) < 0/.test(gateSrc) && /const HERE = \["localhost", "127\.0\.0\.1"\];/.test(gateSrc) && /replace\(\/\\\.\+\$\/, ""\)/.test(gateSrc), "the host gate allows only localhost and 127.0.0.1 unless WATCH_ALLOW_LIVE is exactly 1, and strips trailing dots", sink);
   // The recorder, run for real against a stand-in browser.
+  // The stand-in page itself: focus() on a node that is not in the page does nothing.
+  const probe = fakePage();
+  const loose = new probe.El("button"), placed = new probe.El("button");
+  probe.body.appendChild(placed);
+  loose.focus();
+  const afterLoose = probe.doc.activeElement;
+  placed.focus();
+  ok(afterLoose === probe.body && probe.doc.activeElement === placed, "the stand-in page gives focus only to a node that is in the page", sink);
   const bh = behavior(files);
   ok(!bh.error, "the stand-in browser run worked" + (bh.error ? ": " + bh.error : ""), sink);
   GATE_CASES.forEach(function (cs) {
