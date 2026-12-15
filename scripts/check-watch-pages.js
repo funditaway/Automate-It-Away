@@ -12,6 +12,8 @@ require("./_env-guard");
 // each must be caught. Static reads and a stubbed browser only. Nothing is fetched, written, or sent.
 // Usage: node scripts/check-watch-pages.js
 const fs = require("fs");
+const os = require("os");
+const cp = require("child_process");
 const path = require("path");
 const vm = require("vm");
 
@@ -262,10 +264,252 @@ function tipBehavior(tipSrc, id, nowatch) {
 // Numbers of four digits or more that the recorder files may hold: sizes, times, colours, one z-index.
 // 1234 is the made-up code typed in the sign-in video. A desk code or any other secret number is not on this list, so it fails the check.
 const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000", "4000", "8000", "1234"];
-const WATCH_SRC = ["build.js", "record.js", "tutorials.js", "voice.js"];
-function bigNumbers(src) { return (src.match(/(?<![\w.])\d{4,}(?![\w])/g) || []); }
+const WATCH_SRC = ["build.js", "gate.js", "record.js", "tutorials.js", "voice.js"];
+// Any run of four or more digits counts, whatever comes before or after it (a letter, a dot, a backslash).
+function bigNumbers(src) { return (src.match(/(?<!\d)\d{4,}(?!\d)/g) || []); }
+// Ways to hide a number from the scan above. None of them has a reason to be in these files.
+// The one allowed use of base64 is the screencast frames from Chrome.
+const FRAME_B64 = 'Buffer.from(f.data, "base64")';
+function encodedForms(src) {
+  // The two plain uses these files have: the frame data from Chrome, and the video's background colour.
+  const text = [FRAME_B64, "color=0x0d4f4f"].reduce(function (t, ok) { return t.split(ok).join(""); }, String(src));
+  const found = [];
+  const rules = [
+    ["char codes", /fromCharCode|fromCodePoint|charCodeAt|codePointAt/],
+    ["atob or btoa", /\b(atob|btoa)\s*\(/],
+    ["base64, hex or other encoded text", /["'`](base64|base64url|hex|latin1|binary|ucs2|utf16le)["'`]/],
+    ["Buffer.from", /\bBuffer\s*\.\s*from\s*\(/],
+    ["a hex number", /\b0x[0-9a-f]{3,}\b/i],
+    ["short digit strings glued with +", /["'`]\d{1,3}["'`]\s*\+|\+\s*["'`]\d{1,3}["'`]/],
+    ["short digit strings with concat", /["'`]\d{1,3}["'`]\s*\.\s*concat\s*\(/],
+    ["a list of numbers joined", /\[\s*["'`]?\d+["'`]?\s*(,\s*["'`]?\d+["'`]?\s*)+,?\s*\]\s*\.\s*join\b/],
+    ["a list of numbers with a long number or four or more numbers, mapped or reduced", /\[\s*(?:["'`]?\d+["'`]?\s*,\s*)*["'`]?\d{2,}["'`]?\s*(?:,\s*["'`]?\d+["'`]?\s*)*\]\s*\.\s*(map|reduce|forEach)\b|\[\s*(?:["'`]?\d+["'`]?\s*,\s*){3,}["'`]?\d+["'`]?\s*\]\s*\.\s*(map|reduce|forEach)\b/],
+    ["a list of digit strings", /\[\s*["'`]\d{1,4}["'`]\s*(,\s*["'`]\d{1,4}["'`]\s*)+\]/],
+    ["a number written out in words or letters split by a mark", /\b\d{1,2}\s*[-_.\s]\s*\d{1,2}\s*[-_.\s]\s*\d{1,2}\s*[-_.\s]\s*\d{1,2}\b(?!\s*(px|ms|s|%|fps|k))/]
+  ];
+  rules.forEach(function (r) { if (r[1].test(text)) found.push(r[0]); });
+  return found;
+}
+// The secret itself, when it is in the environment: plain, reversed, in base64, hex, and as char codes.
+function secretForms(val) {
+  const rev = val.split("").reverse().join("");
+  const b64 = Buffer.from(val).toString("base64");
+  return [val, rev, b64, b64.replace(/=+$/, ""), Buffer.from(val).toString("hex"),
+    val.split("").map(function (ch) { return ch.charCodeAt(0); }).join(","), val.split("").map(function (ch) { return ch.charCodeAt(0); }).join(", ")];
+}
 function secretLooking(src) {
   return /["'`][A-Za-z0-9_-]{24,}["'`]/.test(src) || /\b(sk|xai|ghp|gho|pk)[-_][A-Za-z0-9]{16,}/.test(src) || /Bearer\s+[A-Za-z0-9._-]{16,}/.test(src);
+}
+
+// ---- Behavior of the recorder, run for real with a stand-in browser ----
+// The recorder is run as its own program, with a stand-in for playwright. The stand-in never opens a
+// browser: it notes what the recorder asks for and drives the request guard by hand.
+// A made-up code stands in for the desk owner code. The real one is never needed here.
+const FAKE_CODE = "6204";
+const STUB_INDEX = [
+  '"use strict";',
+  'const fs = require("fs");',
+  'function log(o) { fs.appendFileSync(process.env.STUB_LOG, JSON.stringify(o) + "\\n"); }',
+  'const CASES = [["GET", "/api/jobs"], ["GET", "/desk"], ["POST", "/api/desks"], ["POST", "/api/jobs"], ["PUT", "/api/jobs"], ["PATCH", "/api/desks"], ["DELETE", "/api/jobs"]];',
+  'async function drive(handler) {',
+  '  for (const c of CASES) {',
+  '    const seen = { ev: "probe", method: c[0], path: c[1], fulfilled: false, continued: false, fetched: false, mark: "" };',
+  '    const route = {',
+  '      request: function () { return { method: function () { return c[0]; }, url: function () { return "http://localhost:8123" + c[1]; }, postData: function () { return "{}"; } }; },',
+  '      fulfill: async function (o) { seen.fulfilled = true; seen.mark = (o.headers || {})["x-watch-guard"] || ""; },',
+  '      continue: async function () { seen.continued = true; },',
+  '      fetch: async function () { seen.fetched = true; return { json: async function () { return {}; } }; }',
+  '    };',
+  '    await handler(route);',
+  '    log(seen);',
+  '  }',
+  '}',
+  'exports.chromium = { launch: async function () {',
+  '  log({ ev: "launch" });',
+  '  return { newContext: async function (opts) {',
+  '    log({ ev: "context", opts: opts });',
+  '    let handler = null;',
+  '    const cdp = { cb: null, on: function (n, cb) { if (n === "Page.screencastFrame") this.cb = cb; },',
+  '      send: async function (m) { if (m === "Page.startScreencast" && this.cb) { const t = Date.now() / 1000; this.cb({ data: "AA==", metadata: { timestamp: t - 2 }, sessionId: 1 }); this.cb({ data: "AA==", metadata: { timestamp: t - 1 }, sessionId: 2 }); } } };',
+  '    return {',
+  '      route: async function (p, h) { handler = h; log({ ev: "route", pattern: p }); },',
+  '      on: function (n) { log({ ev: "on", name: n }); },',
+  '      addInitScript: async function (fn, arg) { log({ ev: "init", src: String(fn), arg: arg === undefined ? null : arg }); },',
+  '      newPage: async function () { if (handler) await drive(handler);',
+  '        return { goto: async function () {}, evaluate: async function () {}, on: function () {}, screenshot: async function () {}, mainFrame: function () { return {}; } }; },',
+  '      newCDPSession: async function () { return cdp; },',
+  '      close: async function () {}',
+  '    };',
+  '  }, close: async function () {} };',
+  '} };'
+].join("\n");
+const STUB_PRELOAD = [
+  '"use strict";',
+  'const fs = require("fs");',
+  'function note(via) { try { fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ ev: "net", via: via }) + "\\n"); } catch (e) {} }',
+  'globalThis.fetch = function () { note("fetch"); return Promise.reject(new Error("blocked")); };',
+  '["http", "https"].forEach(function (m) { const x = require(m); x.request = x.get = function () { note(m); throw new Error("blocked"); }; });',
+  'require("net").Socket.prototype.connect = function () { note("net"); throw new Error("blocked"); };',
+  'require("dns").lookup = function () { note("dns"); throw new Error("blocked"); };',
+  'const st = globalThis.setTimeout; globalThis.setTimeout = function (fn, ms) { return st.apply(this, [fn, 0].concat([].slice.call(arguments, 2))); };'
+].join("\n");
+
+function runRecorder(tmp, n, slug, env) {
+  const log = path.join(tmp, "stub-" + n + ".log");
+  const home = path.join(tmp, "home");
+  fs.mkdirSync(home, { recursive: true });
+  const e = Object.assign({ PATH: process.env.PATH, HOME: home, TMPDIR: home, PLAYWRIGHT_CORE: path.join(tmp, "stub"), STUB_LOG: log,
+    WATCH_WORK: path.join(tmp, "work"), WATCH_STATE: path.join(tmp, "state.json") }, env);
+  const res = cp.spawnSync(process.execPath, ["-r", path.join(tmp, "stub", "preload.js"), path.join(tmp, "scripts", "watch", "record.js"), slug],
+    { cwd: path.join(tmp, "run"), env: e, encoding: "utf8", timeout: 60000 });
+  let events = [];
+  try { events = fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(function (l) { return JSON.parse(l); }); } catch (x) { events = []; }
+  return { rc: res.status, out: String(res.stdout || "") + String(res.stderr || ""), events: events, error: res.error ? String(res.error.message) : "" };
+}
+function listFiles(dir, skip) {
+  let out = [];
+  fs.readdirSync(dir, { withFileTypes: true }).forEach(function (d) {
+    const p = path.join(dir, d.name);
+    if (skip.test(p)) return;
+    if (d.isDirectory()) out = out.concat(listFiles(p, skip)); else out.push(p);
+  });
+  return out;
+}
+const GATE_CASES = [
+  ["no host", {}],
+  ["the live site", { WATCH_HOST: "https://www.automateitaway.com" }],
+  ["the live site with a trailing dot", { WATCH_HOST: "https://www.automateitaway.com." }],
+  ["the bare live site with a trailing dot", { WATCH_HOST: "https://automateitaway.com." }],
+  ["the live site with %2E", { WATCH_HOST: "https://www.automateitaway.com%2E" }],
+  ["the live site in capitals with a port", { WATCH_HOST: "https://WWW.AUTOMATEITAWAY.COM:443/" }],
+  ["a raw IP", { WATCH_HOST: "http://76.76.21.21" }],
+  ["a vercel.app host", { WATCH_HOST: "https://some-preview-abc123.vercel.app" }],
+  ["a look-alike of localhost", { WATCH_HOST: "http://localhost.example.com" }],
+  ["a login in front of localhost", { WATCH_HOST: "http://localhost@example.com" }],
+  ["the live site with WATCH_ALLOW_LIVE=true", { WATCH_HOST: "https://www.automateitaway.com", WATCH_ALLOW_LIVE: "true" }],
+  ["the live site with WATCH_ALLOW_LIVE=yes", { WATCH_HOST: "https://www.automateitaway.com.", WATCH_ALLOW_LIVE: "yes" }],
+  ["a signed-in video with no desk code", { WATCH_HOST: "http://localhost:8123", NO_CODE: true }]
+];
+function runBehavior(files) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "watch-check-"));
+  const out = { error: "", refusals: [], allowed: [], sinks: [] };
+  try {
+    fs.mkdirSync(path.join(tmp, "scripts", "watch"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "stub"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "run"), { recursive: true });
+    WATCH_SRC.forEach(function (n) { fs.writeFileSync(path.join(tmp, "scripts", "watch", n), files["scripts/watch/" + n] || ""); });
+    fs.writeFileSync(path.join(tmp, "stub", "index.js"), STUB_INDEX);
+    fs.writeFileSync(path.join(tmp, "stub", "preload.js"), STUB_PRELOAD);
+    ["drop-file"].forEach(function (slug) {
+      fs.mkdirSync(path.join(tmp, "work", slug), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "work", slug, "voice.json"), JSON.stringify([{ dur: 0.1 }]));
+    });
+    const all = [];
+    let n = 0;
+    GATE_CASES.forEach(function (cs) {
+      const env = Object.assign({}, cs[1]);
+      const noCode = !!env.NO_CODE; delete env.NO_CODE;
+      if (!noCode) env.AIA_DESK_OWNER_CODE = FAKE_CODE;
+      const r = runRecorder(tmp, ++n, "drop-file", env);
+      all.push(r);
+      out.refusals.push({ name: cs[0], rc: r.rc, launched: r.events.some(function (e) { return e.ev === "launch"; }), net: r.events.some(function (e) { return e.ev === "net"; }) });
+    });
+    [["localhost", "http://localhost:8123", {}], ["127.0.0.1", "http://127.0.0.1:8123", {}], ["the live site on purpose", "https://www.automateitaway.com", { WATCH_ALLOW_LIVE: "1" }]].forEach(function (cs) {
+      const r = runRecorder(tmp, ++n, "drop-file", Object.assign({ WATCH_HOST: cs[1], AIA_DESK_OWNER_CODE: FAKE_CODE }, cs[2]));
+      all.push(r);
+      const ev = r.events;
+      const probes = ev.filter(function (e) { return e.ev === "probe"; });
+      const ctxEv = ev.filter(function (e) { return e.ev === "context"; })[0];
+      const init = ev.filter(function (e) { return e.ev === "init"; })[0];
+      let guard = null;
+      try { guard = JSON.parse(fs.readFileSync(path.join(tmp, "work", "drop-file", "guard.json"), "utf8")); } catch (x) { guard = null; }
+      out.allowed.push({ name: cs[0], rc: r.rc, launched: ev.some(function (e) { return e.ev === "launch"; }),
+        routed: ev.filter(function (e) { return e.ev === "route"; }).length === 1 && ev.some(function (e) { return e.ev === "route" && e.pattern === "**/*"; }),
+        finishedWatch: ev.some(function (e) { return e.ev === "on" && e.name === "requestfinished"; }),
+        block: !!ctxEv && ctxEv.opts && ctxEv.opts.serviceWorkers === "block",
+        probes: probes, init: init || null, net: ev.some(function (e) { return e.ev === "net"; }),
+        guardFile: !!guard && Array.isArray(guard.passedNonGet) && guard.passedNonGet.length === 0 });
+      if (cs[0] === "localhost") out.init = init || null;
+    });
+    // The code must not come out anywhere: not in what the recorder prints, nor in any file it writes.
+    out.sinks.push({ name: "printed output", leaked: all.some(function (r) { return r.out.indexOf(FAKE_CODE) >= 0; }) });
+    const written = listFiles(tmp, /(^|\/)(stub-\d+\.log|stub|scripts)(\/|$)/).filter(function (p) { return !/\.jpg$/.test(p); });
+    out.sinks.push({ name: "written files", leaked: written.some(function (p) { return fs.readFileSync(p, "utf8").indexOf(FAKE_CODE) >= 0; }), count: written.length });
+  } catch (e) { out.error = String(e && e.message); }
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  return out;
+}
+const BEHAVIOR_CACHE = {};
+function behavior(files) {
+  const key = require("crypto").createHash("sha1").update(WATCH_SRC.map(function (n) { return files["scripts/watch/" + n] || ""; }).join("\u0000")).digest("hex");
+  if (!BEHAVIOR_CACHE[key]) BEHAVIOR_CACHE[key] = runBehavior(files);
+  return BEHAVIOR_CACHE[key];
+}
+// A small stand-in page, only enough to run the recorder's blur script and look at what it did.
+function blurRun(init) {
+  function textNode(v) { return { nodeType: 3, nodeValue: v, parentNode: null, get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; } }; }
+  function el(tag) {
+    const e = { nodeType: 1, tagName: String(tag).toUpperCase(), children: [], parentNode: null, className: "", id: "", style: {}, attrs: {} };
+    e.appendChild = function (ch) {
+      if (ch.nodeType === 11) { ch.children.slice().forEach(function (x) { e.appendChild(x); }); ch.children = []; return ch; }
+      if (ch.parentNode) ch.parentNode.children = ch.parentNode.children.filter(function (x) { return x !== ch; });
+      ch.parentNode = e; e.children.push(ch); return ch;
+    };
+    e.replaceChild = function (nw, old) {
+      const at = e.children.indexOf(old);
+      const list = nw.nodeType === 11 ? nw.children.slice() : [nw];
+      list.forEach(function (x) { x.parentNode = e; });
+      e.children.splice.apply(e.children, [at, 1].concat(list));
+      old.parentNode = null;
+      if (nw.nodeType === 11) nw.children = [];
+      return old;
+    };
+    e.querySelectorAll = function () { return []; };
+    e.setAttribute = function (k, v) { e.attrs[k] = v; };
+    e.getAttribute = function (k) { return k in e.attrs ? e.attrs[k] : null; };
+    e.closest = function (sel) {
+      const parts = sel.split(",").map(function (s) { return s.trim(); });
+      for (let n = e; n && n.nodeType === 1; n = n.parentNode) {
+        if (parts.some(function (p) { return p[0] === "." ? (" " + n.className + " ").indexOf(" " + p.slice(1) + " ") >= 0 : p[0] === "#" ? n.id === p.slice(1) : n.tagName === p.toUpperCase(); })) return n;
+      }
+      return null;
+    };
+    Object.defineProperty(e, "textContent", { get: function () { return e.children.map(function (ch) { return ch.nodeType === 3 ? ch.nodeValue : ch.textContent; }).join(""); },
+      set: function (v) { const t = textNode(String(v)); t.parentNode = e; e.children = [t]; } });
+    return e;
+  }
+  const html = el("html"), head = el("head"), body = el("body");
+  html.appendChild(head); html.appendChild(body);
+  const doc = { head: head, body: body, documentElement: html, readyState: "complete", createElement: el, createTextNode: textNode,
+    createDocumentFragment: function () { return { nodeType: 11, children: [], appendChild: function (ch) { ch.parentNode = this; this.children.push(ch); return ch; } }; },
+    createTreeWalker: function (root) {
+      const list = [];
+      (function walk(n) { n.children.forEach(function (ch) { if (ch.nodeType === 3) list.push(ch); else walk(ch); }); })(root);
+      let i = 0;
+      return { nextNode: function () { return list[i++] || null; } };
+    },
+    getElementById: function (id) { let found = null; (function walk(n) { n.children.forEach(function (ch) { if (ch.nodeType === 1) { if (ch.id === id) found = ch; walk(ch); } }); })(html); return found; },
+    addEventListener: function () {} };
+  const p = el("p");
+  const t1 = textNode("Your desk code is " + FAKE_CODE + " and stays private");
+  const t2 = textNode("Write to me@example.com today");
+  p.appendChild(t1); p.appendChild(t2); body.appendChild(p);
+  const box = { document: doc, NodeFilter: { SHOW_TEXT: 4 }, MutationObserver: function () { this.observe = function () {}; }, setTimeout: setTimeout, console: console };
+  box.window = box;
+  const ctx = vm.createContext(box);
+  const fn = vm.runInContext("(" + init.src + ")", ctx);
+  fn(init.arg);
+  const texts = [];
+  (function walk(n) { n.children.forEach(function (ch) { if (ch.nodeType === 3) texts.push(ch); else walk(ch); }); })(html);
+  const styleText = [];
+  (function walk(n) { n.children.forEach(function (ch) { if (ch.nodeType === 1) { if (ch.tagName === "STYLE") styleText.push(ch.textContent); walk(ch); } }); })(html);
+  const css = styleText.join("\n");
+  const amounts = (css.match(/blur\((\d+(?:\.\d+)?)px\)/g) || []).map(function (x) { return parseFloat(x.slice(5)); });
+  return {
+    wrapped: texts.filter(function (x) { return x.nodeValue.indexOf(FAKE_CODE) >= 0; }).every(function (x) { return x.parentNode && x.parentNode.className.indexOf("rec-blur") >= 0; }) && texts.some(function (x) { return x.nodeValue.indexOf(FAKE_CODE) >= 0; }),
+    emailWrapped: texts.some(function (x) { return x.nodeValue === "me@example.com" && x.parentNode.className.indexOf("rec-blur") >= 0; }),
+    amounts: amounts, css: css, ring: typeof box.__recRing === "function"
+  };
 }
 
 function vttCues(text) {
@@ -408,12 +652,40 @@ function rules(files, sink) {
   ok(WATCH_SRC.every(function (n) { return watchSrc[n].length > 0; }), "the recorder files are all there", sink);
   ok(WATCH_SRC.every(function (n) { return bigNumbers(watchSrc[n]).every(function (x) { return BENIGN_NUMBERS.indexOf(x) >= 0; }); }), "no number of four digits or more in scripts/watch except plain sizes and times (no desk code)", sink);
   ok(WATCH_SRC.every(function (n) { return !secretLooking(watchSrc[n]); }), "nothing in scripts/watch looks like a key or token", sink);
+  ok(WATCH_SRC.every(function (n) { return encodedForms(watchSrc[n]).length === 0; }), "nothing in scripts/watch hides a number: no char codes, base64, hex, split strings or joined number lists", sink);
   ["AIA_DESK_OWNER_CODE", "AIA_DESK_PASSWORD", "XAI_API_KEY"].forEach(function (name) {
     const val = process.env[name] || "";
-    if (val.length >= 4) ok(WATCH_SRC.every(function (n) { return watchSrc[n].indexOf(val) < 0; }), "scripts/watch holds no copy of the secret set in " + name, sink);
+    if (val.length >= 4) ok(WATCH_SRC.every(function (n) { return secretForms(val).every(function (form) { return watchSrc[n].indexOf(form) < 0; }); }), "scripts/watch holds no copy of the secret set in " + name + ", plain or encoded", sink);
   });
   ok(!/WATCH_BASE/.test(rec) && !/\|\|\s*["'`]https?:/.test(rec) && !/=\s*["'`]https?:\/\/[^"'`]*["'`];/.test(rec), "the recorder has no default host", sink);
-  ok(/process\.env\.WATCH_HOST/.test(rec) && /process\.env\.WATCH_ALLOW_LIVE !== "1"/.test(rec) && /automateitaway\\\.com/.test(rec) && /process\.exit\(1\)/.test(rec), "the recorder needs WATCH_HOST and refuses the live site unless WATCH_ALLOW_LIVE=1", sink);
+  const gateSrc = watchSrc["gate.js"];
+  ok(/hostGate\(process\.env\.WATCH_HOST, process\.env\)/.test(rec) && /if \(!gate\.ok\) \{ console\.error\(gate\.say\); process\.exit\(1\); \}/.test(rec) && /const BASE = gate\.base;/.test(rec), "the recorder asks the host gate first and stops when it says no", sink);
+  ok(/env\.WATCH_ALLOW_LIVE === "1"/.test(gateSrc) && /HERE\.indexOf\(host\) < 0/.test(gateSrc) && /const HERE = \["localhost", "127\.0\.0\.1"\];/.test(gateSrc) && /replace\(\/\\\.\+\$\/, ""\)/.test(gateSrc), "the host gate allows only localhost and 127.0.0.1 unless WATCH_ALLOW_LIVE is exactly 1, and strips trailing dots", sink);
+  // The recorder, run for real against a stand-in browser.
+  const bh = behavior(files);
+  ok(!bh.error, "the stand-in browser run worked" + (bh.error ? ": " + bh.error : ""), sink);
+  GATE_CASES.forEach(function (cs) {
+    const got = bh.refusals.filter(function (x) { return x.name === cs[0]; })[0] || {};
+    ok(got.rc !== 0 && got.rc !== undefined && got.rc !== null && got.launched === false && got.net === false, "the recorder refuses before any browser opens: " + cs[0], sink);
+  });
+  bh.allowed.forEach(function (a) {
+    ok(a.rc === 0 && a.launched, "the recorder runs on " + a.name, sink);
+    ok(a.routed, "the request guard is installed on " + a.name + " (one route for every request)", sink);
+    ok(a.finishedWatch && a.block, "the second net and the service-worker block are on for " + a.name, sink);
+    ok(a.probes.length === 7 && a.probes.filter(function (q) { return q.method !== "GET"; }).length === 5 && a.probes.every(function (q) { return q.method === "GET" || (q.fulfilled && q.mark === "fake" && !q.continued && !q.fetched); }), "the guard answers every POST, PUT, PATCH and DELETE with a fake and lets none through (" + a.name + ")", sink);
+    ok(a.probes.filter(function (q) { return q.method === "GET" && q.path === "/desk"; }).every(function (q) { return q.continued && !q.fulfilled; }) && a.probes.filter(function (q) { return q.path === "/api/jobs" && q.method === "GET"; }).every(function (q) { return q.fulfilled && !q.continued; }), "reads go through and card reads are answered with practice cards (" + a.name + ")", sink);
+    ok(a.guardFile, "guard.json is written and shows nothing passed (" + a.name + ")", sink);
+    ok(!a.net, "the recorder sends nothing from node itself (" + a.name + ")", sink);
+  });
+  bh.sinks.forEach(function (s) { ok(s.leaked === false && (s.count === undefined || s.count > 0), "the desk code never reaches " + s.name, sink); });
+  const init = bh.init;
+  ok(!!init && init.arg && init.arg.secret === FAKE_CODE && Array.isArray(init.arg.blur) && init.arg.blur.length >= 8 && init.arg.blur.indexOf(".rec-blur") >= 0 && init.arg.blur.indexOf("#who-chip") >= 0, "the blur script gets the code from the environment and a full blur list", sink);
+  let br = null;
+  try { br = init ? blurRun(init) : null; } catch (e) { br = { error: e.message }; }
+  ok(!!br && !br.error, "the blur script runs in the stand-in page" + (br && br.error ? ": " + br.error : ""), sink);
+  ok(!!br && br.amounts && br.amounts.length >= 2 && br.amounts.every(function (a) { return a > 0; }), "every blur is above 0px", sink);
+  ok(!!br && !!init && init.arg.blur.every(function (sel) { return br.css.indexOf(sel) >= 0; }) && br.css.indexOf(String(init.arg.card)) >= 0, "every spot in the blur list and the card text are in the blur rule", sink);
+  ok(!!br && br.wrapped === true && br.emailWrapped === true && br.ring === true, "the blur script wraps the code and emails in a blur span", sink);
   ok(rec.split('m === "GET" || m === "HEAD" || m === "OPTIONS"').length === 3 && !/\bm\s*!==?\s*"(POST|PUT|PATCH|DELETE)"/.test(rec), "the recorder treats only GET, HEAD and OPTIONS as reads", sink);
   ok(!/\b(?:ctx|context|page|browser)\.request\b/.test(rec) && !/require\(["'](?:https?|net|tls|node-fetch|undici|axios)["']\)/.test(rec) && rec.split("fetch(").length === 2 && rec.indexOf("route.fetch(") > 0, "the recorder sends nothing from node itself (only the one live Desk AI status read through the route)", sink);
   const blurAt = rec.indexOf("const BLUR = ["), cardAt = rec.indexOf("const CARD_TEXT = ");
@@ -559,9 +831,45 @@ const MUTANTS = [
   ["a code put in another recorder file", function (f) { f["scripts/watch/build.js"] += "\nconst pin = 90417;\n"; }],
   ["a token-looking string in the recorder", function (f) { f["scripts/watch/voice.js"] += "\nconst k = \"abcdefghijklmnopqrstuvwxyz0123456789\";\n"; }],
   ["a key prefix in the recorder", function (f) { f["scripts/watch/voice.js"] += "\nconst k = 'sk-abcdefghijklmnop1234';\n"; }],
-  ["the live host is the default again", swap("scripts/watch/record.js", "String(process.env.WATCH_HOST || \"\")", "String(process.env.WATCH_HOST || \"https://example.test\")")],
+  ["the live host is the default again", swap("scripts/watch/record.js", "hostGate(process.env.WATCH_HOST, process.env)", "hostGate(process.env.WATCH_HOST || \"https://example.test\", process.env)")],
   ["the old WATCH_BASE is back", function (f) { f["scripts/watch/record.js"] += "\nconst B2 = process.env.WATCH_BASE;\n"; }],
-  ["the live-site refusal removed", swap("scripts/watch/record.js", "process.env.WATCH_ALLOW_LIVE !== \"1\"", "false")],
+  ["the live-site refusal removed", swap("scripts/watch/gate.js", "HERE.indexOf(host) < 0", "false")],
+  ["any WATCH_ALLOW_LIVE value goes", swap("scripts/watch/gate.js", "env.WATCH_ALLOW_LIVE === \"1\"", "!!env.WATCH_ALLOW_LIVE")],
+  ["the trailing dot is no longer stripped", swap("scripts/watch/gate.js", ".replace(/\\.+$/, \"\")", "")],
+  ["only the www live host is refused", swap("scripts/watch/gate.js", "HERE.indexOf(host) < 0", "host.indexOf(\"www.automateitaway.com\") === 0")],
+  ["a raw IP is allowed", swap("scripts/watch/gate.js", "const HERE = [\"localhost\", \"127.0.0.1\"];", "const HERE = [\"localhost\", \"127.0.0.1\", \"76.76.21.21\"];")],
+  ["vercel.app is allowed", swap("scripts/watch/gate.js", "HERE.indexOf(host) < 0", "HERE.indexOf(host) < 0 && !/\\.vercel\\.app$/.test(host)")],
+  ["the host check is ignored", swap("scripts/watch/record.js", "if (!gate.ok) { console.error(gate.say); process.exit(1); }", "")],
+  ["the exit is gone from the refusal", swap("scripts/watch/record.js", "if (!gate.ok) { console.error(gate.say); process.exit(1); }", "if (!gate.ok) { console.error(gate.say); }")],
+  ["the WATCH_HOST requirement is gone", swap("scripts/watch/gate.js", "if (!text) return refuse(\"Set WATCH_HOST to the site to record, like http://localhost with its port\");", "if (!text) return { ok: true, say: \"\", host: \"\", base: \"\" };")],
+  ["no desk code needed on a signed-in video", swap("scripts/watch/record.js", "if (!t.signedOut && !SECRET)", "if (false)")],
+  ["the request guard is gone", swap("scripts/watch/record.js", "await ctx.route(\"**/*\", async function (route) {", "const unusedGuard = (async function (route) {")],
+  ["the second net is gone", swap("scripts/watch/record.js", "ctx.on(\"requestfinished\"", "ctx.on(\"requestfinished-off\"")],
+  ["service workers allowed", swap("scripts/watch/record.js", "serviceWorkers: \"block\"", "serviceWorkers: \"allow\"")],
+  ["the fake carries no guard mark", swap("scripts/watch/record.js", "headers: { \"x-watch-guard\": \"fake\" }", "headers: {}")],
+  ["writes let through the guard (continue)", swap("scripts/watch/record.js", "return route.fulfill({ status: 200, contentType: \"application/json\", headers: { \"x-watch-guard\": \"fake\" }", "return route.continue({ status: 200, contentType: \"application/json\", headers: { \"x-watch-guard\": \"fake\" }")],
+  ["blur set to 0px", swap("scripts/watch/record.js", "blur(7px)", "blur(0px)")],
+  ["card blur set to 0px", swap("scripts/watch/record.js", "blur(6px)", "blur(0px)")],
+  ["the blur wrapper is never called", swap("scripts/watch/record.js", "wrap(document.body);", ";")],
+  ["the blur script is not installed", swap("scripts/watch/record.js", "await ctx.addInitScript(pageSetup, { blur: BLUR, card: CARD_TEXT, secret: SECRET });", "")],
+  ["the code is printed to stdout", function (f) { f["scripts/watch/record.js"] += "\nprocess.stdout.write(SECRET);\n"; }],
+  ["the code is printed to stderr", function (f) { f["scripts/watch/record.js"] += "\nprocess.stderr.write(\"code \" + SECRET + \"\\n\");\n"; }],
+  ["the code is written into guard.json", swap("scripts/watch/record.js", "JSON.stringify(guard, null, 2)", "JSON.stringify(Object.assign({}, guard, { c: SECRET }), null, 2)")],
+  ["the code is written into another file", function (f) { f["scripts/watch/record.js"] += "\nfs.writeFileSync(path.join(work, \"note.txt\"), SECRET);\n"; }],
+  ["a node-side request with a hidden name", function (f) { f["scripts/watch/record.js"] += "\nglobalThis[\"fe\" + \"tch\"](\"http://localhost:1/x\").catch(function () {});\n"; }],
+  ["the code is back as a word-bounded number", function (f) { f["scripts/watch/record.js"] += "\nconst n1 = /\\b4821\\b/;\n"; }],
+  ["the code is back after a backslash", function (f) { f["scripts/watch/record.js"] += "\nconst n1 = \"x\\\\b4821\";\n"; }],
+  ["the code is split in two strings", function (f) { f["scripts/watch/record.js"] += "\nconst n2 = \"48\" + \"21\";\n"; }],
+  ["the code is built from char codes", function (f) { f["scripts/watch/record.js"] += "\nconst n3 = String.fromCharCode(52, 56, 50, 49);\n"; }],
+  ["the code is in atob", function (f) { f["scripts/watch/record.js"] += "\nconst n4 = atob(\"NDgyMQ==\");\n"; }],
+  ["the code is in Buffer base64", function (f) { f["scripts/watch/build.js"] += "\nconst n5 = Buffer.from(\"NDgyMQ==\", \"base64\").toString();\n"; }],
+  ["the code is a joined number list", function (f) { f["scripts/watch/voice.js"] += "\nconst n6 = [48, 21].join(\"\");\n"; }],
+  ["the code is a joined digit-string list", function (f) { f["scripts/watch/voice.js"] += "\nconst n7 = [\"4\", \"8\", \"2\", \"1\"].join(\"\");\n"; }],
+  ["the code is a hex number", function (f) { f["scripts/watch/tutorials.js"] += "\nconst n8 = 0x12c5;\n"; }],
+  ["the code is split with concat", function (f) { f["scripts/watch/tutorials.js"] += "\nconst n9 = \"48\".concat(\"21\");\n"; }],
+  ["the code is a char-code list mapped", function (f) { f["scripts/watch/voice.js"] += "\nconst n11 = [52, 56, 50, 49].map(function (x) { return x; });\n"; }],
+  ["the code is a short number list reduced", function (f) { f["scripts/watch/voice.js"] += "\nconst n12 = [4, 8, 2, 1].reduce(function (a, b) { return a + b; }, \"\");\n"; }],
+  ["the code is in the gate file", function (f) { f["scripts/watch/gate.js"] += "\nconst n10 = 4821;\n"; }],
   ["writes let through the guard", swap("scripts/watch/record.js", "if (m === \"GET\" || m === \"HEAD\" || m === \"OPTIONS\") {\n      const u", "if (m !== \"DELETE\") {\n      const u")],
   ["a node-side request next to the guard", function (f) { f["scripts/watch/record.js"] += "\nrequire(\"https\");\n"; }],
   ["a request from the page context", function (f) { f["scripts/watch/record.js"] += "\nasync function x(ctx){ return ctx.request.post(\"/api/x\"); }\n"; }],
