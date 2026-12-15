@@ -17,20 +17,18 @@ const path = require("path");
 const T = require("./tutorials");
 
 function loadPlaywright() {
-  try { return require("playwright-core"); } catch (e) { return require(process.env.PLAYWRIGHT_CORE); }
+  if (process.env.PLAYWRIGHT_CORE) return require(process.env.PLAYWRIGHT_CORE);
+  return require("playwright-core");
 }
 const { chromium } = loadPlaywright();
 
 const slug = process.argv[2];
 const t = T[slug];
 if (!t) { console.error("Unknown video: " + slug); process.exit(1); }
-// No default host: say where to record. The live site is refused unless WATCH_ALLOW_LIVE=1 is also set.
-const BASE = String(process.env.WATCH_HOST || "").replace(/\/+$/, "");
-if (!/^https?:\/\/[^/\s]+$/.test(BASE)) { console.error("Set WATCH_HOST to the site to record, like http://localhost with its port"); process.exit(1); }
-if (/(^|\.)automateitaway\.com(:|$)/i.test(new URL(BASE).host) && process.env.WATCH_ALLOW_LIVE !== "1") {
-  console.error("That is the live site. Set WATCH_ALLOW_LIVE=1 to record there on purpose.");
-  process.exit(1);
-}
+// No default host: say where to record. Only this computer is allowed unless WATCH_ALLOW_LIVE=1 is set on purpose.
+const gate = require("./gate").hostGate(process.env.WATCH_HOST, process.env);
+if (!gate.ok) { console.error(gate.say); process.exit(1); }
+const BASE = gate.base;
 // Desk owner code for the blur pattern. Read from the environment, never printed.
 const SECRET = process.env.AIA_DESK_OWNER_CODE || "";
 if (!t.signedOut && !SECRET) { console.error("Set AIA_DESK_OWNER_CODE so the code is blurred if it ever shows."); process.exit(1); }
