@@ -201,6 +201,15 @@ function tipBehavior(tipSrc, id) {
   return out;
 }
 
+// Numbers of four digits or more that the recorder files may hold: sizes, times, colours, one z-index.
+// A desk code or any other secret number is not on this list, so it fails the check.
+const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000"];
+const WATCH_SRC = ["build.js", "record.js", "tutorials.js", "voice.js"];
+function bigNumbers(src) { return (src.match(/(?<![\w.])\d{4,}(?![\w])/g) || []); }
+function secretLooking(src) {
+  return /["'`][A-Za-z0-9_-]{24,}["'`]/.test(src) || /\b(sk|xai|ghp|gho|pk)[-_][A-Za-z0-9]{16,}/.test(src) || /Bearer\s+[A-Za-z0-9._-]{16,}/.test(src);
+}
+
 function vttCues(text) {
   const out = [];
   function sec(t) { const p = t.split(":").map(Number); return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]; }
@@ -244,6 +253,7 @@ function rules(files, sink) {
       const vtag = vids[0] || "";
       ok(vids.length === 1 && !/<(img|iframe|script|audio|embed|object)\b/i.test(main), rel + " main has one video and no other media", sink);
       ok(/\scontrols\b/.test(vtag) && /\splaysinline\b/.test(vtag) && !/autoplay|muted|loop/i.test(vtag), rel + " video has controls and does not play on its own", sink);
+      ok(/\spreload="none"/.test(vtag), rel + " video loads nothing until it is played (preload none)", sink);
       ok(vtag.indexOf(vlabel) > 0 && vtag.indexOf(' poster="/watch/video/' + slug + '.jpg"') > 0, rel + " video is named by its title and has its poster", sink);
       ok(main.indexOf('<source src="/watch/video/' + slug + '.mp4" type="video/mp4">') > 0, rel + " video plays /watch/video/" + slug + ".mp4", sink);
       ok(main.indexOf('<track kind="captions" src="/watch/video/' + slug + '.vtt" srclang="en" default>') > 0, rel + " video has its captions on by default", sink);
@@ -318,6 +328,26 @@ function rules(files, sink) {
   const fakeAt = rec.indexOf('return route.fulfill({ status: 200, contentType: "application/json", headers: { "x-watch-guard": "fake" }');
   ok(readBlock > 0 && fakeAt > readBlock && rec.split("route.continue()").length === 2 && rec.indexOf("route.continue()") < fakeAt && rec.slice(rec.indexOf("route.continue()"), fakeAt).indexOf("guard.reads++") < 0 || false, "the recorder lets only reads through and fakes every other request", sink);
   ok(/guard\.passedNonGet\.push/.test(rec) && /x-watch-guard/.test(rec), "the recorder proves no other request got through", sink);
+  // The recorder is safe to keep in a public repo: no secret in it, no host default, writes always stopped, private words blurred.
+  const watchSrc = {};
+  WATCH_SRC.forEach(function (n) { watchSrc[n] = files["scripts/watch/" + n] || ""; });
+  ok(WATCH_SRC.every(function (n) { return watchSrc[n].length > 0; }), "the recorder files are all there", sink);
+  ok(WATCH_SRC.every(function (n) { return bigNumbers(watchSrc[n]).every(function (x) { return BENIGN_NUMBERS.indexOf(x) >= 0; }); }), "no number of four digits or more in scripts/watch except plain sizes and times (no desk code)", sink);
+  ok(WATCH_SRC.every(function (n) { return !secretLooking(watchSrc[n]); }), "nothing in scripts/watch looks like a key or token", sink);
+  ["AIA_DESK_OWNER_CODE", "AIA_DESK_PASSWORD", "XAI_API_KEY"].forEach(function (name) {
+    const val = process.env[name] || "";
+    if (val.length >= 4) ok(WATCH_SRC.every(function (n) { return watchSrc[n].indexOf(val) < 0; }), "scripts/watch holds no copy of the secret set in " + name, sink);
+  });
+  ok(!/WATCH_BASE/.test(rec) && !/\|\|\s*["'`]https?:/.test(rec) && !/=\s*["'`]https?:\/\/[^"'`]*["'`];/.test(rec), "the recorder has no default host", sink);
+  ok(/process\.env\.WATCH_HOST/.test(rec) && /process\.env\.WATCH_ALLOW_LIVE !== "1"/.test(rec) && /automateitaway\\\.com/.test(rec) && /process\.exit\(1\)/.test(rec), "the recorder needs WATCH_HOST and refuses the live site unless WATCH_ALLOW_LIVE=1", sink);
+  ok(rec.split('m === "GET" || m === "HEAD" || m === "OPTIONS"').length === 3 && !/\bm\s*!==?\s*"(POST|PUT|PATCH|DELETE)"/.test(rec), "the recorder treats only GET, HEAD and OPTIONS as reads", sink);
+  ok(!/\b(?:ctx|context|page|browser)\.request\b/.test(rec) && !/require\(["'](?:https?|net|tls|node-fetch|undici|axios)["']\)/.test(rec) && rec.split("fetch(").length === 2 && rec.indexOf("route.fetch(") > 0, "the recorder sends nothing from node itself (only the one live Desk AI status read through the route)", sink);
+  const blurAt = rec.indexOf("const BLUR = ["), cardAt = rec.indexOf("const CARD_TEXT = ");
+  const blurSrc = blurAt > 0 ? rec.slice(blurAt, rec.indexOf("];", blurAt)) : "";
+  const cardSrc = cardAt > 0 ? rec.slice(cardAt, rec.indexOf("\n", cardAt)) : "";
+  ok(["#who-chip", "#who-line", "#desk-chips button", "#desk-on", "#drop-on b", "#queue-desk-buttons button", ".queue-id-desk", "#desk-ais", "#cs-desk-name"].every(function (sel) { return blurSrc.indexOf('"' + sel + '"') > 0; }), "the blur list covers the desk name spots", sink);
+  ok(cardSrc.indexOf("article.item") > 0 && cardSrc.indexOf("q-card") > 0 && cardSrc.indexOf("button[data-queue-desk]") > 0 && cardSrc.indexOf(".queue-history li") > 0, "the blur list covers card text and card desk buttons", sink);
+  ok(/process\.env\.AIA_DESK_OWNER_CODE/.test(rec) && /secret: SECRET/.test(rec) && /new RegExp\("\(\\\\S\+/.test(rec) && /secret \? "\|\\\\b" \+ secret/.test(rec) && !/console\.(log|error|warn)\([^)]*(SECRET|secret)/.test(rec), "the desk code blur is built from the environment and never printed", sink);
   ok(require("crypto").createHash("sha256").update(files["help.html"] || "").digest("hex") === HELP_SHA, "help.html is byte for byte the same as main", sink);
 
   const css = files["theme.css"] || "";
@@ -350,6 +380,7 @@ function realFiles() {
   ["aia-tip.js", "theme.css", "vercel.json", ".vercelignore", "package.json", "help.html"].forEach(function (n) { files[n] = read(n); });
   files["api-list"] = fs.readdirSync(path.join(root, "api")).join("\n");
   files["scripts/watch/record.js"] = read("scripts/watch/record.js");
+  WATCH_SRC.forEach(function (n) { files["scripts/watch/" + n] = read("scripts/watch/" + n); });
   files.tutorials = require("./watch/tutorials");
   VIDEOS.forEach(function (slug) {
     const base = path.join(root, "watch", "video", slug);
@@ -419,7 +450,23 @@ const MUTANTS = [
   ["a /watch wildcard", swap("vercel.json", "\"redirects\": [", "\"redirects\": [\n    { \"source\": \"/watch/:slug*\", \"destination\": \"/watch/drop-work.html\", \"permanent\": false },")],
   ["the check left out of npm test", swap("package.json", "node scripts/check-watch-pages.js", "node scripts/check-nothing.js")],
   ["a watch file under api/", function (f) { f["api-list"] += "\nwatch.js"; }],
-  [".vercelignore hides /watch", function (f) { f[".vercelignore"] += "watch/\n"; }]
+  [".vercelignore hides /watch", function (f) { f[".vercelignore"] += "watch/\n"; }],
+  ["a desk code put back in the recorder", function (f) { f["scripts/watch/record.js"] += "\nconst deskCode = 4821;\n"; }],
+  ["a code put in another recorder file", function (f) { f["scripts/watch/build.js"] += "\nconst pin = 90417;\n"; }],
+  ["a token-looking string in the recorder", function (f) { f["scripts/watch/voice.js"] += "\nconst k = \"abcdefghijklmnopqrstuvwxyz0123456789\";\n"; }],
+  ["a key prefix in the recorder", function (f) { f["scripts/watch/voice.js"] += "\nconst k = 'sk-abcdefghijklmnop1234';\n"; }],
+  ["the live host is the default again", swap("scripts/watch/record.js", "String(process.env.WATCH_HOST || \"\")", "String(process.env.WATCH_HOST || \"https://example.test\")")],
+  ["the old WATCH_BASE is back", function (f) { f["scripts/watch/record.js"] += "\nconst B2 = process.env.WATCH_BASE;\n"; }],
+  ["the live-site refusal removed", swap("scripts/watch/record.js", "process.env.WATCH_ALLOW_LIVE !== \"1\"", "false")],
+  ["writes let through the guard", swap("scripts/watch/record.js", "if (m === \"GET\" || m === \"HEAD\" || m === \"OPTIONS\") {\n      const u", "if (m !== \"DELETE\") {\n      const u")],
+  ["a node-side request next to the guard", function (f) { f["scripts/watch/record.js"] += "\nrequire(\"https\");\n"; }],
+  ["a request from the page context", function (f) { f["scripts/watch/record.js"] += "\nasync function x(ctx){ return ctx.request.post(\"/api/x\"); }\n"; }],
+  ["the desk chip blur removed", swap("scripts/watch/record.js", "\"#desk-chips button\",", "\"#x-none\",")],
+  ["the header chip blur removed", swap("scripts/watch/record.js", "\"#who-chip\", ", "")],
+  ["the card text blur removed", swap("scripts/watch/record.js", "article.item, article.q-card, .q-card) button[data-queue-desk]", "article.q-card) button[data-queue-desk]")],
+  ["the code no longer passed to the page", swap("scripts/watch/record.js", ", secret: SECRET", "")],
+  ["the code is printed", function (f) { f["scripts/watch/record.js"] += "\nconsole.log(SECRET);\n"; }],
+  ["the video preloads", swap("watch/drop-work.html", "preload=\"none\"", "preload=\"metadata\"")]
 ];
 let caught = 0;
 MUTANTS.forEach(function (m) {
