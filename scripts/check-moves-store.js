@@ -20,7 +20,10 @@ require("./_env-guard");
 //   trashCap   100 items and 1.5 MB: a full Trash refuses the new one and drops nothing
 //   prev       one previous value per item and field; replacing or aging one is counted
 //   read       movesOf filters, limits and hands out copies
-//   budget     moves plus Trash stay under 2 MB inside the store
+//   budget     moves plus Trash stay under 2 MB inside the store; over it a record is refused (store-full)
+//   bound      kill, Yes, Empty and desk-delete rows never fold, so once they fill the cap the next one is refused
+//              (moves-full) and nothing already written is dropped
+//   slug       a desk id is checked with the slug rule, so key-west-bakery or token-shop is a normal desk id
 // Fake keys only. Usage: node scripts/check-moves-store.js
 //                        node scripts/check-moves-store.js --mutants
 const fs = require("fs");
@@ -165,7 +168,9 @@ async function behavior() {
       password: "pw1", pin: "4821", pinHash: "h1", sealed: "s1", token: "tok1", tokenHash: "th1", secrets: { a: 1 }, hook: "hk1", deskCode: "dc1", session: "se1", "x-pin": "xp1", aia_session: "as1", apiToken: "at1", clientSecret: "cs1",
       cvc: "123", iban: "DE89370400440532013000", bank: "b1", routing: "021000021", accountNumber: "000123456789", cardNumber: "4111 1111 1111 1111",
       people: [{ name: "Jane", pin: "9", token: "t2" }], nested: { deep: { password: "pw2", keep: "yes" } },
-      memo: "paid with 4111-1111-1111-1111 ok"
+      memo: "paid with 4111-1111-1111-1111 ok",
+      ownerCode: "oc1", OWNERCODE: "oc2", promo_code: "pc1", apiKey: "ak1", api_key: "ak2", authorization: "az1", Authorization: "az2",
+      header: "Bearer bt1", note2: "  bearer bt2", list: ["Bearer bt3", "keep-list"], plain: "Bearers of good news"
     };
     const r = lib.putInTrash({ kind: "card", id: "job_9", from: "desk:a", by: "owner", body: body });
     ok(r.ok === true, "a card goes to Trash");
@@ -181,6 +186,10 @@ async function behavior() {
     ok(!/4111/.test(row.body.memo) && /paid with/.test(row.body.memo), "a card number inside text is stripped, the rest stays");
     ok(JSON.stringify(mem.moves).indexOf("Jane") < 0 && JSON.stringify(mem.moves).indexOf("invoice") < 0, "the record of that delete holds no title or name");
     ok(row.h === h12(row.body) && row.n === Buffer.byteLength(JSON.stringify(row.body)), "hash and size are of the cleaned body");
+    ["ownerCode", "OWNERCODE", "promo_code"].forEach(function (k) { ok(!(k in row.body), "a key ending in code (" + k + ") is stripped"); });
+    ["apiKey", "api_key", "authorization", "Authorization"].forEach(function (k) { ok(!(k in row.body), "Trash body has no " + k + " key"); });
+    ["oc1", "oc2", "pc1", "ak1", "ak2", "az1", "az2", "bt1", "bt2", "bt3"].forEach(function (v) { ok(JSON.stringify(row.body).indexOf(v) < 0, "Trash body does not hold " + v); });
+    ok(!("header" in row.body) && !("note2" in row.body) && row.body.list[1] === "keep-list" && row.body.plain === "Bearers of good news", "a value that starts with Bearer is stripped, other text stays");
   });
 
   await group("cap", function (ok) {
@@ -192,8 +201,16 @@ async function behavior() {
     ok(sum(rows, "c") === N, "every row is still counted: the counts add up to " + N + " (" + sum(rows, "c") + ")");
     ok(rows.length > 100 && String(rows[0].id) === "j" + (N - 1), "the newest rows stay raw, the oldest fold");
     reset();
+    for (let i = 0; i < 2000; i++) lib.noteMove({ who: "rule", did: "pass", kind: "card", id: "j" + i, from: "", to: "" });
+    ok(mem.moves.length === 2000 && mem.moves.every(function (r) { return !r.c; }), "at exactly 2,000 rows nothing folds");
+    lib.noteMove({ who: "rule", did: "pass", kind: "card", id: "j2000", from: "", to: "" });
+    ok(mem.moves.length <= 2000 && sum(mem.moves, "c") === 2001, "row 2,001 folds the store back to 2,000 or fewer, all 2,001 still counted (" + mem.moves.length + ")");
+    const raw = mem.moves.filter(function (r) { return !r.c; });
+    ok(raw.length >= 1000 && mem.moves.slice(0, 1000).every(function (r, i) { return !r.c && r.id === "j" + (2000 - i); }), "over the cap the newest 1,000 rows stay raw and in order; the oldest half folds");
+    ok(mem.moves.slice(1000).every(function (r) { return !!r.c || Number(String(r.id).slice(1)) < 1001; }), "only the oldest rows fold");
+    reset();
     const big = "x".repeat(55);
-    for (let i = 0; i < 1400; i++) lib.noteMove({ who: "rule", did: "pass", kind: "card", id: "k" + i + big, from: "desk:" + big + i, to: "desk:" + big, h: "9f3a1c07b2e4", n: 1000 });
+    for (let i = 0; i < 1400; i++) lib.noteMove({ who: "rule", did: "pass", kind: "card", id: "k" + i + big, from: "queue:" + big + i, to: "queue:" + big, h: "9f3a1c07b2e4", n: 1000 });
     ok(JSON.stringify(mem.moves).length <= 300 * 1024 && mem.moves.length < 1400, "rows of about 400 bytes stop at 300 KB, not 2,000 rows (" + JSON.stringify(mem.moves).length + " bytes, " + mem.moves.length + " rows)");
     ok(sum(mem.moves, "c") === 1400 && sum(mem.moves, "n") === 1400 * 1000, "counts and byte sums are all still there after the byte cap");
     reset();
@@ -362,6 +379,39 @@ async function behavior() {
     ok(lib.movesOf({}, 100000).length === 200, "a huge limit is cut to 200");
   });
 
+  await group("bound", function (ok) {
+    let okN = 0, full = 0, other = 0;
+    for (let i = 0; i < 4000; i++) {
+      const before = mem.moves;
+      const w = lib.writeMove({ who: "owner", did: i % 2 ? "kill" : "ship", kind: "card", id: "job_k" + i, from: "desk:a", to: "" });
+      if (w.ok) okN += 1; else if (w.code === "moves-full" && mem.moves === before) full += 1; else other += 1;
+    }
+    ok(mem.moves.length <= 2000 && JSON.stringify(mem.moves).length <= 300 * 1024, "4,000 kill and Yes rows stay inside 2,000 rows and 300 KB (" + mem.moves.length + " rows, " + JSON.stringify(mem.moves).length + " bytes)");
+    ok(full > 0 && other === 0 && okN + full === 4000, "the ones that do not fit are refused with moves-full and change nothing (" + okN + " kept, " + full + " refused)");
+    ok(mem.moves.length === okN && mem.moves.every(function (r) { return !r.c; }), "every accepted kill or Yes row is still there, raw");
+    ok(lib.noteMove({ who: "owner", did: "kill", kind: "card", id: "job_x", from: "", to: "" }) === null, "noteMove answers null when full");
+    const snapM = JSON.stringify(mem.moves);
+    const p = lib.putInTrash({ kind: "card", id: "job_t", from: "desk:a", by: "owner", body: { a: 1 } });
+    ok(p.ok === false && p.code === "moves-full" && mem.trash.length === 0 && JSON.stringify(mem.moves) === snapM, "a delete to Trash with no room for its record is refused, nothing written");
+    mem.trash = [{ tid: "t_1", kind: "card", id: "job_1", from: "desk:a", at: new Date().toISOString(), sid: "", by: "owner", h: "9f3a1c07b2e4", n: 5, body: { a: 1 } }];
+    const tk = lib.takeFromTrash("t_1", { by: "owner" });
+    ok(tk.ok === false && tk.code === "moves-full" && mem.trash.length === 1, "a Put back with no room for its record is refused, the row stays");
+    const em = lib.emptyTrash({ by: "owner", confirmEmpty: "yes" });
+    ok(em.ok === false && em.code === "moves-full" && mem.trash.length === 1 && JSON.stringify(mem.moves) === snapM, "an Empty with no room for its records is refused, the body stays");
+  });
+
+  await group("slug", function (ok) {
+    ["key-west-bakery", "token-shop", "secret-garden-florist", "sk-auto-detail", "passwater-farms", "sess-studio", "pk-plumbing", "bearer-creek-cafe", "demo-desk", "a"].forEach(function (slug) {
+      ok(!!lib.noteMove({ who: "owner", did: "delete", kind: "desk", id: slug, from: "desk:" + slug, to: "gone", h: "9f3a1c07b2e4", n: 10 }), "desk id " + slug + " is a normal slug and is kept");
+      ok(!!lib.noteMove({ who: "owner", did: "pass", kind: "card", id: "job_1", from: "desk:" + slug, to: "desk:" + slug }), "place desk:" + slug + " is kept");
+    });
+    ["Key West Bakery", "key_west", "Token-Shop", "-x", "x-", "", "a".repeat(41), "jane@x.com", "key west"].forEach(function (slug) {
+      ok(lib.noteMove({ who: "owner", did: "delete", kind: "desk", id: slug, from: "", to: "gone" }) === null, "desk id " + JSON.stringify(slug.slice(0, 20)) + " is not a slug and is refused");
+      ok(lib.noteMove({ who: "owner", did: "pass", kind: "card", id: "job_1", from: "desk:" + slug, to: "" }) === null, "place desk:" + JSON.stringify(slug.slice(0, 20)) + " is refused");
+    });
+    ok(lib.putInTrash({ kind: "desk", id: "token-shop", from: "account:a1", by: "owner", body: { a: 1 } }).ok === true, "a desk named token-shop can go to Trash");
+  });
+
   await group("budget", async function (ok) {
     reset();
     const base = JSON.stringify(lib.__dbg.payload()).length;
@@ -371,6 +421,11 @@ async function behavior() {
     const grown = JSON.stringify(lib.__dbg.payload()).length - base;
     ok(grown <= 2 * 1024 * 1024, "moves plus Trash grow the store payload by " + grown + " bytes, at most 2 MB");
     ok(mem.trash.length <= 100, "Trash is at most 100 items after 300 tries (" + mem.trash.length + ")");
+    reset();
+    lib.applyStore({ trash: [{ tid: "t_big", kind: "card", id: "job_big", from: "", at: new Date().toISOString(), sid: "", by: "owner", h: "9f3a1c07b2e4", n: 1, body: { t: "z".repeat(2 * 1024 * 1024) } }] });
+    const snapT = JSON.stringify(mem.moves);
+    const w = lib.writeMove({ who: "owner", did: "pass", kind: "card", id: "job_1", from: "", to: "" });
+    ok(w.ok === false && w.code === "store-full" && JSON.stringify(mem.moves) === snapT && mem.trash.length === 1, "a store already over 2 MB refuses a new record with store-full and drops nothing");
   });
 
   try { fs.unlinkSync(store); } catch (e) { /* none */ }
@@ -381,10 +436,10 @@ const MUTS = [
   { name: "payload omits moves (the R1 bug)", groups: ["persist"], file: J, from: "    moves: Array.isArray(mem.moves) ? mem.moves : [],\n", to: "" },
   { name: "payload omits trash", groups: ["persist"], file: J, from: "    trash: Array.isArray(mem.trash) ? mem.trash : [],\n", to: "" },
   { name: "shape drops moves on load", groups: ["persist"], file: J, from: "    moves: Array.isArray(parsed.moves) ? parsed.moves : [],\n", to: "    moves: [],\n" },
-  { name: "applyStore does not take trash", groups: ["persist"], file: J, from: "  mem.trash = next.trash;\n", to: "" },
-  { name: "row cap removed", groups: ["cap"], file: J, from: "  if (rows.length > MOVE_LIMITS.movesMax) return true;\n", to: "" },
-  { name: "byte cap removed", groups: ["cap"], file: J, from: "  return rows.length >= 700 && JSON.stringify(rows).length > MOVE_LIMITS.movesBytes;\n", to: "  return false;\n" },
-  { name: "cap drops the oldest rows instead of folding them", groups: ["cap", "protect"], file: J, from: "  mem.moves = rows;\n  return { before", to: "  mem.moves = rows.slice(0, 500);\n  return { before" },
+  { name: "applyStore does not take trash", groups: ["budget", "persist"], file: J, from: "  mem.trash = next.trash;\n", to: "" },
+  { name: "row cap removed", groups: ["bound", "cap"], file: J, from: "  if (rows.length > MOVE_LIMITS.movesMax) return true;\n", to: "" },
+  { name: "byte cap removed", groups: ["cap"], file: J, from: "  return rows.length >= 700 && movesBytes(rows) > MOVE_LIMITS.movesBytes;\n", to: "  return false;\n" },
+  { name: "cap drops the oldest rows instead of folding them", groups: ["bound", "cap", "protect"], file: J, from: "  mem.moves = rows;\n  return { before", to: "  mem.moves = rows.slice(0, 500);\n  return { before" },
   { name: "squash drops counts", groups: ["squash", "cap"], file: J, from: "      hit.c = (hit.c || 1) + f.c;\n", to: "      hit.c = hit.c || 1;\n" },
   { name: "squash drops the byte sum", groups: ["squash", "cap"], file: J, from: "      hit.n = (Number(hit.n) || 0) + f.n;\n", to: "      hit.n = Number(hit.n) || 0;\n" },
   { name: "automatic hops fold at 90 days, not 30", groups: ["squash"], file: J, from: 'r.who === "rule" || r.who === "default" ? L.autoFoldDays : L.foldDays', to: "L.foldDays" },
@@ -392,29 +447,41 @@ const MUTS = [
   { name: "month rows never fold to a year", groups: ["squash"], file: J, from: '  step((r) => String(r.at).length === 7 && age(r) > L.monthToYearDays, "year", false);\n', to: "" },
   { name: "a did outside the closed list is accepted", groups: ["did"], file: J, from: "MOVE_DID.indexOf(rec.did) < 0 || ", to: "" },
   { name: "a who outside the closed list is accepted", groups: ["fields"], file: J, from: "MOVE_WHO.indexOf(rec.who) < 0 || MOVE_DID", to: "MOVE_DID" },
-  { name: "a place that is not level:id is accepted", groups: ["fields"], file: J, from: "  if (i > 0 && MOVE_LEVEL.indexOf(s.slice(0, i)) >= 0 && moveId(s.slice(i + 1))) return s;\n  if (fieldOk && /^[a-z][a-z0-9_]{0,23}$/.test(s)) return s;\n  return null;", to: "  return s;" },
+  { name: "a place that is not level:id is accepted", groups: ["fields", "slug"], file: J, from: "  if (i > 0 && MOVE_LEVEL.indexOf(lvl) >= 0 && (lvl === \"desk\" ? moveSlug(s.slice(i + 1)) : moveId(s.slice(i + 1)))) return s;\n  if (fieldOk && /^[a-z][a-z0-9_]{0,23}$/.test(s)) return s;\n  return null;", to: "  return s;" },
   { name: "the caller sets the time", groups: ["fields"], file: J, from: "at: new Date().toISOString(), who: rec.who", to: "at: rec.at || new Date().toISOString(), who: rec.who" },
   { name: "a record keeps no hash and no size", groups: ["cap", "empty", "fields", "prev", "trash"], file: J, from: ", h: h, n: n };", to: ", h: \"\", n: \"\" };" },
-  { name: "a title leaks: any text is accepted as an id", groups: ["fields", "leak", "trash"], file: J, from: "  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(s) || MOVE_SECRET_ID.test(s)) return null;\n", to: "  if (!s) return null;\n" },
+  { name: "a title leaks: any text is accepted as an id", groups: ["leak", "trash"], file: J, from: "  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(s) || MOVE_SECRET_ID.test(s)) return null;\n", to: "  if (!s) return null;\n" },
   { name: "a token leaks: a secret-looking id is accepted", groups: ["leak"], file: J, from: "|| MOVE_SECRET_ID.test(s)) return null;", to: ") return null;" },
   { name: "a title or token leaks: unknown fields are copied into the record", groups: ["fields", "leak"], file: J, from: "  return { at: new Date().toISOString(), who: rec.who,", to: "  return { ...rec, at: new Date().toISOString(), who: rec.who," },
   { name: "Trash body is not cleaned (secrets and card numbers stay)", groups: ["trashClean"], file: J, from: "  const clean = moveClean(body === undefined ? null : body, 0);\n", to: "  const clean = body === undefined ? null : body;\n" },
   { name: "card numbers in text are not stripped", groups: ["trashClean"], file: J, from: '  if (typeof v === "string") return v.replace(/\\b(?:\\d[ -]?){13,19}\\b/g, "");\n', to: "  if (typeof v === \"string\") return v;\n" },
-  { name: "kill, Yes, Empty and desk delete rows can be folded", groups: ["protect"], file: J, from: '  return r.did === "kill" || r.did === "ship" || r.did === "empty" || (r.did === "delete" && r.kind === "desk");\n', to: "  return false;\n" },
+  { name: "kill, Yes, Empty and desk delete rows can be folded", groups: ["bound", "protect"], file: J, from: '  return r.did === "kill" || r.did === "ship" || r.did === "empty" || (r.did === "delete" && r.kind === "desk");\n', to: "  return false;\n" },
   { name: "Trash row cap removed", groups: ["trashCap"], file: J, from: "if (all.length > MOVE_LIMITS.trashMax || JSON.stringify(all)", to: "if (JSON.stringify(all)" },
   { name: "Trash byte cap removed", groups: ["trashCap"], file: J, from: " || JSON.stringify(all).length > MOVE_LIMITS.trashBytes) return { ok: false, code: \"trash-full\" };", to: ") return { ok: false, code: \"trash-full\" };" },
   { name: "a full Trash drops the oldest instead of refusing", groups: ["trashCap"], file: J, from: "if (all.length > MOVE_LIMITS.trashMax || JSON.stringify(all).length > MOVE_LIMITS.trashBytes) return { ok: false, code: \"trash-full\" };", to: "while (all.length > MOVE_LIMITS.trashMax) all.pop();" },
-  { name: "delete to Trash writes no record", groups: ["empty", "persist", "trash"], file: J, from: '  if (kind !== "prev") noteMove({ who: item.by, did: "delete"', to: '  if (false) noteMove({ who: item.by, did: "delete"' },
-  { name: "Put back leaves the row in Trash", groups: ["trash"], file: J, from: "  mem.trash = rows.filter((r) => r !== row);\n  noteMove({\n    who: MOVE_WHO", to: "  noteMove({\n    who: MOVE_WHO" },
-  { name: "Put back writes no record", groups: ["trash"], file: J, from: 'did: "restore", kind:', to: 'did: "bogus", kind:' },
+  { name: "delete to Trash writes no record", groups: ["bound", "empty", "persist", "trash"], file: J, from: '  const dm = kind !== "prev" ? writeMove(', to: '  const dm = false ? writeMove(' },
+  { name: "Put back leaves the row in Trash", groups: ["trash"], file: J, from: "  if (!w.ok) return { ok: false, code: w.code };\n  mem.trash = rows.filter((r) => r !== row);\n", to: "  if (!w.ok) return { ok: false, code: w.code };\n" },
+  { name: "Put back writes no record", groups: ["bound", "trash"], file: J, from: 'did: "restore", kind:', to: 'did: "bogus", kind:' },
   { name: "Empty works without a Yes", groups: ["empty"], file: J, from: '  if (opts.confirmEmpty !== "yes") return { ok: false, status: 403, code: "needs-yes" };\n', to: "" },
   { name: "Empty works for any role", groups: ["empty"], file: J, from: '  if (opts.by !== "owner") return { ok: false, status: 403, code: "owner-only" };\n', to: "" },
   { name: "Empty keeps the body", groups: ["empty"], file: J, from: "  mem.trash = rows.filter((r) => hit.indexOf(r) < 0);\n", to: "  mem.trash = rows.map((r) => r);\n" },
-  { name: "Empty writes no record", groups: ["empty"], file: J, from: '    noteMove({ who: "owner", did: "empty"', to: '    0 && noteMove({ who: "owner", did: "empty"' },
+  { name: "Empty writes no record", groups: ["bound", "empty"], file: J, from: '    const w = writeMove({ who: "owner", did: "empty"', to: '    const w = { ok: true }; void ({ who: "owner", did: "empty"' },
   { name: "a previous value is not replaced by the next edit", groups: ["prev"], file: J, from: "  const next = old ? rows.filter((r) => r !== old) : rows;\n", to: "  const next = rows;\n" },
-  { name: "a replaced previous value leaves no squash record", groups: ["prev"], file: J, from: '  if (old) noteMove({ who: item.by, did: "squash"', to: '  if (false) noteMove({ who: item.by, did: "squash"' },
-  { name: "an aged previous value is dropped without a count", groups: ["prev"], file: J, from: '      noteMove({ who: "system", did: "squash", kind: "field", id: r.id', to: '      0 && noteMove({ who: "system", did: "squash", kind: "field", id: r.id' },
+  { name: "a replaced previous value leaves no squash record", groups: ["prev"], file: J, from: '  const sq = old ? writeMove(', to: '  const sq = false ? writeMove(' },
+  { name: "an aged previous value is dropped without a count", groups: ["prev"], file: J, from: '      if (!writeMove({ who: "system", did: "squash"', to: '      if (0 && !writeMove({ who: "system", did: "squash"' },
   { name: "movesOf hands out the stored rows", groups: ["read"], file: J, from: ".slice(0, n).map((r) => Object.assign({}, r));", to: ".slice(0, n);" },
+  { name: "M04: the cap lets 2,001 rows through", groups: ["bound", "cap"], file: J, from: "  if (rows.length > MOVE_LIMITS.movesMax) return true;\n", to: "  if (rows.length > MOVE_LIMITS.movesMax + 1) return true;\n" },
+  { name: "M19: over the cap the newest half folds instead of the oldest", groups: ["cap"], file: J, from: "return (r, i) => i >= k; };", to: "return (r, i) => i < k; };" },
+  { name: "kill, Yes, Empty and desk-delete rows are unbounded", groups: ["bound"], file: J, from: '  if (movesOver(mem.moves)) { mem.moves = before; return { ok: false, code: "moves-full" }; }\n', to: "" },
+  { name: "the 2 MB budget is not applied", groups: ["budget"], file: J, from: '  if (storeOver(mem.moves, trashRows())) { mem.moves = before; return { ok: false, code: "store-full" }; }\n', to: "" },
+  { name: "a refused Trash delete record still puts the item in Trash", groups: ["bound"], file: J, from: "  if (!dm.ok) { mem.moves = keepMoves; return { ok: false, code: dm.code }; }\n", to: "" },
+  { name: "a refused Put back record still takes the row", groups: ["bound"], file: J, from: "  if (!w.ok) return { ok: false, code: w.code };\n  mem.trash = rows.filter((r) => r !== row);\n", to: "  mem.trash = rows.filter((r) => r !== row);\n" },
+  { name: "a refused Empty record still empties", groups: ["bound"], file: J, from: "    if (!w.ok) { mem.moves = keepMoves; return { ok: false, code: w.code }; }\n", to: "" },
+  { name: "desk ids use the secret-id filter (F1)", groups: ["slug"], file: J, from: '  const id = rec.kind === "desk" ? moveSlug(rec.id) : moveId(rec.id);', to: "  const id = moveId(rec.id);" },
+  { name: "desk places use the secret-id filter (F1)", groups: ["slug"], file: J, from: '(lvl === "desk" ? moveSlug(s.slice(i + 1)) : moveId(s.slice(i + 1)))', to: "moveId(s.slice(i + 1))" },
+  { name: "keys ending in code are kept in a Trash body", groups: ["trashClean"], file: J, from: "|(token|secret|password)$|code$/;", to: "|(token|secret|password)$/;" },
+  { name: "apiKey and authorization are kept in a Trash body", groups: ["trashClean"], file: J, from: "|tokenhash|apikey|authorization)$", to: "|tokenhash)$" },
+  { name: "Bearer values are kept in a Trash body", groups: ["trashClean"], file: J, from: '      if (typeof v[k] === "string" && /^\\s*bearer\\s/i.test(v[k])) return;\n', to: "" },
   { name: "movesOf has no upper limit", groups: ["read"], file: J, from: "Math.min(Math.max(Number(limit) || 50, 1), 200)", to: "Math.max(Number(limit) || 50, 1)" }
 ];
 

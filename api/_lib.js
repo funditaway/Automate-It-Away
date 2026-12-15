@@ -1582,7 +1582,7 @@ const MOVE_LIMITS = {
 };
 const MOVE_HUMAN = ["owner", "staff", "helper", "member", "friend", "family"];
 const MOVE_BOT = ["agent", "ai", "si"];
-const MOVE_SECRET_KEY = /^(password|passcode|pass|pin|pinhash|sealed|secret|secrets|hook|deskcode|session|sessions|xpin|aiasession|cvc|cvv|iban|bank|routing|routingnumber|accountnumber|cardnumber|token|tokenhash)$|(token|secret|password)$/;
+const MOVE_SECRET_KEY = /^(password|passcode|pass|pin|pinhash|sealed|secret|secrets|hook|deskcode|session|sessions|xpin|aiasession|cvc|cvv|iban|bank|routing|routingnumber|accountnumber|cardnumber|token|tokenhash|apikey|authorization)$|(token|secret|password)$|code$/;
 const MOVE_SECRET_ID = /token|secret|passw|bearer|api[-_]?key|^(sk|pk|tok|key|sess)[-_]|^ghp_|^xai-/i;
 
 function moveId(v) {
@@ -1591,13 +1591,21 @@ function moveId(v) {
   return s;
 }
 
+// A desk id is its slug: the rule slugify() already makes (a-z, 0-9 and dashes, at most 40). Shop names such as
+// key-west-bakery or token-shop are plain slugs, so the secret-id filter above is not used for desk ids.
+function moveSlug(v) {
+  const s = String(v == null ? "" : v);
+  return s && slugify(s) === s ? s : null;
+}
+
 // "" (nothing), "trash", "gone", or "<level>:<id>". For an edit (and the squash or restore of one), "to" may be a field name.
 function movePlace(v, fieldOk) {
   const s = String(v == null ? "" : v);
   if (!s) return "";
   if (MOVE_PLACE.indexOf(s) >= 0) return s;
   const i = s.indexOf(":");
-  if (i > 0 && MOVE_LEVEL.indexOf(s.slice(0, i)) >= 0 && moveId(s.slice(i + 1))) return s;
+  const lvl = s.slice(0, i);
+  if (i > 0 && MOVE_LEVEL.indexOf(lvl) >= 0 && (lvl === "desk" ? moveSlug(s.slice(i + 1)) : moveId(s.slice(i + 1)))) return s;
   if (fieldOk && /^[a-z][a-z0-9_]{0,23}$/.test(s)) return s;
   return null;
 }
@@ -1631,10 +1639,12 @@ function moveClean(v, depth) {
     Object.keys(v).forEach((k) => {
       if (MOVE_SECRET_KEY.test(String(k).toLowerCase().replace(/[^a-z0-9]/g, ""))) return;
       if (typeof v[k] === "function" || v[k] === undefined) return;
+      if (typeof v[k] === "string" && /^\s*bearer\s/i.test(v[k])) return;
       out[k] = moveClean(v[k], depth + 1);
     });
     return out;
   }
+  if (typeof v === "string" && /^\s*bearer\s/i.test(v)) return "";
   if (typeof v === "string") return v.replace(/\b(?:\d[ -]?){13,19}\b/g, "");
   return v;
 }
@@ -1652,7 +1662,7 @@ function moveSeal(body) {
 function moveRow(rec) {
   rec = rec && typeof rec === "object" ? rec : {};
   if (MOVE_WHO.indexOf(rec.who) < 0 || MOVE_DID.indexOf(rec.did) < 0 || MOVE_KIND.indexOf(rec.kind) < 0) return null;
-  const id = moveId(rec.id);
+  const id = rec.kind === "desk" ? moveSlug(rec.id) : moveId(rec.id);
   const from = movePlace(rec.from, false);
   const to = movePlace(rec.to, rec.did === "edit" || rec.did === "squash" || rec.did === "restore");
   if (id === null || from === null || to === null) return null;
@@ -1700,10 +1710,17 @@ function moveFoldPass(rows, pick, gran, noPlace) {
   return { rows: out };
 }
 
+// Size of the moves array in JSON bytes, measured once per array and then carried forward as rows are added.
+let movesSize = { ref: null, len: -1, bytes: 0 };
+function movesBytes(rows) {
+  if (movesSize.ref !== rows || movesSize.len !== rows.length) movesSize = { ref: rows, len: rows.length, bytes: JSON.stringify(rows).length };
+  return movesSize.bytes;
+}
+
 function movesOver(rows) {
   if (rows.length > MOVE_LIMITS.movesMax) return true;
   // A row is at most about 420 bytes, so fewer than 700 rows cannot reach the byte cap.
-  return rows.length >= 700 && JSON.stringify(rows).length > MOVE_LIMITS.movesBytes;
+  return rows.length >= 700 && movesBytes(rows) > MOVE_LIMITS.movesBytes;
 }
 
 // Squash: old raw rows fold into counts (raw 90 days, automatic hops 30), day rows older than a year
@@ -1738,13 +1755,40 @@ function squashMoves(opts) {
   return { before: before, after: rows.length, folded: before - rows.length };
 }
 
-function noteMove(rec) {
+// Trash size, re-measured only when the Trash array changes.
+let trashSize = { ref: null, len: -1, bytes: 0 };
+function trashBytes(rows) {
+  if (trashSize.ref !== rows || trashSize.len !== rows.length) trashSize = { ref: rows, len: rows.length, bytes: JSON.stringify(rows).length };
+  return trashSize.bytes;
+}
+
+// Moves plus Trash stay under the 2 MB budget inside the store file.
+function storeOver(moves, trash) {
+  const tb = trashBytes(trash);
+  if (moves.length < 700 && tb + 700 * 420 <= MOVE_LIMITS.totalBytes) return false;
+  return movesBytes(moves) + tb > MOVE_LIMITS.totalBytes;
+}
+
+// Write one record: { ok: true, row } or { ok: false, code }. Codes: "bad" (not on the closed lists),
+// "moves-full" (rows that never fold already fill the row or byte cap), "store-full" (moves plus Trash would
+// pass the 2 MB budget). A refused record changes nothing, and nothing already written is dropped to make room.
+function writeMove(rec) {
   const row = moveRow(rec);
-  if (!row) return null;
+  if (!row) return { ok: false, code: "bad" };
   if (!Array.isArray(mem.moves)) mem.moves = [];
-  mem.moves = [row].concat(mem.moves);
+  const before = mem.moves;
+  const size = movesSize.ref === before && movesSize.len === before.length ? movesSize.bytes : -1;
+  mem.moves = [row].concat(before);
+  if (size >= 0) movesSize = { ref: mem.moves, len: mem.moves.length, bytes: before.length ? size + JSON.stringify(row).length + 1 : JSON.stringify(row).length + 2 };
   if (movesOver(mem.moves)) squashMoves();
-  return Object.assign({}, row);
+  if (movesOver(mem.moves)) { mem.moves = before; return { ok: false, code: "moves-full" }; }
+  if (storeOver(mem.moves, trashRows())) { mem.moves = before; return { ok: false, code: "store-full" }; }
+  return { ok: true, row: Object.assign({}, row) };
+}
+
+function noteMove(rec) {
+  const w = writeMove(rec);
+  return w.ok ? w.row : null;
 }
 
 function movesOf(filter, limit) {
@@ -1769,7 +1813,7 @@ function trashAgePrev(now) {
   rows.forEach((r) => {
     const t = r && moveTime(r.at);
     if (r && r.kind === "prev" && t !== null && (now - t) / 86400000 > MOVE_LIMITS.prevDays) {
-      noteMove({ who: "system", did: "squash", kind: "field", id: r.id, from: "", to: r.field || "", h: r.h, n: r.n });
+      if (!writeMove({ who: "system", did: "squash", kind: "field", id: r.id, from: "", to: r.field || "", h: r.h, n: r.n }).ok) keep.push(r);
     } else keep.push(r);
   });
   if (keep.length !== rows.length) mem.trash = keep;
@@ -1779,7 +1823,7 @@ function trashAgePrev(now) {
 function putInTrash(item) {
   item = item && typeof item === "object" ? item : {};
   const kind = item.kind === "prev" ? "prev" : (MOVE_KIND.indexOf(item.kind) >= 0 ? item.kind : null);
-  const id = moveId(item.id);
+  const id = kind === "desk" ? moveSlug(item.id) : moveId(item.id);
   const from = movePlace(item.from, false);
   const sid = item.sid == null || item.sid === "" ? "" : moveId(item.sid);
   const field = kind === "prev" ? String(item.field || "") : "";
@@ -1797,9 +1841,13 @@ function putInTrash(item) {
   if (kind === "prev") { row.field = field; row.expect = expect; }
   const all = [row].concat(next);
   if (all.length > MOVE_LIMITS.trashMax || JSON.stringify(all).length > MOVE_LIMITS.trashBytes) return { ok: false, code: "trash-full" };
-  if (old) noteMove({ who: item.by, did: "squash", kind: "field", id: id, from: "", to: field, h: old.h, n: old.n });
+  if (storeOver(mem.moves, all)) return { ok: false, code: "store-full" };
+  const keepMoves = mem.moves;
+  const sq = old ? writeMove({ who: item.by, did: "squash", kind: "field", id: id, from: "", to: field, h: old.h, n: old.n }) : { ok: true };
+  if (!sq.ok) { mem.moves = keepMoves; return { ok: false, code: sq.code }; }
+  const dm = kind !== "prev" ? writeMove({ who: item.by, did: "delete", kind: kind, id: id, from: from, to: "trash", h: seal.h, n: seal.n }) : { ok: true };
+  if (!dm.ok) { mem.moves = keepMoves; return { ok: false, code: dm.code }; }
   mem.trash = all;
-  if (kind !== "prev") noteMove({ who: item.by, did: "delete", kind: kind, id: id, from: from, to: "trash", h: seal.h, n: seal.n });
   return { ok: true, row: Object.assign({}, row) };
 }
 
@@ -1810,11 +1858,12 @@ function takeFromTrash(tid, opts) {
   const row = rows.filter((r) => r && r.tid === String(tid || ""))[0];
   if (!row) return { ok: false, code: "gone" };
   if (opts.keep) return { ok: true, row: Object.assign({}, row) };
-  mem.trash = rows.filter((r) => r !== row);
-  noteMove({
+  const w = writeMove({
     who: MOVE_WHO.indexOf(opts.by) >= 0 ? opts.by : "owner", did: "restore", kind: row.kind === "prev" ? "field" : row.kind,
     id: row.id, from: "trash", to: row.kind === "prev" ? row.field : row.from, h: row.h, n: row.n
   });
+  if (!w.ok) return { ok: false, code: w.code };
+  mem.trash = rows.filter((r) => r !== row);
   return { ok: true, row: Object.assign({}, row) };
 }
 
@@ -1826,9 +1875,12 @@ function emptyTrash(opts) {
   const rows = trashRows();
   const pick = Array.isArray(opts.tids) ? opts.tids.map(String) : null;
   const hit = rows.filter((r) => r && (!pick || pick.indexOf(r.tid) >= 0));
-  hit.forEach((r) => {
-    noteMove({ who: "owner", did: "empty", kind: r.kind === "prev" ? "field" : r.kind, id: r.id, from: "trash", to: "gone", h: r.h, n: r.n });
-  });
+  const keepMoves = mem.moves;
+  for (let i = 0; i < hit.length; i++) {
+    const r = hit[i];
+    const w = writeMove({ who: "owner", did: "empty", kind: r.kind === "prev" ? "field" : r.kind, id: r.id, from: "trash", to: "gone", h: r.h, n: r.n });
+    if (!w.ok) { mem.moves = keepMoves; return { ok: false, code: w.code }; }
+  }
   mem.trash = rows.filter((r) => hit.indexOf(r) < 0);
   return { ok: true, count: hit.length, removed: hit };
 }
@@ -3223,7 +3275,7 @@ module.exports = {
   ensurePeople, publicPerson, viewSeat, seatsFor, personOf, deskSeat, queueSession, isOwner, dropPersistTests, isPersistTestJob, PERSIST_TEST_DROP,
   RULE_TEXT_MAX, RULE_MAX, RULE_FORBID_MSG, publicRule, defaultRules, ensureRules,
   addWorkspaceRule, updateWorkspaceRule, removeWorkspaceRule, forbiddenRule, moneyWaitOf, moneyNeedsOwner, scrubLog,
-  noteMove, movesOf, putInTrash, takeFromTrash, emptyTrash, squashMoves, moveSeal, MOVE_DID, MOVE_KIND, MOVE_WHO, MOVE_LIMITS,
+  noteMove, writeMove, movesOf, putInTrash, takeFromTrash, emptyTrash, squashMoves, moveSeal, MOVE_DID, MOVE_KIND, MOVE_WHO, MOVE_LIMITS,
   matchingRules, ruleWantsOwner, ruleWantsStop, ruleWhy, whenMatches, ifMatches,
   normalizeWhen, normalizeThen, flattenWorkflows, publicWorkflow, applyRuleBody,
   jobOlderHours, jobTagsOf, isPipeJob, isInboundAia, parseDelayHours,
