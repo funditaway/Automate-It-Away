@@ -33,11 +33,17 @@ const PAGES = {
     "You can add up to 8 files.", "Tap Drop it.", "The files ride on the card."] },
   "draft-pack": { title: "How to draft a pack", steps: [
     "Open Create.", "Say or type what you want, in everyday words.", "Tap Draft a pack.",
-    "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] }
+    "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] },
+  "yes-stop": { title: "How to say Yes or Stop", steps: [
+    "Open Queue.", "Tap a card to open it.", "Read what it says.", "Tap Yes if it looks right.",
+    "Tap Stop to cancel it.", "Nothing goes out unless you send it yourself."] },
+  "sign-in": { title: "How to sign in to your desk", steps: [
+    "Open Sign in.", "Type your desk name.", "Type your desk code.", "Or use your email and password.",
+    "Tap sign in.", "Your Queue opens."] }
 };
 const WATCH_LABEL = "Watch how";
 // Pages that have their video (slice b). A page with a video shows it in place of the not-ready note.
-const VIDEOS = ["drop-work", "drop-file", "draft-pack"];
+const VIDEOS = ["drop-work", "drop-file", "draft-pack", "yes-stop", "sign-in"];
 const MAX_MP4 = 2200000, MAX_POSTER = 200000, MIN_SEC = 30, MAX_SEC = 60;
 // help.html as it is on main (281d4832). This change must not touch it.
 const HELP_SHA = "e0ea4516f4d03bc856b438d313e06f8c1bcec3c6f98f0dc267d0b4146db7a3a0";
@@ -47,7 +53,9 @@ const MAP = {
   "drop-phone": "drop-work", "drop-kind-when": "drop-work", "drop-outcome": "drop-work", "more-drop": "drop-work",
   "talk": "drop-work",
   "drop-photo": "drop-file",
-  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack"
+  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack",
+  "card-taps": "yes-stop", "yes-stop-kill": "yes-stop", "needs-you": "yes-stop", "more-queue": "yes-stop",
+  "desk-name": "sign-in", "desk-code": "sign-in", "email": "sign-in", "password": "sign-in", "open-desk": "sign-in"
 };
 // Every visible word allowed in the article part of a page (the approved strings for this slice).
 const APPROVED = [WATCH_LABEL, BACK, "Steps", NOTE, INTRO]
@@ -165,7 +173,7 @@ function fakePage() {
 }
 
 // Opens the popup for one tip id and reports what a keyboard or screen-reader person gets.
-function tipBehavior(tipSrc, id) {
+function tipBehavior(tipSrc, id, nowatch) {
   const page = fakePage();
   const sandbox = { document: page.doc, location: { pathname: "/drop", href: "", search: "" }, innerWidth: 390, innerHeight: 844,
     addEventListener: function () {}, navigator: { userAgent: "check" }, localStorage: { getItem: function () { return null; }, setItem: function () {} },
@@ -173,6 +181,7 @@ function tipBehavior(tipSrc, id) {
   sandbox.window = sandbox;
   const btn = new page.El("button");
   btn.setAttribute("class", "aia-tip"); btn.setAttribute("type", "button"); btn.setAttribute("data-aia-tip", id);
+  if (nowatch) btn.setAttribute("data-aia-nowatch", "");
   page.body.appendChild(btn);
   vm.runInNewContext(tipSrc, sandbox, { filename: "aia-tip.js", timeout: 3000 });
   const doc = page.doc;
@@ -204,8 +213,8 @@ function tipBehavior(tipSrc, id) {
 }
 
 // Numbers of four digits or more that the recorder files may hold: sizes, times, colours, one z-index.
-// A desk code or any other secret number is not on this list, so it fails the check.
-const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000"];
+// 1234 is the made-up code typed in the sign-in video. A desk code or any other secret number is not on this list, so it fails the check.
+const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000", "4000", "8000", "1234"];
 const WATCH_SRC = ["build.js", "gate.js", "record.js", "tutorials.js", "voice.js"];
 // Any run of four or more digits counts, whatever comes before or after it (a letter, a dot, a backslash).
 function bigNumbers(src) { return (src.match(/(?<!\d)\d{4,}(?!\d)/g) || []); }
@@ -548,7 +557,7 @@ function rules(files, sink) {
   ok(/location\.href = askHref\(id\)/.test(tipSrc), "Ask AIA still opens Help chat", sink);
   // Behavior, in a stand-in page: one mapped tip per topic, and one tip with no page.
   const unmapped = info ? info.ids.filter(function (id) { return !MAP[id]; })[0] : "";
-  ["drop-kind", "drop-photo", "more-create", unmapped].forEach(function (id) {
+  ["drop-kind", "drop-photo", "more-create", "yes-stop-kill", "desk-code", unmapped].forEach(function (id) {
     let b = null;
     try { b = tipBehavior(tipSrc, id); } catch (e) { b = { error: e.message }; }
     const topic = MAP[id];
@@ -620,6 +629,27 @@ function rules(files, sink) {
   ok(["#who-chip", "#who-line", "#desk-chips button", "#desk-on", "#drop-on b", "#queue-desk-buttons button", ".queue-id-desk", "#desk-ais", "#cs-desk-name"].every(function (sel) { return blurSrc.indexOf('"' + sel + '"') > 0; }), "the blur list covers the desk name spots", sink);
   ok(cardSrc.indexOf("article.item") > 0 && cardSrc.indexOf("q-card") > 0 && cardSrc.indexOf("button[data-queue-desk]") > 0 && cardSrc.indexOf(".queue-history li") > 0, "the blur list covers card text and card desk buttons", sink);
   ok(/process\.env\.AIA_DESK_OWNER_CODE/.test(rec) && /secret: SECRET/.test(rec) && /new RegExp\("\(\\\\S\+/.test(rec) && /secret \? "\|\\\\b" \+ secret/.test(rec) && !/console\.(log|error|warn)\([^)]*(SECRET|secret)/.test(rec), "the desk code blur is built from the environment and never printed", sink);
+  // Pages for people with no desk yet: those ? buttons show no Watch how, with no new words.
+  const NOWATCH = { "onboard.html": ["desk-name", "email", "desk-code"], "setup.html": ["open-desk"] };
+  Object.keys(NOWATCH).forEach(function (page) {
+    const html = files[page] || "";
+    NOWATCH[page].forEach(function (id) {
+      ok(new RegExp('class="aia-tip" data-aia-tip="' + id + '" data-aia-nowatch[ >]').test(html), page + ": the ? for " + id + " is marked to show no Watch how", sink);
+      let b = null;
+      try { b = tipBehavior(tipSrc, id, true); } catch (e) { b = { error: e.message }; }
+      ok(!!b.opened && b.watch === null && JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", "Got it"]), page + ": the " + id + " tip there has Ask AIA and Got it only", sink);
+      ok(b.focusIn === true && b.tabWraps === true && b.shiftTabWraps === true && b.escapeFocus === true && b.gotFocus === true, page + ": the " + id + " tip there still keeps focus right", sink);
+    });
+  });
+  ok(/btn\.hasAttribute\("data-aia-nowatch"\) \? "" : watchHref\(id\)/.test(tipSrc), "aia-tip.js skips Watch how only for a marked button", sink);
+  // The recorder blurs before the first paint, and its made-up sign-in goes straight to the Queue.
+  const recSrc = files["scripts/watch/record.js"] || "";
+  const bootAt = recSrc.indexOf("function boot()"), bootEnd = recSrc.indexOf("window.__recRing", bootAt);
+  const styleAt = recSrc.indexOf("root.appendChild(blurStyle)");
+  ok(styleAt > 0 && styleAt < bootAt && recSrc.slice(bootAt, bootEnd).indexOf("css") < 0 && recSrc.indexOf("const root = document.head || document.documentElement;") > 0 && recSrc.indexOf("if (!putStyle())") > 0 && recSrc.indexOf("if (!putStyle())") < bootAt, "the recorder puts the blur in at document start, not after the page loads", sink);
+  ok(/\.observe\(document, \{ childList: true, subtree: true, characterData: true \}\)/.test(recSrc) && recSrc.indexOf(".observe(document.body") < 0, "the recorder blurs new words from document start too", sink);
+  ok(/addInitScript\(pageSetup/.test(recSrc), "the blur script runs before the page's own scripts", sink);
+  ok(/a\.action === "login" && loginAnswer\.value\) return loginAnswer\.value/.test(recSrc) && /workspace: \{ slug: get\("aia_ws"\)/.test(recSrc) && !/BASE \+ "\/desk"/.test(recSrc.slice(recSrc.indexOf('ACTIONS["sign-in"]'))), "the made-up sign-in answer has a desk, so the clip goes straight to the Queue", sink);
   ok(require("crypto").createHash("sha256").update(files["help.html"] || "").digest("hex") === HELP_SHA, "help.html is byte for byte the same as main", sink);
 
   const css = files["theme.css"] || "";
@@ -653,6 +683,7 @@ function realFiles() {
   files["api-list"] = fs.readdirSync(path.join(root, "api")).join("\n");
   files["scripts/watch/record.js"] = read("scripts/watch/record.js");
   WATCH_SRC.forEach(function (n) { files["scripts/watch/" + n] = read("scripts/watch/" + n); });
+  ["onboard.html", "setup.html"].forEach(function (n) { files[n] = read(n); });
   files.tutorials = require("./watch/tutorials");
   VIDEOS.forEach(function (slug) {
     const base = path.join(root, "watch", "video", slug);
@@ -774,6 +805,15 @@ const MUTANTS = [
   ["the card text blur removed", swap("scripts/watch/record.js", "article.item, article.q-card, .q-card) button[data-queue-desk]", "article.q-card) button[data-queue-desk]")],
   ["the code no longer passed to the page", swap("scripts/watch/record.js", ", secret: SECRET", "")],
   ["the code is printed", function (f) { f["scripts/watch/record.js"] += "\nconsole.log(SECRET);\n"; }],
+  ["onboard desk name shows Watch how", swap("onboard.html", "data-aia-tip=\"desk-name\" data-aia-nowatch", "data-aia-tip=\"desk-name\"")],
+  ["onboard desk code shows Watch how", swap("onboard.html", "data-aia-tip=\"desk-code\" data-aia-nowatch", "data-aia-tip=\"desk-code\"")],
+  ["onboard email shows Watch how", swap("onboard.html", "data-aia-tip=\"email\" data-aia-nowatch", "data-aia-tip=\"email\"")],
+  ["setup open desk shows Watch how", swap("setup.html", "data-aia-tip=\"open-desk\" data-aia-nowatch", "data-aia-tip=\"open-desk\"")],
+  ["the skip no longer works", swap("aia-tip.js", "btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id)", "watchHref(id)")],
+  ["the skip hides every Watch how", swap("aia-tip.js", "btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id)", "\"\"")],
+  ["the blur waits for the page to load", swap("scripts/watch/record.js", "root.appendChild(blurStyle);", "document.addEventListener(\"DOMContentLoaded\", function () { document.head.appendChild(blurStyle); });")],
+  ["new words are only watched after load", swap("scripts/watch/record.js", ".observe(document, { childList: true, subtree", ".observe(document.documentElement, { childList: true, subtree")],
+  ["the made-up sign-in has no desk", swap("scripts/watch/record.js", "workspace: { slug: get(\"aia_ws\")", "workspace: { slugx: get(\"aia_ws\")")],
   ["the video preloads", swap("watch/drop-work.html", "preload=\"none\"", "preload=\"metadata\"")]
 ];
 let caught = 0;
