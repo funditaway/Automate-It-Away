@@ -29,6 +29,8 @@ if (!t) { console.error("Unknown video: " + slug); process.exit(1); }
 const gate = require("./gate").hostGate(process.env.WATCH_HOST, process.env);
 if (!gate.ok) { console.error(gate.say); process.exit(1); }
 const BASE = gate.base;
+const LIVE = process.env.WATCH_ALLOW_LIVE === "1";
+const sameHost = require("./gate").sameHost;
 // Desk owner code for the blur pattern. Read from the environment, never printed.
 const SECRET = process.env.AIA_DESK_OWNER_CODE || "";
 if (!t.signedOut && !SECRET) { console.error("Set AIA_DESK_OWNER_CODE so the code is blurred if it ever shows."); process.exit(1); }
@@ -198,7 +200,7 @@ async function main() {
     storageState: t.signedOut ? undefined : STATE,
     serviceWorkers: "block"
   });
-  const guard = { intercepted: [], reads: 0, practiceReads: [], passedNonGet: [] };
+  const guard = { intercepted: [], reads: 0, practiceReads: [], passedNonGet: [], blockedHosts: [] };
   practice.cards = practiceStart(slug);
   if (slug === "sign-in") loadLoginAnswer();
   await ctx.route("**/*", async function (route) {
@@ -206,6 +208,9 @@ async function main() {
     const m = q.method();
     if (m === "GET" || m === "HEAD" || m === "OPTIONS") {
       const u = new URL(q.url());
+      // Reads go only to the site being recorded. A redirect, a link or a script that points anywhere else is stopped here,
+      // so a saved session can never reach another host. (Only WATCH_ALLOW_LIVE=1 lifts this.)
+      if (!LIVE && !sameHost(u.hostname, gate.host)) { guard.blockedHosts.push(u.hostname); return route.abort("blockedbyclient"); }
       // Card reads: practice cards only. Named queues: none.
       if (u.pathname === "/api/jobs" || u.pathname.indexOf("/api/jobs/") === 0) {
         guard.practiceReads.push(u.pathname + u.search);
@@ -233,6 +238,14 @@ async function main() {
     guard.intercepted.push({ method: m, path: u.pathname, action: action });
     return route.fulfill({ status: 200, contentType: "application/json", headers: { "x-watch-guard": "fake" }, body: JSON.stringify(fakeAnswer(u.pathname, q.postData())) });
   });
+  // Web sockets follow the same rule.
+  if (typeof ctx.routeWebSocket === "function") {
+    await ctx.routeWebSocket(/.*/, function (ws) {
+      let host = "";
+      try { host = new URL(ws.url()).hostname; } catch (e) { host = ""; }
+      if (!LIVE && !sameHost(host, gate.host)) { guard.blockedHosts.push(host); ws.close(); } else ws.connectToServer();
+    });
+  }
   // Second net: every non-read that got an answer must carry the guard mark.
   ctx.on("requestfinished", async function (req) {
     const m = req.method();
