@@ -27,6 +27,11 @@ const DROPPED = {};
 DROP.split(",").filter(Boolean).forEach(function (g) { DROPPED[g] = true; });
 const root = path.join(__dirname, "..");
 const STAYS = "A stopped job stays stopped.";
+// The desk's own banner fallbacks (desk-talk-say.js, desk-queue.js, desk-handoff.js), read from the page sources in the check.
+const SAY_LINE = "Could not Say on this card.";
+const DONE_LINE = "Could not mark done.";
+const BOUNCE_LINE = "Could not bounce this back.";
+const BRING_LINE = "Could not bring it back.";
 
 let failed = 0;
 const failedGroups = {};
@@ -77,6 +82,9 @@ async function behavior() {
     return c.body && c.body.job && c.body.job.id;
   }
   function whole(id) { return JSON.stringify(stored(id)); }
+  // Option A+B: a refusal the desk would put in its banner carries code "stopped" and no words (the page falls back to its own line).
+  function noWords(r, status) { return !!r && r.statusCode === status && !!r.body && r.body.ok === false && !!r.body.job; }
+  function bannerText(r, fallback) { return (r.body && r.body.error) || fallback; }
   function refused(r) { return !!r && r.statusCode >= 400 && !!r.body && r.body.ok === false; }
   function snap(id) {
     const j = stored(id);
@@ -94,7 +102,9 @@ async function behavior() {
   const rk = await call(jobs, H, { action: "reply", id: k, text: "actually do it" });
   check("replyKilled", refused(rk), "a reply on a killed card is refused (" + rk.statusCode + ")");
   if (refused(rk)) check("code", rk.statusCode === 409, "that refusal is exactly 409, got " + rk.statusCode);
-  if (refused(rk)) check("words", rk.body.error === STAYS, "that refusal says exactly the desk's own words, got " + JSON.stringify(rk.body.error));
+  if (refused(rk)) check("codeStopped", rk.body.code === "stopped", "that refusal carries code stopped, got " + JSON.stringify(rk.body.code));
+  if (refused(rk)) check("noError", !Object.prototype.hasOwnProperty.call(rk.body, "error"), "that refusal has no error field, got " + JSON.stringify(rk.body.error));
+  if (refused(rk)) check("banner", bannerText(rk, SAY_LINE) === SAY_LINE && bannerText(rk, SAY_LINE) !== STAYS, "the desk's Say banner shows its own line, not the stopped words, got " + JSON.stringify(bannerText(rk, SAY_LINE)));
   check("replyKilledStatus", stored(k).status === "killed" && snap(k) === kBefore, "the killed card is untouched by the reply: status killed, no log, talk or reply written");
   const yk = await call(jobs, H, { action: "ship", id: k, amount: 0, confirm: true });
   check("yesKilled", refused(yk) && stored(k).status === "killed" && !stored(k).dispatch && fetches === f0, "a Yes after the reply is refused, the card stays killed and nothing is sent (" + yk.statusCode + " " + stored(k).status + ")");
@@ -112,7 +122,8 @@ async function behavior() {
   const rd = await call(jobs, H, { action: "reply", id: d, text: "one more thing" });
   check("replyDone", refused(rd), "a reply on a finished card is refused (" + rd.statusCode + ")");
   if (refused(rd)) check("code", rd.statusCode === 409, "that refusal is exactly 409, got " + rd.statusCode);
-  if (refused(rd)) check("words", rd.body.error === STAYS, "that refusal says exactly the desk's own words, got " + JSON.stringify(rd.body.error));
+  if (refused(rd)) check("codeStopped", rd.body.code === "stopped", "that refusal carries code stopped, got " + JSON.stringify(rd.body.code));
+  if (refused(rd)) check("noError", !Object.prototype.hasOwnProperty.call(rd.body, "error"), "that refusal has no error field, got " + JSON.stringify(rd.body.error));
   check("replyDoneStatus", stored(d).status === "shipped" && snap(d) === dBefore, "the finished card is untouched by the reply: status shipped, nothing written");
   const f1 = fetches;
   const dWhole = whole(d);
@@ -188,7 +199,10 @@ async function behavior() {
   const khCards = mine().length;
   const sh = await call(jobs, S, { action: "hand", id: kh, text: "needs a hand" });
   check("handKilled", refused(sh) && stored(kh).status === "killed" && whole(kh) === khBefore, "a staff Needs a hand on a killed card is refused and the card stays killed, untouched (" + sh.statusCode + " " + stored(kh).status + ")");
-  if (refused(sh)) check("code", sh.statusCode === 409 && sh.body.error === STAYS, "that refusal is exactly 409 with the desk's own words, got " + sh.statusCode + " " + JSON.stringify(sh.body.error));
+  if (refused(sh)) check("handStatus", sh.statusCode === 423, "that refusal is exactly 423 (not the 409 the same-name lines read), got " + sh.statusCode);
+  if (refused(sh)) check("codeStopped", sh.body.code === "stopped", "that refusal carries code stopped, got " + JSON.stringify(sh.body.code));
+  if (refused(sh)) check("noError", !Object.prototype.hasOwnProperty.call(sh.body, "error"), "that refusal has no error field, got " + JSON.stringify(sh.body.error));
+  if (refused(sh)) check("banner", bannerText(sh, BRING_LINE) === BRING_LINE && bannerText(sh, BOUNCE_LINE) === BOUNCE_LINE, "the desk's Needs a hand banners show their own lines, not the stopped words");
   const oh = await call(jobs, H, { action: "hand", id: kh });
   check("handKilled", refused(oh) && stored(kh).status === "killed", "the owner's Needs a hand on a killed card is refused too (" + oh.statusCode + ")");
   const ohy = await call(jobs, H, { action: "ship", id: kh, amount: 0, confirm: true });
@@ -199,7 +213,10 @@ async function behavior() {
   const kdBefore = whole(kd);
   const dk = await call(jobs, H, { action: "done", id: kd });
   check("doneKilled", refused(dk) && stored(kd).status === "killed" && !stored(kd).doneAt && whole(kd) === kdBefore, "Done on a killed card is refused and the kill is not overwritten (" + dk.statusCode + " " + stored(kd).status + ")");
-  if (refused(dk)) check("code", dk.statusCode === 409 && dk.body.error === STAYS, "the Done refusal is exactly 409 with the desk's own words, got " + dk.statusCode);
+  if (refused(dk)) check("code", dk.statusCode === 409, "the Done refusal is exactly 409, got " + dk.statusCode);
+  if (refused(dk)) check("codeStopped", dk.body.code === "stopped", "the Done refusal carries code stopped, got " + JSON.stringify(dk.body.code));
+  if (refused(dk)) check("noError", !Object.prototype.hasOwnProperty.call(dk.body, "error"), "the Done refusal has no error field, got " + JSON.stringify(dk.body.error));
+  if (refused(dk)) check("banner", bannerText(dk, DONE_LINE) === DONE_LINE, "the desk's Done banner shows its own line, not the stopped words, got " + JSON.stringify(bannerText(dk, DONE_LINE)));
   const kc = await card("Carry on killed card");
   await call(jobs, H, { action: "kill", id: kc, confirm: true });
   const kcBefore = whole(kc);
@@ -213,7 +230,7 @@ async function behavior() {
   const ksCards = mine().length;
   const sr = await call(jobs, S, { action: "reply", id: ks, text: "reopen it" });
   const sy = await call(jobs, S, { action: "ship", id: ks, amount: 0, confirm: true });
-  check("staffKilled", sr.statusCode === 409 && sr.body && sr.body.error === STAYS && sy.statusCode === 409 && sy.body && sy.body.error === STAYS, "a staff reply and a staff Yes on a killed card are both 409 with the desk's own words (" + sr.statusCode + ", " + sy.statusCode + ")");
+  check("staffKilled", sr.statusCode === 409 && sr.body && sr.body.code === "stopped" && !Object.prototype.hasOwnProperty.call(sr.body, "error") && sy.statusCode === 409 && sy.body && sy.body.error === STAYS, "a staff reply and a staff Yes on a killed card are 409: the reply with code stopped and no words, the Yes with the desk's own words (" + sr.statusCode + ", " + sy.statusCode + ")");
   check("staffKilled", stored(ks).status === "killed" && whole(ks) === ksBefore && mine().length === ksCards, "the staff taps leave the killed card untouched and make no card");
   // Moves on a live card still work.
   const lh = await card("Hand on a card that is out");
@@ -301,14 +318,20 @@ async function behavior() {
   const jobsSrc = fs.readFileSync(path.join(root, "api/jobs.js"), "utf8");
   const termSrc = fs.readFileSync(path.join(root, "terminals.js"), "utf8");
   check("words", termSrc.indexOf('var STAYS = "' + STAYS + '";') >= 0 && jobsSrc.indexOf('const STAYS = "' + STAYS + '";') >= 0 && jobsSrc.split(STAYS).length === 2, "api/jobs.js carries the desk's STAYS words once, same as terminals.js");
+  const page = function (f) { return fs.readFileSync(path.join(root, f), "utf8"); };
+  check("banner", page("desk-talk-say.js").indexOf('(out.data && out.data.error) || "' + SAY_LINE + '"') >= 0 && page("desk-queue.js").indexOf('(out.data && out.data.error) || "' + DONE_LINE + '"') >= 0 && page("desk-queue.js").indexOf('(out.data && out.data.error) || "' + BOUNCE_LINE + '"') >= 0 && page("desk-handoff.js").indexOf('(out.data && out.data.error) || "' + BRING_LINE + '"') >= 0, "the desk pages still put out.data.error, else their own line, in the banner (Say, Done off desk, Needs a hand)");
+  check("banner", ["desk-talk-say.js", "desk-queue.js", "desk-handoff.js", "desk-card.js"].every(function (f) { return page(f).indexOf(STAYS) < 0; }), "the stopped words are in none of the desk pages that fill the banner");
+  check("sameName", /out\.status === 409\) banner\.textContent = SAME_NAME/.test(page("desk-handoff.js")) && /out\.status === 409\) \{ if \(banner\) banner\.textContent = "Two people share that name/.test(page("desk-queue.js")), "the same-name lines on the desk pages still read a 409, which Needs a hand on a stopped card no longer answers (423)");
   check("src", fs.readdirSync(path.join(root, "api")).filter(function (f) { return /\.js$/.test(f) && f[0] !== "_"; }).length <= 13, "no new api/*.js file (at most 13 functions)");
 }
 
 // ---- Mutants: each is one edit to api/jobs.js ----
 const J = "api/jobs.js";
-const REPLY_GUARD = '      if (job.status === "killed" || job.status === "shipped") return res.status(409).json({ ok: false, error: STAYS, job });\n';
+const REPLY_GUARD = '      if (job.status === "killed" || job.status === "shipped") return res.status(409).json({ ok: false, code: "stopped", job });\n';
 const SHIP_KILLED = '      if (!actorBlocked(person) && stopped(job)) return res.status(409).json({ ok: false, error: STAYS, job });\n';
 const GUARD = '      if (stopped(job)) return res.status(409).json({ ok: false, error: STAYS, job });\n';
+const DONE_GUARD = '      if (stopped(job)) return res.status(409).json({ ok: false, code: "stopped", job });\n';
+const HAND_GUARD = '      if (stopped(job)) return res.status(423).json({ ok: false, code: "stopped", job });\n';
 const TAP_DONE = '"Desk AIs never Yes. A person taps Done.", never: ais.NEVER.slice(), job });\n';
 const HAND_AT = '    if (action === "hand") {\n';
 const DONE_AT = '    if (action === "done") {\n      if (actorBlocked(person)) return res.status(403).json({ ok: false, error: ' + TAP_DONE;
@@ -321,8 +344,8 @@ const STAFF_HELD = '      if ((stopHit || waitHit) && shop && !isOwner(person)) 
 const SHIP_ONCE = '      if (!actorBlocked(person) && (job.status === "shipped" || job.status === "out")) return res.status(200).json({ ok: true, job, awaiting: job.status === "out" ? "writeback" : undefined });\n';
 const MUTS = [
   { name: "guard 1 dropped: a reply re-opens a killed or finished card", groups: ["replyKilled", "replyKilledStatus", "replyDone", "replyDoneStatus", "yesKilled", "yesOnceDone", "staffKilled"], file: J, from: REPLY_GUARD, to: "" },
-  { name: "guard 1 dropped for finished cards only", groups: ["replyDone", "replyDoneStatus", "yesOnceDone"], file: J, from: REPLY_GUARD, to: '      if (job.status === "killed") return res.status(409).json({ ok: false, error: STAYS, job });\n' },
-  { name: "guard 1 dropped for killed cards only", groups: ["replyKilled", "replyKilledStatus", "yesKilled", "staffKilled"], file: J, from: REPLY_GUARD, to: '      if (job.status === "shipped") return res.status(409).json({ ok: false, error: STAYS, job });\n' },
+  { name: "guard 1 dropped for finished cards only", groups: ["replyDone", "replyDoneStatus", "yesOnceDone"], file: J, from: REPLY_GUARD, to: '      if (job.status === "killed") return res.status(409).json({ ok: false, code: \"stopped\", job });\n' },
+  { name: "guard 1 dropped for killed cards only", groups: ["replyKilled", "replyKilledStatus", "yesKilled", "staffKilled"], file: J, from: REPLY_GUARD, to: '      if (job.status === "shipped") return res.status(409).json({ ok: false, code: \"stopped\", job });\n' },
   { name: "guard 2 dropped: a repeat Yes makes more next cards", groups: ["yesOnce", "yesOnceDone"], file: J, from: SHIP_ONCE, to: "" },
   { name: "guard 2 only for finished cards (a card that is out can be Yes'd again)", groups: ["yesOnce"], file: J, from: SHIP_ONCE, to: '      if (!actorBlocked(person) && job.status === "shipped") return res.status(200).json({ ok: true, job });\n' },
   { name: "guard 2 only for cards that are out (a finished card can be Yes'd again)", groups: ["yesOnceDone"], file: J, from: SHIP_ONCE, to: '      if (!actorBlocked(person) && job.status === "out") return res.status(200).json({ ok: true, job, awaiting: "writeback" });\n' },
@@ -339,12 +362,12 @@ const MUTS = [
   { name: "over-broad guard 2: any card that is not waiting is treated as a repeat", groups: ["heldYes", "yesOnce", "staffHeld", "yesAfterHand"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace('(job.status === "shipped" || job.status === "out")', 'job.status !== "waiting"') },
   { name: "repeat Yes answers ok false", groups: ["yesOnce", "yesOnceDone"], file: J, from: SHIP_ONCE, to: SHIP_ONCE.replace("ok: true", "ok: false") },
   // Round 2.
-  { name: "hand guard dropped: any seat's Needs a hand walks a Kill back", groups: ["handKilled"], file: J, from: HAND_AT + GUARD, to: HAND_AT },
-  { name: "hand refusal answers 200", groups: ["handKilled"], file: J, from: HAND_AT + GUARD, to: HAND_AT + GUARD.replace("status(409)", "status(200)").replace("ok: false", "ok: true") },
-  { name: "Done guard dropped: Done overwrites a Kill", groups: ["doneKilled"], file: J, from: DONE_AT + GUARD, to: DONE_AT },
+  { name: "hand guard dropped: any seat's Needs a hand walks a Kill back", groups: ["handKilled"], file: J, from: HAND_AT + HAND_GUARD, to: HAND_AT },
+  { name: "hand refusal answers 200", groups: ["handKilled"], file: J, from: HAND_AT + HAND_GUARD, to: HAND_AT + HAND_GUARD.replace("status(423)", "status(200)").replace("ok: false", "ok: true") },
+  { name: "Done guard dropped: Done overwrites a Kill", groups: ["doneKilled"], file: J, from: DONE_AT + DONE_GUARD, to: DONE_AT },
   { name: "Carry guard dropped: Carry overwrites a Kill", groups: ["carryKilled"], file: J, from: CARRY_AT + GUARD, to: CARRY_AT },
-  { name: "over-block: Needs a hand on a card that is out is refused", groups: ["liveHand", "yesAfterHand"], file: J, from: HAND_AT + GUARD, to: HAND_AT + GUARD.replace("stopped(job)", "stopped(job) || job.status === \"out\"") },
-  { name: "over-block: Done on a card that needs a hand is refused", groups: ["liveHand"], file: J, from: DONE_AT + GUARD, to: DONE_AT + GUARD.replace("stopped(job)", "stopped(job) || job.status === \"exception\"") },
+  { name: "over-block: Needs a hand on a card that is out is refused", groups: ["liveHand", "yesAfterHand"], file: J, from: HAND_AT + HAND_GUARD, to: HAND_AT + HAND_GUARD.replace("stopped(job)", "stopped(job) || job.status === \"out\"") },
+  { name: "over-block: Done on a card that needs a hand is refused", groups: ["liveHand"], file: J, from: DONE_AT + DONE_GUARD, to: DONE_AT + DONE_GUARD.replace("stopped(job)", "stopped(job) || job.status === \"exception\"") },
   { name: "over-block: Carry on a live card is refused", groups: ["liveHand"], file: J, from: CARRY_AT + GUARD, to: CARRY_AT + GUARD.replace("stopped(job)", "stopped(job) || job.status !== \"killed\"") },
   { name: "no Kill re-check after the Yes awaits: a Yes in flight beats a Kill", groups: ["raceKill"], file: J, from: AFTER_MERGE, to: '      if (!(await faceMerge(res, job, body, person, face))) return;\n' },
   { name: "Kill on its way not marked: a Yes in flight beats a Kill", groups: ["raceKill"], file: J, from: KILL_MARK, to: "" },
@@ -355,6 +378,14 @@ const MUTS = [
   { name: "Yes in flight not released when the hook send throws", groups: ["hookRetry"], file: J, from: '.catch((e) => { GOING.delete(job); throw e; });', to: ';' },
   { name: "Kill guard owner-only: a staff reply or Yes walks a Kill back (P14/P15)", groups: ["staffKilled"], file: J, from: REPLY_GUARD + "", to: REPLY_GUARD.replace('if (job.status === "killed"', 'if (isOwner(person) && job.status === "killed"').replace('|| job.status === "shipped")', '|| isOwner(person) && job.status === "shipped")') , also: [SHIP_KILLED, SHIP_KILLED.replace("!actorBlocked(person) && stopped(job)", "isOwner(person) && stopped(job)")] },
   { name: "a staff confirm sends a money-wait card (P09/P17)", groups: ["staffHeld"], file: J, from: STAFF_HELD, to: '      if ((stopHit || waitHit) && shop && false) {\n' },
+  // Option A+B: the banner paths carry a code and no words; Needs a hand is 423.
+  { name: "reply refusal puts the words back (the banner shows them)", groups: ["banner", "noError", "staffKilled"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace('code: "stopped"', 'error: STAYS, code: "stopped"') },
+  { name: "Done refusal puts the words back (the banner shows them)", groups: ["noError", "banner"], file: J, from: DONE_AT + DONE_GUARD, to: DONE_AT + DONE_GUARD.replace('code: "stopped"', 'error: STAYS, code: "stopped"') },
+  { name: "Needs a hand refusal puts the words back (the banner shows them)", groups: ["noError", "banner"], file: J, from: HAND_AT + HAND_GUARD, to: HAND_AT + HAND_GUARD.replace('code: "stopped"', 'error: STAYS, code: "stopped"') },
+  { name: "reply refusal drops the code", groups: ["codeStopped", "staffKilled"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace(' code: "stopped",', '') },
+  { name: "Done refusal drops the code", groups: ["codeStopped"], file: J, from: DONE_AT + DONE_GUARD, to: DONE_AT + DONE_GUARD.replace(' code: "stopped",', '') },
+  { name: "Needs a hand refusal drops the code", groups: ["codeStopped"], file: J, from: HAND_AT + HAND_GUARD, to: HAND_AT + HAND_GUARD.replace(' code: "stopped",', '') },
+  { name: "Needs a hand refusal goes back to 409 (meets the same-name lines)", groups: ["handStatus"], file: J, from: HAND_AT + HAND_GUARD, to: HAND_AT + HAND_GUARD.replace("status(423)", "status(409)") },
   { name: "over-block: a reply on a held card is refused (P19)", groups: ["heldReply"], file: J, from: REPLY_GUARD, to: REPLY_GUARD.replace('job.status === "shipped")', 'job.status === "shipped" || job.status === "held")') }
 ];
 
@@ -385,7 +416,7 @@ async function mutants() {
   fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
   fs.cpSync(path.join(root, "api"), path.join(dir, "api"), { recursive: true });
   fs.cpSync(path.join(root, "data"), path.join(dir, "data"), { recursive: true });
-  fs.copyFileSync(path.join(root, "terminals.js"), path.join(dir, "terminals.js"));
+  ["terminals.js", "desk-talk-say.js", "desk-queue.js", "desk-handoff.js", "desk-card.js"].forEach(function (f) { fs.copyFileSync(path.join(root, f), path.join(dir, f)); });
   ["_env-guard.js", "check-settled-stays-settled.js"].forEach(function (f) { fs.copyFileSync(path.join(root, "scripts", f), path.join(dir, "scripts", f)); });
   const snap = fs.readFileSync(path.join(dir, J), "utf8");
   const restore = function () { fs.writeFileSync(path.join(dir, J), snap); };

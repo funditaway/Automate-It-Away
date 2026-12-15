@@ -43,6 +43,7 @@ function refuseJobRead(res, found) {
   return res.status(404).json({ ok: false, error: "No desk with that name." });
 }
 // Same words as terminals.js STAYS. A Kill or a finished card is final: a reply does not reopen it, a second Yes does not repeat.
+// Yes and Carry answer with these words. Say/reply, Done and Needs a hand answer with code "stopped" and no words, because the desk shows out.data.error in its banner.
 const STAYS = "A stopped job stays stopped.";
 // Per card, in this instance: an owner Kill on its way, and a Yes on its way. A Kill wins over a Yes in flight,
 // and two Yes taps at once make one next card. Both are checked again after the Yes awaits.
@@ -1016,7 +1017,7 @@ module.exports = async function handler(req, res) {
     if (action === "reply") {
       if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never reply as Yes. A person types on the card.", never: ais.NEVER.slice(), job });
       if (!person) return res.status(403).json({ ok: false, error: "Open this desk to reply.", job });
-      if (job.status === "killed" || job.status === "shipped") return res.status(409).json({ ok: false, error: STAYS, job });
+      if (job.status === "killed" || job.status === "shipped") return res.status(409).json({ ok: false, code: "stopped", job });
       const text = String(body.text || body.notes || body.reply || "").trim();
       if (!text) return res.status(400).json({ error: "Type a reply on the card." });
       if (!(await faceStage(res, job, person, face))) return;
@@ -1261,7 +1262,7 @@ module.exports = async function handler(req, res) {
     }
     if (action === "done") {
       if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never Yes. A person taps Done.", never: ais.NEVER.slice(), job });
-      if (stopped(job)) return res.status(409).json({ ok: false, error: STAYS, job });
+      if (stopped(job)) return res.status(409).json({ ok: false, code: "stopped", job });
       const note = markDone(job, person, body, body.how || "off-desk", shop);
       markFlow(job, "follow");
       addTalk(job, actorName(person, body), note, "follow", actor);
@@ -1271,7 +1272,7 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({ ok: true, job });
     }
     if (action === "hand") {
-      if (stopped(job)) return res.status(409).json({ ok: false, error: STAYS, job });
+      if (stopped(job)) return res.status(423).json({ ok: false, code: "stopped", job });
       const note = markHand(job, person, body);
       markFlow(job, "handoff");
       addTalk(job, actorName(person, body), note, "ask", actor);

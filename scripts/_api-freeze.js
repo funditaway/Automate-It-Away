@@ -41,7 +41,7 @@ const PIN = {
   "api/auth.js": "8abbb9576d171e8f4bcf176392f470e4d32b52a8",
   "api/_terminals.js": "1130d99ac1b7358d0b208fc63186daf15255a44a",
   "api/_job-mask.js": "99ee56f74ee12d43b7c7119cb9fea09ddc559001",
-  "api/jobs.js": "b0679aa72585e5dfc72a42f977709ea17cedb769",
+  "api/jobs.js": "8f8df32d521d37c9567f8f39eaab738eae861c93",
   "api/hook.js": "c2a9c9848e21ad81fc1b9c620f6ddb78f5aee48a",
   "api/intake.js": "3089bfb02ad7978072e39884a75e0ce9496768a6",
   "api/_grok.js": "23e22bb6ba7c6c76a10e0bae4013e848f7be4cf9"
