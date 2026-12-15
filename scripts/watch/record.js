@@ -24,7 +24,16 @@ const { chromium } = loadPlaywright();
 const slug = process.argv[2];
 const t = T[slug];
 if (!t) { console.error("Unknown video: " + slug); process.exit(1); }
-const BASE = process.env.WATCH_BASE || "https://www.automateitaway.com";
+// No default host: say where to record. The live site is refused unless WATCH_ALLOW_LIVE=1 is also set.
+const BASE = String(process.env.WATCH_HOST || "").replace(/\/+$/, "");
+if (!/^https?:\/\/[^/\s]+$/.test(BASE)) { console.error("Set WATCH_HOST to the site to record, like http://localhost with its port"); process.exit(1); }
+if (/(^|\.)automateitaway\.com(:|$)/i.test(new URL(BASE).host) && process.env.WATCH_ALLOW_LIVE !== "1") {
+  console.error("That is the live site. Set WATCH_ALLOW_LIVE=1 to record there on purpose.");
+  process.exit(1);
+}
+// Desk owner code for the blur pattern. Read from the environment, never printed.
+const SECRET = process.env.AIA_DESK_OWNER_CODE || "";
+if (!t.signedOut && !SECRET) { console.error("Set AIA_DESK_OWNER_CODE so the code is blurred if it ever shows."); process.exit(1); }
 const STATE = process.env.WATCH_STATE;
 const CHROME = process.env.CHROME || "/usr/bin/google-chrome";
 const work = path.join(process.env.WATCH_WORK || "/tmp/watch", slug);
@@ -48,7 +57,9 @@ function pageSetup(opts) {
     "#rec-ring{position:fixed;z-index:2147483647;pointer-events:none;border:4px solid #f59e0b;border-radius:14px;box-shadow:0 0 0 4px rgba(245,158,11,.35);transition:opacity .25s;opacity:0}" +
     "#rec-dot{position:fixed;z-index:2147483647;pointer-events:none;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:rgba(245,158,11,.55);border:3px solid #fff;opacity:0;transform:scale(.6);transition:opacity .2s,transform .2s}";
   // Words that name this desk or a person-made pack: wrap them so they blur.
-  const NAME = /(\S+\.aia\b|\baia\b|\b3690\b|[\w.+-]+@[\w-]+\.[\w.]+|(?:·\s*)AIA\b|\bAIA(?=\s*·)|\bAIA(?=\.\s|\.$))/g;
+  // The desk owner code is not written here. It is passed in from the environment by the recorder.
+  const secret = String(opts.secret || "").replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
+  const NAME = new RegExp("(\\S+\\.aia\\b|\\baia\\b" + (secret ? "|\\b" + secret + "\\b" : "") + "|[\\w.+-]+@[\\w-]+\\.[\\w.]+|(?:·\\s*)AIA\\b|\\bAIA(?=\\s*·)|\\bAIA(?=\\.\\s|\\.$))", "g");
   function wrap(root) {
     if (!root || !root.querySelectorAll) return;
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
@@ -210,7 +221,7 @@ async function main() {
     const m = req.method();
     if (m !== "GET" && m !== "HEAD" && m !== "OPTIONS") guard.passedNonGet.push("failed? " + m + " " + req.url());
   });
-  await ctx.addInitScript(pageSetup, { blur: BLUR, card: CARD_TEXT });
+  await ctx.addInitScript(pageSetup, { blur: BLUR, card: CARD_TEXT, secret: SECRET });
   if (t.signedOut) await ctx.addInitScript(function () { try { localStorage.clear(); } catch (e) {} });
 
   const page = await ctx.newPage();
