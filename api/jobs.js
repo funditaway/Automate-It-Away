@@ -1,4 +1,318 @@
-[... earlier output omitted: 315 lines, 14920 characters dropped from the start ...]
+const { dropCannedSeeds, hasCannedSeeds } = require("./_drop-seed");
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const { cors, mem, log, save, ready, readyRead, slugify, queueSession, PROVIDERS, readBody, deskSeat, isOwner, ensureRules, defaultRules, ensureNouns, defaultNouns, widgetCount, moneyWaitOf, moneyNeedsOwner, ensurePeople, publicPerson, ruleWantsOwner, ruleWantsStop, ruleWhy, pipeWroteBack, hookUrl } = require("./_lib");
+const { pickFields, mergeFields, slugField, ensureFields, addTalk, makeCapturedJob, makeFanOutJobs, holdCapturedJob, applyImplement } = require("./_fields");
+const { qualifyJob, recommend, icsOf, runWorkspace, markFlow, applyRules, thenAfterYes } = require("./_engine");
+const { grokRecommend, normalizeCites } = require("./_grok");
+const { needsOf, isPriorityJob, missingOf } = require("./_history");
+const clock = require("./_clock");
+const ais = require("./_ais");
+const { applyHandoff, applyDeskAiDraft, stampDeskAi, agentDraft } = require("./_handoff");
+const jobMask = require("./_job-mask");
+const talk = require("./_talk");
+
+function namedWorkspace(req) {
+  const raw = req.headers["x-workspace"] || (req.query && req.query.workspace);
+  if (raw == null || !String(raw).trim()) return "";
+  return String(raw).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+}
+function pipesFor(workspace) {
+  return mem.connections.filter((c) => c.workspace === workspace);
+}
+async function fireWebhook(hook, payload) {
+  if (!hook) return { skipped: true };
+  const r = await fetch(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  return { status: r.status, ok: r.ok };
+}
+function actorName(person, body) {
+  return (person && person.name) || (body && body.whoTapped) || "desk";
+}
+// The seat that tapped: jobs credit a seat by id (the person sheet reads these), never by name.
+function actorId(person) {
+  return (person && person.id) ? String(person.id) : "";
+}
+// Same seat check as GET /api/upload: deskSeat is personOf. It reads X-Pin, X-Session, and the aia_session cookie.
+// A stranger and a missing desk get the same reply, so the desk name does not confirm the desk.
+// Upload (#324) still answers 401 for a real desk with no code and 404 for a missing desk.
+function refuseJobRead(res, found) {
+  if (found && found.pending) {
+    return res.status(403).json({ ok: false, error: "That seat is waiting on the owner." });
+  }
+  return res.status(404).json({ ok: false, error: "No desk with that name." });
+}
+// Same words as terminals.js STAYS. A Kill or a finished card is final: a reply does not reopen it, a second Yes does not repeat.
+const STAYS = "A stopped job stays stopped.";
+// Per card, in this instance: an owner Kill on its way, and a Yes on its way. A Kill wins over a Yes in flight,
+// and two Yes taps at once make one next card. Both are checked again after the Yes awaits.
+const STOPPING = new WeakSet();
+const GOING = new WeakSet();
+function stopped(job) { return job.status === "killed" || STOPPING.has(job); }
+function actorBlocked(person) {
+  return ais.actorIsDeskAi(person);
+}
+function markDone(job, person, body, how, shop) {
+  const note = String((body && (body.text || body.notes)) || "Done off the desk.").trim();
+  job.status = "shipped";
+  job.doneHow = how || (body && body.how) || "off-desk";
+  job.doneAt = new Date().toISOString();
+  job.doneBy = actorName(person, body || {});
+  job.doneById = actorId(person);
+  job.awaiting = null;
+  job.offDesk = false;
+  job.followed = true;
+  job.followNote = note;
+  job.step = "Follow";
+  job.rail = job.doneHow === "hand" ? "carried" : "done";
+  job.whoTapped = actorName(person, body || {});
+  job.whoTappedId = actorId(person);
+  job.dispatch = job.dispatch || { demo: false, done: true, how: job.doneHow };
+  if (shop) applyRules(job, shop, "status");
+  return note;
+}
+function peopleOf(job) {
+  const slug = job && job.workspace;
+  const row = (mem.workspaces || []).find(function (w) { return w && w.slug === slug; });
+  return (row && row.people) || [];
+}
+function accountOf(shop) {
+  if (!shop || !shop.accountId) return null;
+  return (mem.accounts || []).find((a) => a && a.id === shop.accountId) || null;
+}
+function seatActor(person, shop, body) {
+  return talk.actorForDrop(person, accountOf(shop), body);
+}
+// Unknown actorKind is a plain 400. A known kind that is not this seat is a 403.
+// Returns true when the response is already sent.
+function refuseActor(res, body, actor) {
+  if (!body || body.actorKind == null || String(body.actorKind).trim() === "") return false;
+  const why = talk.rejectActorKind(body.actorKind);
+  if (why) {
+    res.status(400).json({ error: why });
+    return true;
+  }
+  if (talk.normKind(body.actorKind) !== actor.actorKind) {
+    res.status(403).json({ ok: false, error: "That seat can't post as that." });
+    return true;
+  }
+  return false;
+}
+// A card may already carry needs actions (label / href). Those join the
+// generated ones. maskNeeds is what clears a person's name inside a label.
+function needsActions(j, generated) {
+  const out = Array.isArray(generated) ? generated.slice() : [];
+  const extra = j && Array.isArray(j.needs) ? j.needs : [];
+  extra.forEach(function (action) {
+    if (!action || typeof action !== "object" || typeof action.label !== "string") return;
+    if (action.id && out.some(function (row) { return row && row.id === action.id; })) return;
+    out.push({ id: action.id || "need", label: action.label, href: action.href });
+  });
+  return out;
+}
+// Same card the single-desk GET returns for this seat: staff seats do not see Stop / Kill.
+// Non-owner seats get this card with people's names masked. The stored row is not written.
+// readTalk then writes actorLabel (and from, when redacted). The mask does not.
+function presentJob(j, person) {
+  const staff = person && person.role === "employee";
+  const needs = needsOf(j, { staff });
+  const tick = clock.clockOf(j);
+  const people = peopleOf(j);
+  const src = jobMask.maskJob(j, person, people);
+  let out = Object.assign({}, src, {
+    needs: jobMask.maskNeeds(needsActions(j, needs.actions), person, people, j),
+    needLine: jobMask.maskText(needs.line, person, people, j),
+    missing: needs.missing,
+    decide: needs.decide,
+    priority: isPriorityJob(j),
+    clock: tick,
+    late: tick.late,
+    expired: tick.expired
+  });
+  const redact = !isOwner(person);
+  const view = function (entry) { return talk.readTalk(entry, { redact: redact }); };
+  if (Array.isArray(out.thread)) out.thread = out.thread.map(view);
+  if (Array.isArray(out.replies)) out.replies = out.replies.map(view);
+  // Queue read (?queue= / ?desks=) returns this card and does not use the
+  // JSON wrapper below. Owners keep output. Everyone else gets a copy.
+  if (!jobMask.seatSeesJobOutput(person)) out = jobMask.stripJobOutput(out);
+  return jobMask.maskFaces(out, person, people);
+}
+function tagQueueJob(card, slug) {
+  return Object.assign({}, card, { slug: slug, desk: slug });
+}
+// The account's own password session only. A helper seat, a desk-code session,
+// and a stranger get no cards from here. This does not save.
+function accountForSetupRead(req, shop) {
+  const session = queueSession(req);
+  if (!session || !session.accountId) return null;
+  if (!shop || !shop.slug) return null;
+  return (mem.accounts || []).find((a) => a && a.id === session.accountId) || null;
+}
+function listSetupCards(acc, deskSlug, tag) {
+  if (!acc || !deskSlug) return [];
+  const cards = Array.isArray(acc.setupCards) ? acc.setupCards : [];
+  const out = [];
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i];
+    if (!card || card.deskId !== deskSlug) continue;
+    if (card.status !== "open" && card.status !== "stopped" && card.status !== "done") continue;
+    const pub = require("./_account-connect").publicCard(card);
+    pub.href = "/account#setup-" + card.id;
+    if (tag) pub.slug = deskSlug;
+    out.push(pub);
+  }
+  return out;
+}
+async function setupCardsPayload(req, shop, tag) {
+  const acc = accountForSetupRead(req, shop);
+  return listSetupCards(acc, shop && shop.slug, tag);
+}
+// Opt-in only. Absent, or any other value, leaves the single-desk GET alone.
+function queueReadWanted(req) {
+  const q = (req && req.query) || {};
+  const queue = String(q.queue == null ? "" : q.queue).trim().toLowerCase();
+  if (queue === "1" || queue === "all") return { mode: "all" };
+  const raw = String(q.desks == null ? "" : q.desks).trim().toLowerCase();
+  if (!raw) return null;
+  if (raw === "all") return { mode: "all" };
+  const slugs = [];
+  raw.split(",").forEach((part) => {
+    const slug = slugify(part);
+    if (slug && slugs.indexOf(slug) < 0) slugs.push(slug);
+  });
+  if (!slugs.length) return null;
+  return { mode: "list", slugs: slugs };
+}
+function queueReq(req, slug) {
+  const headers = Object.assign({}, (req && req.headers) || {});
+  delete headers["x-pin"];
+  headers["x-workspace"] = slug;
+  const query = Object.assign({}, (req && req.query) || {});
+  query.workspace = slug;
+  return { headers: headers, query: query, method: "GET" };
+}
+// Open seat on this account. personOf already applied the cross-desk rule; this rejects a
+// closed seat and a desk the account does not sit on. The home desk keeps the session's own seat.
+function queueSeatOk(found, session) {
+  const person = found && found.person;
+  const ws = found && found.workspace;
+  if (!person || !ws || !session) return false;
+  if (person.status === "pending" || person.status === "denied") return false;
+  if (person.accountId && person.accountId === session.accountId) return true;
+  if (ws.slug === session.workspace && person.id && person.id === session.personId) return true;
+  return false;
+}
+function refuseQueue(res) {
+  return res.status(403).json({ ok: false, error: "No desk with that name." });
+}
+// Read-only. Does not save. PIN and stranger share refuseQueue, before any desk is opened.
+async function readAccountQueue(req, res, want) {
+  const session = queueSession(req);
+  if (!session) return refuseQueue(res);
+  const slugs = want.mode === "list" ? want.slugs : (mem.workspaces || []).map((w) => w && w.slug).filter(Boolean);
+  const rows = [];
+  for (let i = 0; i < slugs.length; i++) {
+    const found = deskSeat(queueReq(req, slugs[i]), slugs[i]);
+    // personOf falls back to the session's own desk when the name is not a desk.
+    // An explicit list must not silently swap in that desk.
+    const asked = found && found.workspace && found.workspace.slug === slugs[i];
+    if (!asked || !queueSeatOk(found, session)) {
+      if (want.mode === "list") return refuseQueue(res);
+      continue;
+    }
+    rows.push(found);
+  }
+  const jobs = [];
+  const setupCards = [];
+  for (let i = 0; i < rows.length; i++) {
+    const found = rows[i];
+    const slug = found.workspace.slug;
+    (mem.jobs || []).filter((j) => j && j.workspace === slug).forEach((j) => {
+      jobs.push(tagQueueJob(presentJob(j, found.person), slug));
+    });
+    const part = await setupCardsPayload(req, found.workspace, true);
+    for (let j = 0; j < part.length; j++) setupCards.push(part[j]);
+  }
+  const home = rows.find((f) => f.workspace.slug === session.workspace) || rows[0] || null;
+  const acc = (mem.accounts || []).find((a) => a && a.id === session.accountId) || null;
+  const built = home ? require("./_account").queueForPerson(home.person, acc, home.workspace.slug) : { accountId: session.accountId || "", name: (acc && (acc.name || acc.ownerName)) || "", desks: [] };
+  const open = {};
+  rows.forEach((f) => { open[f.workspace.slug] = true; });
+  const desks = (built.desks || []).filter((d) => d && open[d.slug] && d.status !== "pending" && d.status !== "denied");
+  return res.status(200).json({
+    ok: true,
+    queue: { accountId: built.accountId || session.accountId || "", name: built.name || "", desks: desks },
+    desks: desks,
+    jobs: jobs,
+    cap: jobs.filter((j) => j.priority),
+    setupCards: setupCards
+  });
+}
+// Owners get the same calendar text as before. A helper, family member, or
+// other non-owner gets that file from the masked card. Title, notes, draft,
+// and replies stay. When the description is the why line, structured names
+// and email are taken out of that line on the copy. The stored row is not written.
+function calendarFor(job, person, people) {
+  if (jobMask.seatSeesNames(person)) return icsOf(job);
+  const card = jobMask.maskJob(job, person, people);
+  if (card && card !== job && !card.draft && typeof card.why === "string") {
+    card.why = jobMask.maskText(card.why, person, people, job);
+  }
+  return icsOf(card);
+}
+function markHand(job, person, body) {
+  const note = String((body && (body.text || body.notes || body.reason)) || "Needs a hand.").trim();
+  job.status = "exception";
+  job.awaiting = null;
+  job.offDesk = false;
+  job.waitingOn = "owner";
+  job.why = note;
+  job.next = "Do this by hand. Then tap Done off desk.";
+  job.doneHow = null;
+  job.whoTapped = actorName(person, body || {});
+  job.whoTappedId = actorId(person);
+  job.rail = "hand";
+  job.step = "Do";
+  return note;
+}
+
+
+function clipPlain(v, n) {
+  return String(v == null ? "" : v).replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, n || 80);
+}
+function parseBuildPr(v) {
+  if (typeof v === "number" && Number.isInteger(v) && v > 0 && v <= 999999999) return v;
+  if (typeof v === "string") {
+    const s = String(v).trim().replace(/^#/, "");
+    if (/^[1-9][0-9]{0,8}$/.test(s)) return Number(s);
+  }
+  return null;
+}
+function parseBuildSha(v) {
+  const s = String(v == null ? "" : v).trim().toLowerCase();
+  if (/^[0-9a-f]{40}$/.test(s)) return s;
+  return null;
+}
+const BUILD_VERDICTS = ["PASS", "FAIL", "GREEN", "ORANGE", "RED"];
+const BUILD_LOG_STATUSES = ["landed", "draft", "hold", "waiting-on-" + "J" + "ames"];
+function isBuildLogStatus(s) {
+  return BUILD_LOG_STATUSES.indexOf(s) >= 0;
+}
+const BUILD_LOG_KEYS = { action: 1, pr: 1, head: 1, mainSha: 1, verdict: 1, hold: 1, status: 1, name: 1, actorKind: 1, step: 1, work: 1, done: 1, deploy: 1 };
+// Step posts: one card per piece of work, rows only ever appended. Allowlisted words only.
+const BUILD_STEPS = { "draft-opened": "Draft opened", "new-head": "New head", "probe": "Probe", "named": "Named", "landed": "Landed", "deployed": "Deployed", "ramp": "Ramp", "decision": "Decision" };
+const BUILD_STEP_VERDICTS = ["PASS", "FAIL", "GREEN", "ORANGE", "RED", "HOLD"];
+const BUILD_STEP_KEYS = { action: 1, step: 1, pr: 1, work: 1, head: 1, verdict: 1, deploy: 1, done: 1 };
+const BUILD_STEP_NEEDS_HEAD = { "new-head": 1, "probe": 1 };
+const BUILD_STEP_MAX = 200;
+function buildStepLine(row) {
+  let line = BUILD_STEPS[row.step];
+  if (row.verdict) line += ": " + row.verdict;
+  if (row.head) line += " on " + row.head.slice(0, 8);
+  if (row.deploy) line += ". Deploy " + row.deploy;
+  if (row.done) line += ". Done.";
+  return line;
 }
 function findBuildStepCard(workspace, pr, work) {
   return (mem.jobs || []).find(function (j) {
