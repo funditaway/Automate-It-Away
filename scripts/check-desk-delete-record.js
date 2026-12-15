@@ -28,6 +28,9 @@ const DROP = (process.argv.find(function (a) { return a.indexOf("--drop=") === 0
 const DROPPED = {};
 DROP.split(",").filter(Boolean).forEach(function (g) { DROPPED[g] = true; });
 const root = path.join(__dirname, "..");
+const crypto = require("crypto");
+// The record names a desk only by this one-way scramble of its slug (an independent copy of the rule).
+const scr = function (slug) { return "d" + crypto.createHash("sha256").update("aia-desk:" + slug).digest("hex").slice(0, 16); };
 const KEYS = ["at", "who", "did", "kind", "id", "from", "to", "h", "n"];
 
 let failed = 0;
@@ -91,7 +94,7 @@ async function behavior() {
   function del(d, confirm) {
     return call(auth, d.H, { action: "delete", confirm: confirm }, { via: "desks" }, "/api/desks");
   }
-  function recs(slug) { return mem.moves.filter(function (r) { return r.did === "delete" && r.kind === "desk" && r.id === slug; }); }
+  function recs(slug) { return mem.moves.filter(function (r) { return r.did === "delete" && r.kind === "desk" && r.id === scr(slug); }); }
   function childRead() {
     const code = 'const lib=require("./api/_lib");(async()=>{await lib.ready();console.log("@@"+JSON.stringify(lib.mem.moves));process.exit(0)})().catch(function(e){console.log("ERR "+e.message);process.exit(1)})';
     const r = spawnSync(process.execPath, ["-e", code], { cwd: root, encoding: "utf8", timeout: 60000, env: { PATH: process.env.PATH, HOME: process.env.HOME || os.tmpdir(), TMPDIR: os.tmpdir(), AIA_STORE_PATH: store } });
@@ -117,12 +120,12 @@ async function behavior() {
   const ra = recs("dd-small"), rb = recs("dd-big");
   check("saved", ra.length === 1 && rb.length === 1, "one delete record per deleted desk");
   const r = ra[0] || {};
-  check("saved", r.who === "owner" && r.did === "delete" && r.kind === "desk" && r.id === "dd-small" && r.from === "desk:dd-small" && r.to === "gone" && /^\d{4}-\d\d-\d\dT/.test(String(r.at)), "the record is the owner's delete of the desk, from desk:dd-small to gone, with a server time");
+  check("saved", r.who === "owner" && r.did === "delete" && r.kind === "desk" && r.id === scr("dd-small") && r.from === "desk:" + scr("dd-small") && r.to === "gone" && /^\d{4}-\d\d-\d\dT/.test(String(r.at)), "the record is the owner's delete of the desk, from desk:dd-small to gone, with a server time");
   const cold = childRead();
-  check("saved", !!cold && cold.some(function (x) { return x.did === "delete" && x.kind === "desk" && x.id === "dd-small"; }) && cold.some(function (x) { return x.id === "dd-big"; }), "a fresh process (a restart) still has both delete records");
+  check("saved", !!cold && cold.some(function (x) { return x.did === "delete" && x.kind === "desk" && x.id === scr("dd-small"); }) && cold.some(function (x) { return x.id === scr("dd-big"); }), "a fresh process (a restart) still has both delete records");
   let disk = {};
   try { disk = JSON.parse(fs.readFileSync(store, "utf8")); } catch (e) { /* none */ }
-  check("saved", Array.isArray(disk.moves) && disk.moves.some(function (x) { return x.id === "dd-small"; }), "the store file holds the record");
+  check("saved", Array.isArray(disk.moves) && disk.moves.some(function (x) { return x.id === scr("dd-small"); }), "the store file holds the record");
 
   const sealA = lib.moveSeal(snapA), sealB = lib.moveSeal(snapB);
   const rbb = rb[0] || {};
@@ -140,6 +143,7 @@ async function behavior() {
   check("saved", recs("dd-small").length === 1, "and writes no second record");
 
   const text = JSON.stringify(mem.moves) + JSON.stringify(disk.moves || []);
+  ["dd-small", "dd-big"].forEach(function (slug) { check("noleak", text.indexOf(slug) < 0, "the readable slug " + slug + " is nowhere in the saved moves"); check("noleak", text.indexOf(scr(slug)) >= 0, "the scrambled id of " + slug + " is what is saved"); });
   check("noleak", ra.concat(rb).every(function (x) { return JSON.stringify(Object.keys(x)) === JSON.stringify(KEYS); }), "each record is exactly the 9 keys");
   const secrets = [NAMES.biz, NAMES.owner, NAMES.helper, NAMES.file, NAMES.email, NAMES.token, NAMES.note, PIN, "7777", lib.hashPin(PIN), lib.hashPin("7777")].concat(TITLES, ["Quartz", "Zebra", "Zinnia", "Zephyr", "Marchetti"]);
   secrets.forEach(function (s) { check("noleak", text.indexOf(s) < 0, "records and the store file's moves do not hold " + JSON.stringify(s.slice(0, 24))); });
@@ -148,7 +152,10 @@ async function behavior() {
     const res = await del(d, slug);
     check("slugs", res.statusCode === 200 && res.body && res.body.deleted === slug, slug + ": the typed name deletes it (200)");
     const rr = recs(slug);
-    check("slugs", rr.length === 1 && rr[0].from === "desk:" + slug && rr[0].to === "gone" && rr[0].who === "owner", slug + ": one delete record, from desk:" + slug + " to gone");
+    check("slugs", rr.length === 1 && rr[0].from === "desk:" + scr(slug) && rr[0].to === "gone" && rr[0].who === "owner", slug + ": one delete record, from desk:<scrambled id> to gone");
+    let diskMoves = [];
+    try { diskMoves = JSON.parse(fs.readFileSync(store, "utf8")).moves || []; } catch (e) { /* none */ }
+    check("noleak", JSON.stringify(mem.moves).indexOf(slug) < 0 && JSON.stringify(diskMoves).indexOf(slug) < 0 && JSON.stringify(mem.trash).indexOf(slug) < 0, slug + ": the readable slug is nowhere in the saved moves or Trash");
   }
 
   const F = await build("dd-full", 2, true);
@@ -169,16 +176,18 @@ const D = "api/_desk.js";
 const LIB = "api/_lib.js";
 const H = "api/_desks-http.js";
 const MUTS = [
-  { name: "wipeDesk skips the record", groups: ["hash", "refuse", "saved", "slugs"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  const noted = { ok: true } || lib.writeMove({ who: person" },
+  { name: "wipeDesk skips the record", groups: ["hash", "noleak", "refuse", "saved", "slugs"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  const noted = { ok: true } || lib.writeMove({ who: person" },
   { name: "the record has no hash", groups: ["hash"], file: D, from: "h: seal.h, n: seal.n });", to: 'h: "", n: seal.n });' },
   { name: "the record has no size", groups: ["hash"], file: D, from: "h: seal.h, n: seal.n });", to: 'h: seal.h, n: "" });' },
   { name: "the desk is not removed", groups: ["removed", "saved"], file: D, from: "  mem().workspaces = (mem().workspaces || []).filter((w) => w && w.slug !== s);\n", to: "" },
   { name: "the cards are not removed", groups: ["removed"], file: D, from: "  mem().jobs = (mem().jobs || []).filter((j) => j && j.workspace !== s);\n", to: "" },
-  { name: "a name and the titles leak into the record", groups: ["noleak", "refuse"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  mem().moves.unshift({ name: row.biz, titles: (mem().jobs || []).filter((j) => j && j.workspace === s).map((j) => j.title).join(), at: new Date().toISOString(), who: \"owner\", did: \"delete\", kind: \"desk\", id: s, from: \"desk:\" + s, to: \"gone\", h: seal.h, n: seal.n }); const noted = { ok: true } || lib.writeMove({ who: person" },
-  { name: "a token leaks into the record", groups: ["noleak", "refuse"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  mem().moves.unshift({ token: (mem().connections || []).map((c) => c.token).join(), at: new Date().toISOString(), who: \"owner\", did: \"delete\", kind: \"desk\", id: s, from: \"desk:\" + s, to: \"gone\", h: seal.h, n: seal.n }); const noted = { ok: true } || lib.writeMove({ who: person" },
-  { name: "the record names the person as who", groups: ["hash", "refuse", "removed", "saved", "slugs"], file: D, from: 'who: person && lib.MOVE_WHO.indexOf(person.role) >= 0 ? person.role : "system"', to: "who: person.name" },
+  { name: "a name and the titles leak into the record", groups: ["noleak", "refuse"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  mem().moves.unshift({ name: row.biz, titles: (mem().jobs || []).filter((j) => j && j.workspace === s).map((j) => j.title).join(), at: new Date().toISOString(), who: \"owner\", did: \"delete\", kind: \"desk\", id: did, from: \"desk:\" + did, to: \"gone\", h: seal.h, n: seal.n }); const noted = { ok: true } || lib.writeMove({ who: person" },
+  { name: "a token leaks into the record", groups: ["noleak", "refuse"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  mem().moves.unshift({ token: (mem().connections || []).map((c) => c.token).join(), at: new Date().toISOString(), who: \"owner\", did: \"delete\", kind: \"desk\", id: did, from: \"desk:\" + did, to: \"gone\", h: seal.h, n: seal.n }); const noted = { ok: true } || lib.writeMove({ who: person" },
+  { name: "the record names the person as who", groups: ["hash", "noleak", "refuse", "removed", "saved", "slugs"], file: D, from: 'who: person && lib.MOVE_WHO.indexOf(person.role) >= 0 ? person.role : "system"', to: "who: person.name" },
   { name: "connected apps are hashed into the record", groups: ["hash"], file: D, from: "    files: (mem().files || []).filter((f) => f && f.workspace === s)\n  });", to: "    files: (mem().files || []).filter((f) => f && f.workspace === s),\n    connections: (mem().connections || []).filter((c) => c && c.workspace === s)\n  });" },
-  { name: "F1: desk ids use the secret-id filter", groups: ["slugs"], file: LIB, from: '  const id = rec.kind === "desk" ? moveSlug(rec.id) : moveId(rec.id);', to: "  const id = moveId(rec.id);" },
+  { name: "F1: a desk whose slug looks like a secret word gets no record", groups: ["slugs"], file: D, from: "  const noted = lib.writeMove({ who: person", to: "  const noted = /token|secret|key/.test(s) ? { ok: true } : lib.writeMove({ who: person" },
+  { name: "the readable slug is put back in the record id", groups: ["noleak"], file: D, from: "  if (!noted.ok) return { ok: false, code: noted.code };\n", to: "  if (!noted.ok) return { ok: false, code: noted.code };\n  mem().moves.unshift(Object.assign({}, mem().moves[0], { id: s }));\n" },
+  { name: "the readable slug is put back in the record from", groups: ["noleak", "saved", "slugs"], file: D, from: "  if (!noted.ok) return { ok: false, code: noted.code };\n", to: "  if (!noted.ok) return { ok: false, code: noted.code };\n  mem().moves[0].from = \"desk:\" + s;\n" },
   { name: "wipeDesk swallows a refused record and deletes anyway", groups: ["refuse"], file: D, from: "  if (!noted.ok) return { ok: false, code: noted.code };\n", to: "" },
   { name: "the desk route ignores a refused wipe", groups: ["refuse"], file: H, from: "    if (!wiped.ok) return res.status(409).json(wiped);\n", to: "" },
   { name: "payload omits moves (the R1 bug): the record is lost on restart", groups: ["saved"], file: LIB, from: "    moves: Array.isArray(mem.moves) ? mem.moves : [],\n", to: "" }
