@@ -42,6 +42,18 @@ const PAGES = {
     "Tap sign in.", "Your Queue opens."] }
 };
 const WATCH_LABEL = "Watch how";
+// The five videos and their posters, pinned byte for byte. Swapped or re-made files fail until a person reviews them and updates these.
+const MEDIA_SHA = {
+  "drop-work": ["f7c3248d105371d370e6ac54d1215c46a4f516db92e138194245067c663401ec", "a099bbe48e37b8bffcfbaa773b2123444a51557d646d7f83b993009dc2b2dacc"],
+  "drop-file": ["6fbb885b232e5c7800fd73e7ad2a9791efe6dc0ec3c7f41524d147d31e79d3ec", "666ae2a011c22ee7d03ee6668dee19971ad70aa66aaae2c96a634151b1b12fc8"],
+  "draft-pack": ["e64ad88e2e5cdc3c435f53c0c775ec7622af90d3b998c841b9f6c542b4c22b77", "19d034d2af07d87221a62366087b447e935eae1ce613668c71a4fd2cd4d3da63"],
+  "yes-stop": ["a23dde42d69894e434ecbb22ac76d9785db19ece84e2106a2db27d36437078b6", "d73990656c385c9b41db44d394fa89abb40de910b5a8ac0d597befe1661348ff"],
+  "sign-in": ["2b80b520505497c419444be118abab98170b884afe0cb9299e1a73a7b7302f2b", "c0228e3ddaab1786fe22b1e0ad40e84ca317dd3e888f20889de6aa18f6101076"]
+};
+// onboard.html and setup.html as they are on main (281d4832), except the data-aia-nowatch marks. No new words there.
+const PAGE_SHA = { "onboard.html": "59100d2aa6b23babdab441b997aa2f64ce251550730115bce801a0b64075e678", "setup.html": "d5cbf1231e1d1c758002bfbc2f44f8a088926efda58bc5ac0aaa2a0e29695871" };
+// Exactly these ? buttons skip Watch how: the pages are for people with no desk yet.
+const NOWATCH_ONLY = { "onboard.html": ["desk-name", "email", "desk-code"], "setup.html": ["open-desk"] };
 // Pages that have their video (slice b). A page with a video shows it in place of the not-ready note.
 const VIDEOS = ["drop-work", "drop-file", "draft-pack", "yes-stop", "sign-in"];
 const MAX_MP4 = 2200000, MAX_POSTER = 200000, MIN_SEC = 30, MAX_SEC = 60;
@@ -651,6 +663,23 @@ function rules(files, sink) {
     });
   });
   ok(/btn\.hasAttribute\("data-aia-nowatch"\) \? "" : watchHref\(id\)/.test(tipSrc), "aia-tip.js skips Watch how only for a marked button", sink);
+  // No other ? button, on any page or in any script, may be marked to skip Watch how.
+  const marked = {};
+  Object.keys(files).filter(function (k) { return /^page:/.test(k); }).forEach(function (k) {
+    const name = k.slice(5), text = files[k];
+    const tags = text.match(/<button\b[^>]*data-aia-nowatch[^>]*>/g) || [];
+    const ids = tags.map(function (t) { const m = t.match(/data-aia-tip="([^"]+)"/); return m ? m[1] : "?"; });
+    const total = (text.match(/data-aia-nowatch/g) || []).length;
+    if (total) marked[name] = ids.concat(total === tags.length ? [] : ["(outside a button)"]);
+  });
+  ok(JSON.stringify(Object.keys(marked).sort().map(function (k) { return [k, marked[k].slice().sort()]; })) === JSON.stringify(Object.keys(NOWATCH_ONLY).sort().map(function (k) { return [k, NOWATCH_ONLY[k].slice().sort()]; })), "only the four sign-up ? buttons skip Watch how, and no other tip anywhere does", sink);
+  Object.keys(PAGE_SHA).forEach(function (name) {
+    ok(require("crypto").createHash("sha256").update((files[name] || "").split(" data-aia-nowatch").join("")).digest("hex") === PAGE_SHA[name], name + " is the same as on main apart from the skip marks (no new words)", sink);
+  });
+  VIDEOS.forEach(function (slug) {
+    const md = files["media:" + slug] || {};
+    ok(!!MEDIA_SHA[slug] && md.mp4sha === MEDIA_SHA[slug][0] && md.postersha === MEDIA_SHA[slug][1], "the " + slug + " video and poster are the reviewed files, byte for byte", sink);
+  });
   // The recorder blurs before the first paint, and its made-up sign-in goes straight to the Queue.
   const recSrc = files["scripts/watch/record.js"] || "";
   const bootAt = recSrc.indexOf("function boot()"), bootEnd = recSrc.indexOf("window.__recRing", bootAt);
@@ -693,6 +722,8 @@ function realFiles() {
   files["scripts/watch/record.js"] = read("scripts/watch/record.js");
   WATCH_SRC.forEach(function (n) { files["scripts/watch/" + n] = read("scripts/watch/" + n); });
   ["onboard.html", "setup.html"].forEach(function (n) { files[n] = read(n); });
+  // Every page and script at the top of the repo, to find any ? button marked to skip Watch how.
+  fs.readdirSync(root).filter(function (n) { return /\.(html|js)$/.test(n) && n !== "aia-tip.js"; }).forEach(function (n) { files["page:" + n] = read(n); });
   files.tutorials = require("./watch/tutorials");
   VIDEOS.forEach(function (slug) {
     const base = path.join(root, "watch", "video", slug);
@@ -701,6 +732,8 @@ function realFiles() {
       mp4: has(".mp4") ? fs.statSync(base + ".mp4").size : 0,
       seconds: has(".mp4") ? mp4Seconds(fs.readFileSync(base + ".mp4")) : 0,
       poster: has(".jpg") ? fs.statSync(base + ".jpg").size : 0,
+      mp4sha: has(".mp4") ? require("crypto").createHash("sha256").update(fs.readFileSync(base + ".mp4")).digest("hex") : "",
+      postersha: has(".jpg") ? require("crypto").createHash("sha256").update(fs.readFileSync(base + ".jpg")).digest("hex") : "",
       vtt: has(".vtt") ? fs.readFileSync(base + ".vtt", "utf8") : ""
     };
   });
@@ -760,6 +793,14 @@ const MUTANTS = [
   ["the /help route removed", swap("vercel.json", "{ \"source\": \"/help\", \"destination\": \"/help.html\" },", "")],
   ["a /help route added", swap("vercel.json", "\"redirects\": [", "\"redirects\": [\n    { \"source\": \"/help/old\", \"destination\": \"/help\", \"permanent\": false },")],
   ["a /watch wildcard", swap("vercel.json", "\"redirects\": [", "\"redirects\": [\n    { \"source\": \"/watch/:slug*\", \"destination\": \"/watch/drop-work.html\", \"permanent\": false },")],
+  ["the skip added to the sign-in ? for shop name", swap("page:login.html", "data-aia-tip=\"desk-name\"", "data-aia-tip=\"desk-name\" data-aia-nowatch")],
+  ["the skip added to the setup email ?", swap("page:setup.html", "data-aia-tip=\"email\"", "data-aia-tip=\"email\" data-aia-nowatch")],
+  ["the skip added to the Queue ?", swap("page:more.html", "data-aia-tip=\"more-queue\"", "data-aia-tip=\"more-queue\" data-aia-nowatch")],
+  ["the skip set by a script", function (f) { f["page:drop.js"] = (f["page:drop.js"] || "") + "\nb.setAttribute(\"data-aia-nowatch\", \"\");\n"; }],
+  ["words added next to a sign-up ?", swap("onboard.html", "Desk name <button", "Desk name now <button")],
+  ["words added to the setup page", swap("setup.html", "<main", "<p>New words.</p><main")],
+  ["sign-in video swapped for another", function (f) { f["media:sign-in"].mp4sha = f["media:yes-stop"].mp4sha; }],
+  ["a poster swapped", function (f) { f["media:drop-work"].postersha = f["media:drop-file"].postersha; }],
   ["the check left out of npm test", swap("package.json", "node scripts/check-watch-pages.js", "node scripts/check-nothing.js")],
   ["a watch file under api/", function (f) { f["api-list"] += "\nwatch.js"; }],
   [".vercelignore hides /watch", function (f) { f[".vercelignore"] += "watch/\n"; }],
