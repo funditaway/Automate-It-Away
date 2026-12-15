@@ -251,18 +251,24 @@ function packTipTap(tipSrc, cspSrc, which) {
   const vmctx = vm.createContext(sandbox, { microtaskMode: "afterEvaluate" });
   vm.runInContext('globalThis.fetch = function () { __note("fetch"); return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } }); };' +
     'globalThis.XMLHttpRequest = function () { __note("xhr"); this.open = function () {}; this.send = function () {}; this.setRequestHeader = function () {}; };', vmctx);
+  // Run everything put off until nothing is left to run. An interval runs up to 50 ticks. A hard cap of 200 rounds stops a chain that
+  // never ends; hitting the cap fails the check (drained stays false).
+  let drained = true;
   function flush() {
-    for (let round = 0; round < 12; round++) {
+    let round = 0;
+    for (; round < 200; round++) {
       vm.runInContext("0", vmctx);
       const batch = tasks.splice(0);
       if (!batch.length) break;
       batch.forEach(function (t) {
         if (t.dead) return;
+        t.ticks = (t.ticks || 0) + 1;
         try { t.fn(); } catch (e) { errors.push(String(e && e.message || e)); }
-        if (t.again && !t.dead && round < 3) tasks.push(t);
+        if (t.again && !t.dead && t.ticks < 50) tasks.push(t);
       });
     }
     vm.runInContext("0", vmctx);
+    if (round >= 200 && tasks.some(function (t) { return !t.dead; })) drained = false;
   }
   const root = new page.El("div"); root.id = "cs";
   const draft = new page.El("button"); draft.id = "cs-draft"; draft.textContent = "Draft it";
@@ -280,6 +286,7 @@ function packTipTap(tipSrc, cspSrc, which) {
   out.reviewHiddenAtStart = review.hidden === true;
   page.fire(which === "pack" ? packBtn : tipBtn, "click");
   flush();
+  out.drained = drained;
   out.requests = counts.fetch + counts.xhr + counts.beacon;
   out.popup = !!page.body.querySelector(".aia-tip-pop");
   out.reviewHidden = review.hidden === true;
@@ -774,6 +781,7 @@ function rules(files, sink) {
   ok(tap.found === true && tap.reviewHiddenAtStart === true && tap.popup === true, "stand-in Create: tapping the ? opens its tip", sink);
   ok(tap.requests === 0 && tap.counts && tap.counts.fetch === 0 && tap.counts.xhr === 0 && tap.counts.beacon === 0, "stand-in Create: tapping the ? makes no request", sink);
   ok(tap.reviewHidden === true && tap.packBtnFree === true && tap.href === "", "stand-in Create: tapping the ? starts no draft and goes nowhere", sink);
+  ok(tap.drained === true && ctl.drained === true, "stand-in Create: everything put off to later runs out (within 200 rounds, intervals for 50 ticks)", sink);
   ok(tap.errors && tap.errors.length === 0 && ctl.errors && ctl.errors.length === 0, "stand-in Create: nothing put off to later (timers, frames, idle, messages) throws" + (tap.errors && tap.errors.length ? ": " + tap.errors[0] : ""), sink);
   const rec = files["scripts/watch/record.js"] || "";
   ok(/serviceWorkers: "block"/.test(rec), "the recorder blocks service workers, so no request skips the guard", sink);
@@ -999,6 +1007,12 @@ const MUTANTS = [
   ["the ? makes a request from a frame", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestAnimationFrame(function () { fetch(\"/api/desks\"); }); });")],
   ["the ? makes a request from a MessageChannel message", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var mc3 = new MessageChannel(); mc3.port1.onmessage = function () { fetch(\"/api/desks\"); }; mc3.port2.postMessage(1); });")],
   ["the ? makes a request from an interval", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setInterval(function () { fetch(\"/api/desks\"); }, 10); });")],
+  ["X12 a timer that re-arms itself and drafts on run 20", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n12 = 0; (function again() { n12++; if (n12 === 20) { packBtn.click(); return; } setTimeout(again, 0); })(); });")],
+  ["X19 timers nested 14 deep, the last one drafts", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var d19 = 0; (function nest() { d19++; if (d19 === 14) { packBtn.click(); return; } setTimeout(nest, 0); })(); });")],
+  ["X14 an interval that drafts on tick 6", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n14 = 0, iv14 = setInterval(function () { n14++; if (n14 === 6) { clearInterval(iv14); packBtn.click(); } }, 10); });")],
+  ["an interval that drafts on tick 40", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n40 = 0, iv40 = setInterval(function () { n40++; if (n40 === 40) { clearInterval(iv40); packBtn.click(); } }, 10); });")],
+  ["a timer chain that never ends", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { (function forever() { setTimeout(forever, 0); })(); });")],
+  ["promise chain inside timers drafts late", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n7 = 0; (function hop() { n7++; Promise.resolve().then(function () { if (n7 === 30) packBtn.click(); else setTimeout(hop, 0); }); })(); });")],
   ["Draft a pack does nothing when tapped", swap("create-speak-pack.js", "packBtn.addEventListener(\"click\", draftPack);", "")],
   ["the pack tip renamed", swap("create-speak-pack.js", "More about Draft a pack", "More about packs")],
   ["the pack tip button removed", swap("create-speak-pack.js", "row.appendChild(packTip);", "")],
