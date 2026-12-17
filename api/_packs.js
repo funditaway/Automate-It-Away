@@ -571,6 +571,49 @@ function normalizeCreatorPack(body, workspace, person) {
   };
 }
 
+// Editing a listing keeps whatever the creator did not change. When a save lands on a Pack this
+// desk already has (same id), a field the request leaves out keeps its stored value. A field the
+// request sends, even empty, still replaces the stored one. On an edit, workflow rules are not
+// folded into the Pack's rules.
+function bodySends(body, keys) {
+  if (!body || typeof body !== "object") return false;
+  return keys.some(function (k) { return Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined; });
+}
+
+function keepStoredOnPackEdit(body, row, prior, made) {
+  if (!prior || !row) return;
+  const src = body && typeof body === "object" ? body : {};
+  if (!bodySends(src, ["ask", "price"])) {
+    row.ask = prior.ask != null ? prior.ask : (Number(prior.price) || 0);
+    row.price = prior.price != null ? prior.price : row.ask;
+    row.priced = prior.priced != null ? !!prior.priced : Number(row.ask) > 0;
+  }
+  if (bodySends(src, ["rules", "rule"])) {
+    const split = splitPackRules(safeRules([].concat(src.rules || [], src.rule ? [{ text: String(src.rule) }] : [])));
+    row.rules = split.kept;
+    row.rulesNotKept = split.notKept;
+    if (made) made.rulesNotKept = split.notKept;
+  } else if (prior.rules !== undefined) {
+    row.rules = prior.rules;
+    row.rulesNotKept = prior.rulesNotKept || [];
+    if (made) made.rulesNotKept = row.rulesNotKept;
+  }
+  if (!bodySends(src, ["ais", "bots"])) {
+    if (prior.ais !== undefined) row.ais = prior.ais;
+    if (prior.bots !== undefined) row.bots = prior.bots;
+  }
+  if (!bodySends(src, ["fields"]) && prior.fields !== undefined) row.fields = prior.fields;
+  if (!bodySends(src, ["workflows", "sequences"])) {
+    if (prior.workflows !== undefined) row.workflows = prior.workflows;
+    if (prior.sequences !== undefined) row.sequences = prior.sequences;
+    else if (prior.workflows !== undefined) row.sequences = prior.workflows;
+  }
+  if (!bodySends(src, ["queue"]) && prior.queue !== undefined) row.queue = prior.queue;
+  if (!bodySends(src, ["dropHint"]) && !(src.dropForm && typeof src.dropForm === "object" && src.dropForm.hint != null) && prior.dropHint !== undefined) row.dropHint = prior.dropHint;
+  if (!bodySends(src, ["face"]) && prior.face !== undefined) row.face = prior.face;
+  if (!bodySends(src, ["useCategories", "useCategory", "categories"]) && prior.useCategories !== undefined) row.useCategories = prior.useCategories;
+}
+
 function installPackOnDesk(shop, pack) {
   const file = pack.official ? loadOfficialFile(pack.packId || pack.id) : pack;
   shop.pack = pack.packId || pack.id;
@@ -896,6 +939,8 @@ async function packHandler(req, res) {
     const made = normalizeCreatorPack(body, workspace, person);
     if (!made.ok) return res.status(400).json({ ok: false, error: made.error });
     const row = made.pack;
+    const priorEdit = ensurePacks().find(function (p) { return p && p.id === row.id && p.workspace === workspace; }) || null;
+    if (priorEdit) keepStoredOnPackEdit(body, row, priorEdit, made);
     if (action === "private-pack" || body.visibility === "private" || body.share === "private") {
       row.status = "private";
       row.visibility = "private";
