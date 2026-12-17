@@ -452,7 +452,7 @@ const WATCH_NUMBERS = {
   "build.js": { "100": "centiseconds per second", "150": "caption bar height in px, and audio delay in ms", "540": "video width in px", "1000": "milliseconds per second",
     "1024": "bytes per KB", "1168": "video height in px", "6000": "centiseconds per minute", "24000": "audio sample rate in Hz", "60000": "milliseconds per minute", "360000": "centiseconds per hour" },
   "gate.js": { "127": "the loopback address 127.0.0.1" },
-  "record.js": { "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
+  "record.js": { "301": "a redirect status", "302": "a redirect status", "303": "a redirect status", "307": "a redirect status", "308": "a redirect status", "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
     "100": "a scroll offset in px", "120": "height of the bottom tab strip in px", "170": "bottom space kept clear of the tab bar in px",
     "300": "a wait in ms", "390": "phone width in px", "400": "a wait in ms", "450": "a wait in ms", "500": "a wait in ms", "700": "a wait in ms", "800": "a wait in ms", "844": "phone height in px",
     "1000": "milliseconds per second", "1200": "a wait in ms", "2200": "quiet time after a line, in ms", "5000": "a timeout in ms", "60000": "a minute in ms (age of a practice card)",
@@ -498,7 +498,7 @@ function literalProblems(name, src) {
     if (n.indexOf("_") >= 0) bad.push("number with a separator " + n);
     else if (n.length >= 3 && !Object.prototype.hasOwnProperty.call(okNums, n)) bad.push("number " + n);
   });
-  if (/\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F{]/.test(text)) bad.push("an \\x or \\u escape");
+  if (/\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F{]/.test(text.split('join("\\\\u003c")').join(""))) bad.push("an \\x or \\u escape");
   if (/\b(parseInt|parseFloat|BigInt)\b|\.toString\(\s*\d|\bNumber\s*\(\s*["'`]/.test(text)) bad.push("a number read from text or written in another base");
   if (/\[\s*["'`][^"'`\]]*["'`]\s*\+|\+\s*["'`][^"'`\]]*["'`]\s*\]/.test(text)) bad.push("a name built by joining strings");
   if (/\$\{\s*\d+\s*\}|\$\{\s*["'`]/.test(text)) bad.push("a number or text built inside a template");
@@ -624,7 +624,7 @@ function rules(files, sink) {
   ok(/serviceWorkers: "block"/.test(rec), "the recorder blocks service workers, so no request skips the guard", sink);
   const readBlock = rec.indexOf('if (m === "GET" || m === "HEAD" || m === "OPTIONS") {');
   const fakeAt = rec.indexOf('return route.fulfill({ status: 200, contentType: "application/json", headers: { "x-watch-guard": "fake" }');
-  ok(readBlock > 0 && fakeAt > readBlock && !/route\.continue\(/.test(rec) && rec.split("route.fetch({ maxRedirects: 0 })").length === 2 && /route\.fulfill\(\{ response: res \}\)/.test(rec) && rec.indexOf("route.fulfill({ response: res })") > readBlock && rec.indexOf("route.fulfill({ response: res })") < fakeAt, "the recorder reads every page itself with redirects off and never hands a read to Chrome with route.continue()", sink);
+  ok(readBlock > 0 && fakeAt > readBlock && !/route\.continue\(/.test(rec) && rec.split("maxRedirects: 0").length === 3 && rec.indexOf("return handOver(route, q, got);") > readBlock && rec.indexOf("return handOver(route, q, got);") < fakeAt && rec.indexOf("route.fulfill({ response: got.res })") > 0 && rec.split("route.fulfill({ response: got.res })").length === 2, "the recorder reads every page itself with redirects off and never hands a read to Chrome with route.continue()", sink);
   ok(/guard\.passedNonGet\.push/.test(rec) && /x-watch-guard/.test(rec), "the recorder proves no other request got through", sink);
   // The recorder is safe to keep in a public repo: no secret in it, no host default, writes always stopped, private words blurred.
   const watchSrc = {};
@@ -687,8 +687,16 @@ function rules(files, sink) {
       // A read is always fetched here with redirects off. A redirect to anywhere but the recorded site (by name, dot, IP, //host, garbage, or a look-alike name) is stopped.
       const rOther = a.probes.filter(function (q) { return q.group === "redir-other"; }), rOwn = a.probes.filter(function (q) { return q.group === "redir-own"; });
       ok(rOther.length === 6 && rOther.every(function (q) { return q.fetched && q.maxRedirects === 0 && q.aborted && !q.fulfilled && !q.continued; }), "a redirect from the recorded site to prod, prod with a dot, an IP, //host, garbage or a look-alike name is stopped, not handed to Chrome (" + a.name + ")", sink);
-      ok(rOwn.length === 2 && rOwn.every(function (q) { return q.fetched && q.maxRedirects === 0 && q.fulfilled && !q.aborted && !q.continued; }), "a redirect inside the recorded site, or a reply with no Location, is passed on as it came (" + a.name + ")", sink);
-      ok(Array.isArray(a.blockedRedirects) && a.blockedRedirects.length === 6, "guard.json records each blocked redirect (" + a.name + ")", sink);
+      ok(rOwn.length === 2 && rOwn.every(function (q) { return q.fetched && q.maxRedirects === 0 && q.fulfilled && !q.aborted && !q.continued; }), "a redirect inside the recorded site, or a reply with no Location, is answered here and handed to Chrome (" + a.name + ")", sink);
+      const sameHop = a.probes.filter(function (q) { return q.path === "/redir-same"; })[0] || {};
+      ok(sameHop.fetches === 2 && sameHop.hops && sameHop.hops.length === 1 && /\/desk$/.test(sameHop.hops[0]), "a redirect inside the recorded site is followed here, hop by hop, and never handed to Chrome as a redirect (" + a.name + ")", sink);
+      const cOwn = a.probes.filter(function (q) { return q.group === "chain-own"; }), cOther = a.probes.filter(function (q) { return q.group === "chain-other"; });
+      ok(cOwn.length === 1 && cOwn[0].fetches === 3 && cOwn[0].fulfilled && !cOwn[0].aborted, "a chain of redirects inside the recorded site is followed to its end here (" + a.name + ")", sink);
+      ok(cOther.length === 2 && cOther.every(function (q) { return q.aborted && !q.fulfilled && !q.continued; }), "a chain that ends on prod or another IP is stopped at that hop (" + a.name + ")", sink);
+      const failedRead = a.probes.filter(function (q) { return q.group === "fails"; })[0] || {};
+      ok(failedRead.fetched === true && failedRead.aborted === true && !failedRead.fulfilled && !failedRead.continued && a.rc === 0, "a read that cannot be fetched is stopped, and the recorder keeps running (" + a.name + ")", sink);
+      ok(a.launchArgs.indexOf("--no-proxy-server") >= 0, "Chrome is launched with no proxy, so an environment proxy cannot look names up for it (" + a.name + ")", sink);
+      ok(Array.isArray(a.blockedRedirects) && a.blockedRedirects.length === 8, "guard.json records each blocked redirect (" + a.name + ")", sink);
       ok(a.launchArgs.indexOf("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE " + a.hostName) >= 0 && a.launchArgs.indexOf("--no-sandbox") >= 0, "Chrome is launched with every name shut except the recorded site (" + a.name + ")", sink);
       ok(a.sockets.length === 3 && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) !== 0; }).every(function (s) { return s.closed && !s.connected; }) && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) === 0; }).length === 1 && a.sockets.filter(function (s) { return s.url.indexOf(a.host.replace("http", "ws")) === 0; }).every(function (s) { return s.connected && !s.closed; }), "web sockets to another host are closed, and the site's own are let through (" + a.name + ")", sink);
       ok(a.gotos.length >= 1 && a.gotos.every(function (g) { return g.passed && !g.continued && !g.aborted && g.url.indexOf(a.host) === 0; }), "every page.goto stays on the site being recorded, including the ones inside nav() (" + a.name + ")", sink);
@@ -709,7 +717,7 @@ function rules(files, sink) {
   ok(!!br && br.storageLeak === false, "the page never holds the desk code in localStorage, sessionStorage, document.title or a cookie", sink);
   ok(!!br && br.wrapped === true && br.emailWrapped === true && br.ring === true, "the blur script wraps the code and emails in a blur span", sink);
   ok(rec.split('m === "GET" || m === "HEAD" || m === "OPTIONS"').length === 3 && !/\bm\s*!==?\s*"(POST|PUT|PATCH|DELETE)"/.test(rec), "the recorder treats only GET, HEAD and OPTIONS as reads", sink);
-  ok(!/\b(?:ctx|context|page|browser)\.request\b/.test(rec) && !/require\(["'](?:https?|net|tls|node-fetch|undici|axios)["']\)/.test(rec) && rec.split("fetch(").length === 2 && rec.indexOf("route.fetch(") > 0, "the recorder sends nothing from node itself (only the one live Desk AI status read through the route)", sink);
+  ok(!/\b(?:ctx|context|page|browser)\.request\b/.test(rec) && !/require\(["'](?:https?|net|tls|node-fetch|undici|axios)["']\)/.test(rec) && (rec.match(/fetch\(/g) || []).length === (rec.match(/route\.fetch\(/g) || []).length && rec.indexOf("route.fetch(") > 0, "the recorder sends nothing from node itself (only the one live Desk AI status read through the route)", sink);
   const blurAt = rec.indexOf("const BLUR = ["), cardAt = rec.indexOf("const CARD_TEXT = ");
   const blurSrc = blurAt > 0 ? rec.slice(blurAt, rec.indexOf("];", blurAt)) : "";
   const cardSrc = cardAt > 0 ? rec.slice(cardAt, rec.indexOf("\n", cardAt)) : "";
@@ -863,16 +871,16 @@ const MUTANTS = [
   ["the code is put in an attribute", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card; document.documentElement.setAttribute(\"data-c\", opts.secret);")],
   ["the code is put in the style text", swap("scripts/watch/record.js", "const blurList = opts.blur, cardText = opts.card;", "const blurList = opts.blur, cardText = opts.card + \" /* \" + opts.secret + \" */\";")],
 
-  ["reads go to Chrome with route.continue()", swap("scripts/watch/record.js", "const res = await readThrough(route, q);\n      if (!res) return;\n      return route.fulfill({ response: res });", "return route.continue();")],
+  ["reads go to Chrome with route.continue()", swap("scripts/watch/record.js", "const got = await readThrough(route, q);\n      if (!got) return;\n      return handOver(route, q, got);", "return route.continue();")],
   ["the name lookup is not shut in Chrome", swap("scripts/watch/record.js", "if (!LIVE) chromeArgs.push(\"--host-resolver-rules=\" + require(\"./gate\").resolverRules(gate.host));", "")],
   ["the name lookup is shut for the wrong host", swap("scripts/watch/record.js", "resolverRules(gate.host)", "resolverRules(\"www.automateitaway.com\")")],
-  ["the Location of a redirect is not checked", swap("scripts/watch/record.js", "if (st >= 300 && st < 400 && !LIVE) {", "if (false) {")],
+  ["the Location of a redirect is not checked", swap("scripts/watch/record.js", "if (!LIVE && (!next || !sameHost(next.hostname, gate.host))) {", "if (false) {")],
   ["redirects are followed by the fetch", swap("scripts/watch/record.js", "route.fetch({ maxRedirects: 0 })", "route.fetch()")],
-  ["the Desk AI status read follows redirects", swap("scripts/watch/record.js", "const res = await readThrough(route, q);\n        if (!res) return;\n        let h = {};", "const res = await route.fetch();\n        let h = {};")],
-  ["a blocked redirect is not recorded", swap("scripts/watch/record.js", "guard.blockedRedirects.push(to); ", "")],
-  ["the redirect host is matched by its ending", swap("scripts/watch/record.js", "if (!sameHost(to, gate.host)) {", "if (to.slice(-gate.host.length) !== gate.host) {")],
-  ["a redirect with a garbage Location is let through", swap("scripts/watch/record.js", "to = \"?\"; }", "to = gate.host; }")],
-  ["a 3xx from the site is blocked even when it stays on the site", swap("scripts/watch/record.js", "if (!sameHost(to, gate.host)) {", "if (true) {")],
+  ["the Desk AI status read follows redirects", swap("scripts/watch/record.js", "const got = await readThrough(route, q);\n        if (!got) return;\n        const res = got.res;", "const res = await route.fetch();\n        let h = {};")],
+  ["a blocked redirect is not recorded", swap("scripts/watch/record.js", " guard.blockedRedirects.push(to);", "")],
+  ["the redirect host is matched by its ending", swap("scripts/watch/record.js", "if (!LIVE && (!next || !sameHost(next.hostname, gate.host))) {", "if (!LIVE && (!next || next.hostname.slice(-gate.host.length) !== gate.host)) {")],
+  ["a redirect with a garbage Location is let through", swap("scripts/watch/record.js", "(!next || !sameHost(next.hostname, gate.host))", "(next ? true : false) && !sameHost(next.hostname, gate.host)")],
+  ["a 3xx from the site is blocked even when it stays on the site", swap("scripts/watch/record.js", "if (!LIVE && (!next || !sameHost(next.hostname, gate.host))) {", "if (!LIVE) {")],
   ["sameHost matches by the end of the name", swap("scripts/watch/gate.js", "return !!host && cleanHost(name) === host;", "return !!host && cleanHost(name).slice(-host.length) === host;")],
   ["sameHost matches by the start of the name", swap("scripts/watch/gate.js", "return !!host && cleanHost(name) === host;", "return !!host && cleanHost(name).indexOf(host) === 0;")],
   ["sameHost treats localhost and 127.0.0.1 as one", swap("scripts/watch/gate.js", "return !!host && cleanHost(name) === host;", "return !!host && cleanHost(name).replace(\"localhost\", \"127.0.0.1\") === host.replace(\"localhost\", \"127.0.0.1\");")],
@@ -888,6 +896,12 @@ const MUTANTS = [
   ["network: createRequire (gate.js)", function (f) { f["scripts/watch/gate.js"] += "\nconst mk = process.mainModule.require;\n"; }],
   ["network: dynamic import with spacing (build.js)", function (f) { f["scripts/watch/build.js"] += "\nimport (\"node:https\");\n"; }],
   ["network: require with a built name (voice.js)", function (f) { f["scripts/watch/voice.js"] += "\nrequire(\"ht\" + \"tp\");\n"; }],
+  ["the proxy flag is not added", swap("scripts/watch/record.js", "if (!LIVE) chromeArgs.push(\"--no-proxy-server\");", "")],
+  ["only the first hop of a redirect is followed here", swap("scripts/watch/record.js", "for (let hop = 0; hop < 10; hop++) {", "for (let hop = 0; hop < 1; hop++) {")],
+  ["a later hop is fetched with redirects allowed", swap("scripts/watch/record.js", "await route.fetch({ url: url, maxRedirects: 0 })", "await route.fetch({ url: url })")],
+  ["Chrome is handed the 3xx of a same-site redirect", swap("scripts/watch/record.js", "hops.push({ status: st, location: next ? next.href : loc });\n      url = next ? next.href : url;", "return { res: res, hops: [], final: url };")],
+  ["a failed read is not caught", swap("scripts/watch/record.js", "catch (e) { await route.abort(\"failed\").catch(function () {}); return null; }", "catch (e) { throw e; }")],
+  ["a long redirect loop is not stopped", swap("scripts/watch/record.js", "for (let hop = 0; hop < 10; hop++) {", "for (let hop = 0; hop < 100000; hop++) {")],
   ["the live-site refusal removed", swap("scripts/watch/gate.js", "HERE.indexOf(host) < 0", "false")],
   ["any WATCH_ALLOW_LIVE value goes", swap("scripts/watch/gate.js", "env.WATCH_ALLOW_LIVE === \"1\"", "!!env.WATCH_ALLOW_LIVE")],
   ["the trailing dot is no longer stripped", swap("scripts/watch/gate.js", ".replace(/\\.+$/, \"\")", "")],
