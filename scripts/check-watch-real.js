@@ -39,7 +39,8 @@ function listen(host) {
   });
 }
 // mode: "nav" (the start page itself redirects), "sub" (an image and a fetch redirect), "ok" (nothing redirects)
-async function scenario(mode, rootDir) {
+async function scenario(mode, rootDir, opts) {
+  opts = opts || {};
   const other = await listen(OTHER_IP);
   other.srv.handler = function (req, res, log) {
     log.push({ host: String(req.headers.host), path: req.url, cookie: !!req.headers.cookie });
@@ -50,6 +51,8 @@ async function scenario(mode, rootDir) {
   mine.srv.handler = function (req, res, log) {
     log.push({ path: req.url, cookie: !!req.headers.cookie });
     const u = req.url.split("?")[0];
+    if (u === "/desk" && (mode === "chain" || mode === "proxy")) { res.writeHead(302, { location: "/hop2" }); return res.end(); }
+    if (u === "/hop2") { res.writeHead(302, { location: to + "/from-chain" }); return res.end(); }
     if (u === "/desk" && mode === "nav") { res.writeHead(302, { location: to + "/from-nav" }); return res.end(); }
     if (u === "/desk") {
       res.writeHead(200, { "content-type": "text/html" });
@@ -70,8 +73,16 @@ async function scenario(mode, rootDir) {
   const argsFile = path.join(rootDir, "chrome-args-" + mode + ".txt");
   const wrap = path.join(rootDir, "chrome-" + mode + ".sh");
   fs.writeFileSync(wrap, '#!/bin/sh\nprintf "%s\\n" "$@" > "' + argsFile + '"\nexec "' + CHROME + '" "$@"\n', { mode: 493 });
+  // A stand-in proxy on this computer: anything Chrome sends through it is logged.
+  let proxy = null;
+  if (opts.proxy) {
+    proxy = await listen("127.0.0.1");
+    proxy.srv.handler = function (req, res, log) { log.push({ host: String(req.headers.host), path: req.url }); res.writeHead(200, { "content-type": "text/plain" }); res.end("proxy"); };
+    proxy.srv.on("connect", function (req, sock) { proxy.log.push({ connect: req.url }); sock.end(); });
+  }
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home, CHROME: wrap, PLAYWRIGHT_CORE: PW, WATCH_HOST: "http://127.0.0.1:" + mine.port,
     WATCH_WORK: work, WATCH_STATE: state, AIA_DESK_OWNER_CODE: "4827" };
+  if (proxy) { const p = "http://127.0.0.1:" + proxy.port; env.http_proxy = p; env.HTTP_PROXY = p; env.all_proxy = p; env.ALL_PROXY = p; }
   const recorder = path.join(rootDir, "scripts", "watch", "record.js");
   const res = await new Promise(function (resolve) {
     cp.execFile(process.execPath, [recorder, "drop-work"], { env: env, timeout: 90000, cwd: rootDir }, function (err, so, se) { resolve({ rc: err ? (err.code === undefined ? 1 : err.code) : 0, out: String(so || "") + String(se || "") }); });
@@ -80,7 +91,8 @@ async function scenario(mode, rootDir) {
   try { guard = JSON.parse(fs.readFileSync(path.join(work, "drop-work", "guard.json"), "utf8")); } catch (e) { guard = null; }
   let args = [];
   try { args = fs.readFileSync(argsFile, "utf8").split("\n"); } catch (e) { args = []; }
-  const out = { rc: res.rc, out: res.out, guard: guard, args: args, otherHits: other.log.slice(), mineHits: mine.log.slice() };
+  const out = { rc: res.rc, out: res.out, guard: guard, args: args, otherHits: other.log.slice(), mineHits: mine.log.slice(), proxyHits: proxy ? proxy.log.slice() : [] };
+  if (proxy) await new Promise(function (r) { proxy.srv.close(r); proxy.srv.closeAllConnections && proxy.srv.closeAllConnections(); });
   await new Promise(function (r) { other.srv.close(r); other.srv.closeAllConnections && other.srv.closeAllConnections(); });
   await new Promise(function (r) { mine.srv.close(r); mine.srv.closeAllConnections && mine.srv.closeAllConnections(); });
   return out;
@@ -91,6 +103,18 @@ async function runAll(rootDir, label, say) {
   const bad = [];
   function claim(cond, msg) { if (!cond) bad.push(msg); if (say) ok(cond, msg); }
   const nav = await scenario("nav", rootDir), sub = await scenario("sub", rootDir), fine = await scenario("ok", rootDir);
+  const chain = await scenario("chain", rootDir), prox = await scenario("proxy", rootDir, { proxy: true });
+  claim(chain.rc === 0 && !!chain.guard, label + "real Chrome: the recorder ran to the end on a two-hop chain (rc " + chain.rc + ")");
+  claim(chain.mineHits.some(function (h) { return h.path === "/hop2"; }), label + "real Chrome: the two-hop chain was followed to its second hop on the recorded site");
+  claim(chain.otherHits.length === 0, label + "real Chrome: a chain localhost -> localhost -> another host sent that host nothing (hits: " + chain.otherHits.length + ")");
+  claim(!!chain.guard && Array.isArray(chain.guard.blockedRedirects) && chain.guard.blockedRedirects.indexOf(OTHER_IP) >= 0, label + "real Chrome: guard.json names the blocked second hop of the chain");
+  claim(prox.rc === 0 && !!prox.guard, label + "real Chrome: the recorder ran to the end with a proxy set in the environment (rc " + prox.rc + ")");
+  claim(prox.proxyHits.length === 0, label + "real Chrome: with http_proxy/HTTP_PROXY/all_proxy set, the proxy got nothing (hits: " + prox.proxyHits.length + ")");
+  claim(prox.otherHits.length === 0, label + "real Chrome: with a proxy set, the chain to another host sent that host nothing (hits: " + prox.otherHits.length + ")");
+  claim(!!prox.guard && Array.isArray(prox.guard.blockedRedirects) && prox.guard.blockedRedirects.indexOf(OTHER_IP) >= 0, label + "real Chrome: with a proxy set, guard.json names the blocked hop");
+  [chain, prox].forEach(function (x, i) {
+    claim(x.args.indexOf("--no-proxy-server") >= 0, label + "real Chrome (" + ["chain", "proxy"][i] + "): launched with --no-proxy-server");
+  });
   claim(nav.rc === 0 && !!nav.guard, label + "real Chrome: the recorder ran to the end when the start page redirected away (rc " + nav.rc + ")");
   claim(nav.otherHits.length === 0, label + "real Chrome: a redirect from the recorded site to another host sent that host nothing (hits: " + nav.otherHits.length + ")");
   claim(!!nav.guard && Array.isArray(nav.guard.blockedRedirects) && nav.guard.blockedRedirects.indexOf(OTHER_IP) >= 0 && nav.guard.blockedHosts.indexOf(OTHER_IP) >= 0, label + "real Chrome: guard.json names the blocked page redirect");
@@ -113,10 +137,12 @@ function copyRecorder(root) {
   // The recorder reads nothing else of the repo.
 }
 const MUTANT_LIST = [
-  ["reads go to Chrome with route.continue()", "record.js", "const res = await readThrough(route, q);\n      if (!res) return;\n      return route.fulfill({ response: res });", "return route.continue();"],
+  ["reads go to Chrome with route.continue()", "record.js", "const got = await readThrough(route, q);\n      if (!got) return;\n      return handOver(route, q, got);", "return route.continue();"],
   ["the name lookup is not shut in Chrome", "record.js", 'if (!LIVE) chromeArgs.push("--host-resolver-rules=" + require("./gate").resolverRules(gate.host));', ""],
-  ["the Location of a redirect is not checked", "record.js", "if (st >= 300 && st < 400 && !LIVE) {", "if (false) {"],
-  ["redirects are followed by the fetch", "record.js", "route.fetch({ maxRedirects: 0 })", "route.fetch()"]
+  ["the Location of a redirect is not checked", "record.js", "if (!LIVE && (!next || !sameHost(next.hostname, gate.host))) {", "if (false) {"],
+  ["redirects are followed by the fetch", "record.js", "route.fetch({ maxRedirects: 0 })", "route.fetch()"],
+  ["only the first hop of a redirect is checked", "record.js", "for (let hop = 0; hop < 10; hop++) {", "for (let hop = 0; hop < 1; hop++) {"],
+  ["the proxy flag is not added", "record.js", 'if (!LIVE) chromeArgs.push("--no-proxy-server");', ""]
 ];
 (async function () {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "watch-real-"));
