@@ -386,7 +386,9 @@
   var WATCH = {
     "drop-work": ["drop-kind", "drop-title", "drop-need", "drop-who", "drop-phone", "drop-kind-when", "drop-outcome", "more-drop", "talk"],
     "drop-file": ["drop-photo"],
-    "draft-pack": ["more-create", "more-build", "desk-ai"]
+    "draft-pack": ["more-create", "more-build", "desk-ai"],
+    "yes-stop": ["card-taps", "yes-stop-kill", "needs-you", "more-queue"],
+    "sign-in": ["desk-name", "desk-code", "email", "password", "open-desk"]
   };
   var WATCH_BY_TIP = {};
   Object.keys(WATCH).forEach(function (topic) {
@@ -427,7 +429,8 @@
     var tip = TIPS[id];
     if (!tip) return;
     close();
-    var watch = watchHref(id);
+    // A button marked data-aia-nowatch shows no Watch how (the page is for people who have no desk yet).
+    var watch = btn.hasAttribute("data-aia-nowatch") ? "" : watchHref(id);
     pop = document.createElement("div");
     pop.className = "aia-tip-pop";
     pop.setAttribute("role", "dialog");
