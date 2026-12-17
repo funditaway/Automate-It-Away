@@ -12,7 +12,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const Module = require("module");
-const { spawnSync } = require("child_process");
+const { spawnSync, spawn } = require("child_process");
 
 const BEHAVIOR = process.argv.indexOf("--behavior") >= 0;
 const PROD_CHILD = process.argv.indexOf("--prod-child") >= 0;
@@ -48,7 +48,7 @@ function check(group, cond, msg) {
 
 // Blob stand-in: the only network seam. Records every call.
 const blob = { files: Object.create(null), meta: Object.create(null), calls: [], delFail: false };
-const HOST = "https://fakestore.private.blob.vercel-storage.com/";
+const HOST = "https://qz9kxfake7vm2np4.private.blob.vercel-storage.com/";
 function nameOf(u) { return String(u || "").replace(/^https:\/\/[^/]+\//, ""); }
 const origLoad = Module._load;
 Module._load = function (request) {
@@ -614,7 +614,7 @@ async function behavior() {
     check("refPin", mask.facePathOf(goodRef) === goodName, "our own store's ref resolves");
     const badRefs = [["http", goodRef.replace(/^https:/, "http:")], ["query", goodRef + "?x=1"], ["hash", goodRef + "#x"], ["port", goodRef.replace(".com/", ".com:8443/")]];
     badRefs.forEach(([label, r]) => check("refShape", mask.facePathOf(r) === "", "a " + label + " ref is refused"));
-    const otherStore = goodRef.replace("://fakestore.", "://otherstore.");
+    const otherStore = goodRef.replace("://qz9kxfake7vm2np4.", "://otherstore.");
     const foreign = "https://evil.example.com/" + goodName;
     check("refPin", mask.facePathOf(otherStore) === "" && mask.facePathOf(foreign) === "", "a ref on another Blob store or host is refused");
     const prRow = stored(pr.id);
@@ -728,13 +728,75 @@ async function behavior() {
   } else {
     check("prodOnly", blob.calls.filter((c) => c.indexOf("aia/faces") >= 0).length === 0, "off production no Blob call touches faces");
   }
+  // faceStore on /api/health and /api/status: "ok" when this production instance
+  // knows its own Blob store (same rule as _job-mask faceStoreLabel), else "missing".
+  // Existence only: no store id, host or token fragment in the body.
+  {
+    const HEALTH_KEYS = ["ok", "faceStore", "product", "engine", "store", "files", "pipes", "automation", "accounts", "domain", "rev", "revShort", "dns", "internet", "mail", "wallet", "aiaTld"];
+    const STATUS_KEYS = ["ok", "faceStore", "workspace", "label", "status", "answered", "answeredPipes", "note", "pipes", "connections", "inbound", "internet", "mail", "wallet", "aiaTld", "automation", "honesty"];
+    // In its own process: health's domain lookups never count as this check's outbound calls.
+    function getHealth(url) {
+      const src = "const h=require(" + JSON.stringify(path.join(root, "api/health")) + ");const r={statusCode:200,headers:{},setHeader(k,v){this.headers[String(k).toLowerCase()]=v;return this},getHeader(k){return this.headers[String(k).toLowerCase()]},getHeaders(){return this.headers},hasHeader(k){return String(k).toLowerCase() in this.headers},removeHeader(k){delete this.headers[String(k).toLowerCase()]},appendHeader(k,v){k=String(k).toLowerCase();this.headers[k]=k in this.headers?[].concat(this.headers[k],v):v;return this},writeHead(c,a,b){this.statusCode=c;const o=(a&&typeof a==='object')?a:b;if(Array.isArray(o)){for(let i=0;i<o.length;i+=2)this.setHeader(o[i],o[i+1])}else if(o&&typeof o==='object'){Object.keys(o).forEach((k)=>this.setHeader(k,o[k]))}return this},status(c){this.statusCode=c;return this},json(b){this.body=b;return this},send(b){this.body=b;return this},end(b){if(b!==undefined){this.raw=b}return this}};"
+        + "(async()=>{const u=" + JSON.stringify(url) + ";await h({method:'GET',headers:{},query:u.indexOf('status')>=0?{view:'status'}:{},url:u},r);process.stdout.write(JSON.stringify({statusCode:r.statusCode,body:r.body===undefined?r.raw:r.body,headers:r.headers}));process.exit(0)})().catch(e=>{process.stdout.write(JSON.stringify({statusCode:0,error:String(e)}));process.exit(0)});";
+      const env = { PATH: process.env.PATH, HOME: process.env.HOME || os.tmpdir(), TMPDIR: os.tmpdir(), AIA_STORE_PATH: process.env.AIA_STORE_PATH, AIA_UPLOAD_DIR: process.env.AIA_UPLOAD_DIR, AIA_TLD_PROBE: "0" };
+      if (PROD_CHILD) {
+        env.VERCEL_ENV = "production";
+        env.AIA_CHECK_PARENT = String(process.pid);
+        ["BLOB_READ_WRITE_TOKEN", "BLOB_STORE_ID"].forEach(function (k) { if (process.env[k]) env[k] = process.env[k]; });
+      }
+      const c = spawnSync(process.execPath, ["-e", src], { cwd: root, env: env, encoding: "utf8", timeout: 60000 });
+      try { return JSON.parse(c.stdout); } catch (e) { return { statusCode: 0, body: null }; }
+    }
+    const hRes = getHealth("/api/health");
+    const sRes = getHealth("/api/status");
+    const want = PROD_CHILD ? "ok" : "missing";
+    const hb = hRes.body || {}, sb = sRes.body || {};
+    check("faceStore", hRes.statusCode === 200 && hb.faceStore === want, "/api/health faceStore is " + want + (PROD_CHILD ? " (production, store configured)" : " (off production)") + ", got " + JSON.stringify(hb.faceStore));
+    check("faceStore", sRes.statusCode === 200 && sb.faceStore === want, "/api/status faceStore is " + want + ", got " + JSON.stringify(sb.faceStore));
+    const hk = Object.keys(hb), sk = Object.keys(sb);
+    check("faceStore", JSON.stringify(hk) === JSON.stringify(HEALTH_KEYS), "/api/health keys are the old ones plus faceStore, in order: " + JSON.stringify(hk));
+    check("faceStore", JSON.stringify(sk) === JSON.stringify(STATUS_KEYS), "/api/status keys are the old ones plus faceStore, in order: " + JSON.stringify(sk));
+    const text = JSON.stringify(hb) + JSON.stringify(sb);
+    // faceStore itself must be exactly "ok" or "missing" (a leak appended there fails);
+    // the rest of each body must not carry the store id, its label, the token or a store host.
+    const secrets = [];
+    [hb.faceStore, sb.faceStore].forEach(function (v) { if (v !== "ok" && v !== "missing") secrets.push("faceStore value"); });
+    const strip = function (b) { const c = Object.assign({}, b || {}); delete c.faceStore; return JSON.stringify(c); };
+    // Scan the rest of each body AND every captured response header (names and
+    // values) for the whole store values and for ANY 4+ character piece
+    // (case-insensitive) of the store id/label, the token's store-id part, the
+    // token's secret tail, or the store's Blob host.
+    const hdrText = function (r) { const h = (r && r.headers) || {}; return Object.keys(h).map(function (k) { return k + ": " + (typeof h[k] === "string" ? h[k] : JSON.stringify(h[k])); }).join("\n"); };
+    const low = (strip(hb) + "\n" + strip(sb) + "\n" + hdrText(hRes) + "\n" + hdrText(sRes)).toLowerCase();
+    const tok = String(process.env.BLOB_READ_WRITE_TOKEN || ""), sid = String(process.env.BLOB_STORE_ID || "");
+    const tokParts = /^vercel_blob_rw_/.test(tok) ? tok.split("_") : [];
+    const tokId = tokParts.length > 3 ? tokParts[3] : "";
+    const tokTail = tokParts.length > 4 ? tokParts.slice(4).join("_") : "";
+    const label = (sid || tokId).toLowerCase().replace(/^store_/, "");
+    [tok, sid, label].forEach(function (v) { if (v && v.length >= 4 && low.indexOf(v.toLowerCase()) >= 0) secrets.push("store value"); });
+    if (/[a-z0-9-]+\.blob\.vercel-storage\.com/i.test(low) || /blob\.vercel-storage\.com/i.test(low)) secrets.push("store host");
+    // 4-character windows: any longer piece contains one of them.
+    const wins = function (v) { v = String(v || "").toLowerCase(); const o = []; for (let i = 0; i + 4 <= v.length; i++) o.push(v.slice(i, i + 4)); return o; };
+    const pieces = [];
+    [sid.replace(/^store_/, ""), label, tokId, tokId.replace(/^store_/, ""), tokTail].forEach(function (v) { wins(v).forEach(function (w) { pieces.push([w, "store id/token piece"]); }); });
+    if (label) ["blob", "public", "private"].forEach(function (kind) {
+      wins(label + "." + kind + ".blob.vercel-storage.com").forEach(function (w) {
+        // Windows made only of the generic host suffix (".com", "stor", ...) are not a leak by themselves.
+        if (/^[a-z0-9.-]*$/.test(w) && ".public.private.blob.vercel-storage.com".indexOf(w) >= 0) return;
+        pieces.push([w, "store host piece"]);
+      });
+    });
+    pieces.forEach(function (p) { if (low.indexOf(p[0]) >= 0 && secrets.indexOf(p[1] + " " + JSON.stringify(p[0])) < 0) secrets.push(p[1] + " " + JSON.stringify(p[0])); });
+    check("faceStore", secrets.length === 0, "faceStore is exactly ok/missing and no store id, host or token (or any 4+ character piece of them) shows in the health/status bodies or headers" + (secrets.length ? " (" + secrets.join(", ") + ")" : ""));
+  }
+
   const foreign = outbound.filter((u) => !/blob\.vercel-storage\.com|vercel\.com\/api\/blob/.test(u));
   check("noFetch", foreign.length === 0, "no outbound fetch beyond the Blob stand-in, got " + JSON.stringify(foreign.slice(0, 3)));
 }
 
 function runProdChild(args) {
   const t = fs.mkdtempSync(path.join(os.tmpdir(), "aia-face-prod-"));
-  const env = { PATH: process.env.PATH, HOME: t, TMPDIR: os.tmpdir(), VERCEL_ENV: "production", BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_FAKESTORE_fakefakefake", AIA_CHECK_PARENT: String(process.pid) };
+  const env = { PATH: process.env.PATH, HOME: t, TMPDIR: os.tmpdir(), VERCEL_ENV: "production", BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_Qz9KxFake7Vm2Np4_Wj8HtFake3Yc6Rf5", AIA_CHECK_PARENT: String(process.pid) };
   const r = spawnSync(process.execPath, [__filename, "--prod-child"].concat(args), { env, cwd: root, encoding: "utf8", timeout: 240000, maxBuffer: 64 * 1024 * 1024 });
   fs.rmSync(t, { recursive: true, force: true });
   return r;
@@ -756,16 +818,111 @@ async function fullBehavior() {
 }
 
 
-function applyMutant(m) {
-  const full = path.join(root, m.file);
-  const src = fs.readFileSync(full, "utf8");
+// Mutants run in parallel worker processes. Each worker gets its own sandbox:
+// api/ and scripts/ are hard-linked from this tree (so nothing here is written),
+// and the files mutants touch are private copies (unlink + write, never through
+// the hard link). Every mutant still runs the whole behavior in both modes, once
+// with --report (which groups failed) and once with --drop=<its groups>.
+const MUT_FILES = ["api/jobs.js", "api/_job-mask.js", "api/hook.js", "api/health.js"];
+function poolSize() {
+  let n = 1;
+  try { n = os.availableParallelism ? os.availableParallelism() : os.cpus().length; } catch (e) { n = 1; }
+  return Math.max(1, Math.min(6, n));
+}
+function linkTree(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  fs.readdirSync(src).forEach(function (name) {
+    const s = path.join(src, name), d = path.join(dst, name);
+    const st = fs.lstatSync(s);
+    if (st.isDirectory()) linkTree(s, d);
+    else if (st.isFile()) { try { fs.linkSync(s, d); } catch (e) { fs.copyFileSync(s, d); } }
+  });
+}
+function makeSandbox(dir, orig) {
+  // The whole tree except .git and node_modules: api/ lazily requires root files
+  // (../aia-register-abi, ../packs/*.json) on some health/status paths.
+  fs.readdirSync(root).forEach(function (name) {
+    if (name === ".git" || name === "node_modules") return;
+    const s = path.join(root, name), d = path.join(dir, name);
+    const st = fs.lstatSync(s);
+    if (st.isDirectory()) linkTree(s, d);
+    else if (st.isFile()) { try { fs.linkSync(s, d); } catch (e) { fs.copyFileSync(s, d); } }
+  });
+  MUT_FILES.forEach(function (f) {
+    const p = path.join(dir, f);
+    try { fs.unlinkSync(p); } catch (e) {}
+    fs.writeFileSync(p, orig[f]);
+  });
+}
+function setMutant(dir, orig, m) {
+  MUT_FILES.forEach(function (f) { fs.writeFileSync(path.join(dir, f), orig[f]); });
+  if (!m) return "";
+  const src = orig[m.file].toString("utf8");
   if (src.indexOf(m.from) < 0) return "anchor missing: " + m.name;
   if (src.indexOf(m.from) !== src.lastIndexOf(m.from)) return "anchor not unique: " + m.name;
-  fs.writeFileSync(full, src.split(m.from).join(m.to));
+  fs.writeFileSync(path.join(dir, m.file), src.split(m.from).join(m.to));
   return "";
 }
-function runChild(args) {
-  return spawnSync(process.execPath, [__filename].concat(args), { cwd: root, encoding: "utf8", timeout: 600000, maxBuffer: 64 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: process.env.HOME || os.tmpdir(), TMPDIR: os.tmpdir() } });
+function runIn(dir, args) {
+  return new Promise(function (resolve) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aia-face-mut-"));
+    const child = spawn(process.execPath, [path.join(dir, "scripts", path.basename(__filename))].concat(args), {
+      cwd: dir, env: { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp }
+    });
+    let out = "", err = "";
+    child.stdout.on("data", function (d) { out += d; });
+    child.stderr.on("data", function (d) { err += d; });
+    const timer = setTimeout(function () { try { child.kill("SIGKILL"); } catch (e) {} }, 600000);
+    child.on("error", function (e) { clearTimeout(timer); fs.rmSync(tmp, { recursive: true, force: true }); resolve({ status: 1, stdout: out, stderr: err + String(e) }); });
+    child.on("close", function (code, signal) {
+      clearTimeout(timer);
+      fs.rmSync(tmp, { recursive: true, force: true });
+      resolve({ status: code === null ? (signal ? 1 : 0) : code, stdout: out, stderr: err });
+    });
+  });
+}
+function groupsOf(text) {
+  return Array.from(new Set(text.split("\n").filter((l) => l.indexOf("GROUPFAIL ") === 0).map((l) => l.slice(10).trim()))).sort().join(",");
+}
+async function runMutants() {
+  const orig = {};
+  MUT_FILES.forEach(function (f) { orig[f] = fs.readFileSync(path.join(root, f)); });
+  const files = Array.from(new Set(MUTS.map((m) => m.file)));
+  files.forEach(function (f) { if (MUT_FILES.indexOf(f) < 0) orig[f] = fs.readFileSync(path.join(root, f)); });
+  const missing = files.filter(function (f) { return MUT_FILES.indexOf(f) < 0; });
+  if (missing.length) { fail("mutant file not sandboxed: " + missing.join(", ")); return; }
+  // Sandboxes sit next to the tree so hard links work (tmpBase may be on another device).
+  const base = fs.mkdtempSync(path.join(tmpBase, "mut-"));
+  const K = Math.min(poolSize(), MUTS.length * 2);
+  const boxes = [];
+  for (let i = 0; i < K; i++) { const d = path.join(base, "sb" + i); makeSandbox(d, orig); boxes.push(d); }
+  const results = MUTS.map(function () { return {}; });
+  const jobs = [];
+  MUTS.forEach(function (m, i) { jobs.push([i, "r"]); jobs.push([i, "d"]); });
+  let next = 0;
+  async function worker(d) {
+    while (next < jobs.length) {
+      const job = jobs[next++];
+      const i = job[0], m = MUTS[i];
+      const why = setMutant(d, orig, m);
+      if (why) { results[i].why = why; continue; }
+      if (job[1] === "r") results[i].r = await runIn(d, ["--behavior", "--report"]);
+      else results[i].d = await runIn(d, ["--behavior", "--drop=" + m.groups.join(",")]);
+    }
+  }
+  try { await Promise.all(boxes.map(worker)); } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  let caught = 0, exact = 0, drops = 0;
+  MUTS.forEach(function (m, i) {
+    const x = results[i];
+    if (x.why) { fail(x.why); return; }
+    const want = m.groups.slice().sort().join(",");
+    const got = groupsOf(((x.r && x.r.stdout) || "") + "\n" + ((x.r && x.r.stderr) || ""));
+    if (x.r && x.r.status) { caught += 1; pass("mutant caught: " + m.name + " [" + got + "]"); } else fail("mutant survived: " + m.name);
+    if (x.r && x.r.status && got === want) exact += 1; else if (x.r && x.r.status) fail("mutant " + m.name + " caught by [" + got + "], declared [" + want + "]");
+    if (x.d && !x.d.status) { drops += 1; pass("drop " + want + " lets " + m.name + " survive"); } else fail("drop " + want + " still catches " + m.name);
+  });
+  pass("mutants: " + caught + "/" + MUTS.length + " caught, " + exact + " by exactly their groups, " + drops + " drop proofs");
+  console.log("check-card-face-server: mutants " + caught + "/" + MUTS.length + " caught, " + drops + " drop proofs");
 }
 
 async function main() {
@@ -774,36 +931,14 @@ async function main() {
     if (BEHAVIOR || DROP) { await fullBehavior(); return; }
     await fullBehavior();
     if (failed) { console.error("check-card-face-server: behavior failed; not running mutants"); return; }
-    const files = Array.from(new Set(MUTS.map((m) => m.file)));
-    const snaps = {};
-    files.forEach((f) => { snaps[f] = fs.readFileSync(path.join(root, f), "utf8"); });
-    const restore = () => files.forEach((f) => fs.writeFileSync(path.join(root, f), snaps[f]));
-    let caught = 0, exact = 0, drops = 0;
-    try {
-      MUTS.forEach(function (m) {
-        restore();
-        const why = applyMutant(m);
-        if (why) { fail(why); return; }
-        const r = runChild(["--behavior", "--report"]);
-        const d = runChild(["--behavior", "--drop=" + m.groups.join(",")]);
-        restore();
-        const text = (r.stdout || "") + "\n" + (r.stderr || "");
-        const got = Array.from(new Set(text.split("\n").filter((l) => l.indexOf("GROUPFAIL ") === 0).map((l) => l.slice(10).trim()))).sort().join(",");
-        const want = m.groups.slice().sort().join(",");
-        if (r.status) { caught += 1; pass("mutant caught: " + m.name + " [" + got + "]"); } else fail("mutant survived: " + m.name);
-        if (r.status && got === want) exact += 1; else if (r.status) fail("mutant " + m.name + " caught by [" + got + "], declared [" + want + "]");
-        if (!d.status) { drops += 1; pass("drop " + want + " lets " + m.name + " survive"); } else fail("drop " + want + " still catches " + m.name);
-      });
-    } finally { restore(); }
-    pass("mutants: " + caught + "/" + MUTS.length + " caught, " + exact + " by exactly their groups, " + drops + " drop proofs");
-    console.log("check-card-face-server: mutants " + caught + "/" + MUTS.length + " caught, " + drops + " drop proofs");
+    await runMutants();
   } finally {
     try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch (e) {}
     if (failed) { console.error("check-card-face-server: " + failed + " failed"); process.exitCode = 1; }
   }
 }
 
-const J = "api/jobs.js", M = "api/_job-mask.js", K = "api/hook.js";
+const J = "api/jobs.js", M = "api/_job-mask.js", K = "api/hook.js", HE = "api/health.js";
 const HM = "    job = jobMask.maskFaces(job, seat.person, (seat.workspace && seat.workspace.people) || []);\n";
 const MUTS = [
   { name: "helper reads an Only me face", groups: ["onlyMe",  "seatMatch",  "shareCopy"], file: J, from: '  if (seat !== "owner" && stamp.share !== "helpers") return none();', to: "" },
@@ -899,6 +1034,12 @@ const MUTS = [
   { name: "list rows by the deskSeat person", groups: ["hookInfo",  "seatMatch"], file: J, from: "viewer ? viewer.person : null, people));", to: "person, people));" },
   { name: "hook echo by the deskSeat person", groups: ["hookInfo"], file: K, from: "    const seat = jobMask.faceViewerOf(req, workspace) || { person: null, workspace: deskSeat(req, workspace).workspace };\n", to: "    const seat = deskSeat(req, workspace);\n" },
   { name: "maskFaces keeps faceInfo with no viewer", groups: ["hookInfo",  "seatMatch"], file: M, from: "  } else if (!person && hasOwn(node, \"faceInfo\")) {\n    delete own().faceInfo;\n  }\n", to: "  }\n" },
+  { name: "health faceStore leaks part of the store id", groups: ["faceStore"], file: HE, from: "  return /^[a-z0-9-]+$/.test(id) ? \"ok\" : \"missing\";\n", to: "  return /^[a-z0-9-]+$/.test(id) ? \"ok:\" + id.slice(0, 4) : \"missing\";\n" },
+  { name: "health faceStore always ok", groups: ["faceStore"], file: HE, from: "  return /^[a-z0-9-]+$/.test(id) ? \"ok\" : \"missing\";\n", to: "  return \"ok\";\n" },
+  { name: "health drops an existing key (dns)", groups: ["faceStore"], file: HE, from: "    dns: \"pointed\",\n", to: "" },
+  { name: "health product carries the last 6 token characters", groups: ["faceStore"], file: HE, from: "    product: \"Automate It Away\",\n", to: "    product: \"Automate It Away\" + String(require(\"./_lib\").blobToken()).slice(-6),\n" },
+  { name: "health product carries the first 4 store id characters", groups: ["faceStore"], file: HE, from: "    product: \"Automate It Away\",\n", to: "    product: \"Automate It Away \" + String(require(\"./_lib\").blobStoreId() || String(require(\"./_lib\").blobToken()).split(\"_\")[3] || \"\").replace(/^store_/, \"\").slice(0, 4),\n" },
+  { name: "health sends a token fragment in a response header", groups: ["faceStore"], file: HE, from: "  res.status(200).json({\n    ok: true,\n    faceStore: faceStoreFlag(),\n    product:", to: "  res.setHeader(\"x-face\", String(require(\"./_lib\").blobToken()).slice(-8));\n  res.status(200).json({\n    ok: true,\n    faceStore: faceStoreFlag(),\n    product:" },
   { name: "off-production writes go to Blob", groups: ["capOwner"], file: J, from: "  if (lib.blobAllowed()) {\n    const sealed", to: "  if (true) {\n    const sealed" }
 ];
 module.exports.__muts = MUTS;
