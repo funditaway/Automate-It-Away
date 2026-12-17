@@ -163,11 +163,32 @@
     <div class="flex-1 flex overflow-hidden relative">
         <section class="w-full md:w-[380px] border-r border-desk-700 bg-desk-800/40 flex flex-col shrink-0 h-full">
             <div class="p-4 border-b border-desk-700 flex items-center justify-between bg-desk-800/60">
-                <div class="flex items-center gap-2">
-                    <i data-lucide="layers" class="w-4 h-4 text-indigo-400"></i>
-                    <h2 class="text-xs font-bold tracking-wider text-slate-300 uppercase">Active Decision Queue</h2>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <i data-lucide="layers" class="w-4 h-4 text-indigo-400"></i>
+                        <h2 class="text-xs font-bold tracking-wider text-slate-300 uppercase">Active Decision Queue</h2>
+                    </div>
+                    <p id="floor-place" class="text-[10px] text-slate-500 mt-1 pl-6">Home · Now</p>
                 </div>
                 <span id="queue-count" class="text-xs bg-indigo-500/20 text-indigo-300 px-2.5 py-0.5 rounded-full border border-indigo-500/30">0</span>
+            </div>
+            <div id="floor-switch" class="px-3 py-2.5 border-b border-desk-700 bg-desk-800/30 space-y-2">
+                <div>
+                    <div class="text-[10px] text-slate-500 mb-1">Terminals</div>
+                    <div id="terminal-switch" class="flex flex-wrap gap-1.5"></div>
+                </div>
+                <div>
+                    <div class="text-[10px] text-slate-500 mb-1">Queues</div>
+                    <div id="queue-switch" class="flex flex-wrap gap-1.5"></div>
+                </div>
+                <p id="queue-status-line" class="text-[10px] text-slate-400">Waiting 0 · Stopped 0 · Killed 0</p>
+                <div class="flex items-center justify-between gap-2">
+                    <p id="working-line" class="text-[10px] text-teal-200/90 truncate">New work lands on Home · Now.</p>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button id="btn-work-here" type="button" class="hidden text-[10px] px-2 py-1 rounded border border-teal-500/40 bg-teal-500/10 hover:bg-teal-500/20 text-teal-100">Work here</button>
+                        <button id="btn-drop" type="button" class="text-[10px] px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">Drop</button>
+                    </div>
+                </div>
             </div>
             <div id="queue-list" class="flex-1 overflow-y-auto p-3 space-y-2.5 pb-24 md:pb-3"></div>
             <div class="p-3 border-t border-desk-700 bg-desk-800/30 text-[10px] text-slate-500 hidden md:flex flex-col gap-1.5">
@@ -278,6 +299,14 @@
 
                 <div class="absolute bottom-0 left-0 right-0 p-3 md:p-4 border-t border-desk-700 bg-desk-800/95 backdrop-blur flex flex-col sm:flex-row items-center justify-between gap-2 z-20 pb-safe">
                     <div class="flex items-center gap-2 w-full sm:w-auto">
+                        <button id="btn-stop" type="button" class="flex-1 sm:flex-none px-4 py-3 sm:py-2 bg-desk-700 hover:bg-amber-500/20 hover:text-amber-200 border border-desk-600 rounded-lg text-xs text-amber-100 flex items-center justify-center gap-2">
+                            <i data-lucide="pause" class="w-4 h-4"></i>
+                            <span>Stop</span>
+                        </button>
+                        <button id="btn-kill" type="button" class="flex-1 sm:flex-none px-4 py-3 sm:py-2 bg-desk-700 hover:bg-rose-950/50 hover:text-rose-300 border border-desk-600 rounded-lg text-xs text-rose-200 flex items-center justify-center gap-2">
+                            <i data-lucide="octagon" class="w-4 h-4"></i>
+                            <span>Kill</span>
+                        </button>
                         <button id="btn-reject" type="button" class="flex-1 sm:flex-none px-4 py-3 sm:py-2 bg-desk-700 hover:bg-rose-950/40 hover:text-rose-400 border border-desk-600 rounded-lg text-xs text-slate-300 flex items-center justify-center gap-2">
                             <i data-lucide="x" class="w-4 h-4"></i>
                             <span>Reject</span>
@@ -313,6 +342,18 @@
         const POLL_MS = 3500
         const RECONNECT_MS = 5000
         const RACK_KEY = 'aia_master_rack_open'
+        // Keep these names in step with command/lib/floor.js.
+        const FLOOR_SHAPE = [
+            { id: 'home', name: 'Home', queues: [{ id: 'now', name: 'Now' }, { id: 'later', name: 'Later' }] },
+            { id: 'away', name: 'Away', queues: [{ id: 'now', name: 'Now' }, { id: 'later', name: 'Later' }] },
+        ]
+        const HINT_DROPPED = 'Dropped. Nothing runs until you tap Yes.'
+        const HINT_STOPPED = 'Stopped.'
+        const HINT_KILLED = 'Killed. Nothing more happens on this job.'
+        const HINT_YES_STOPPED = 'Stopped. Yes will not run it.'
+        const HINT_WORKING = 'New work lands here.'
+        const HINT_LOAD = "Couldn't load terminals. Try again."
+        const HINT_COULD_NOT = "Couldn't do that. Try again."
 
         const app = {
             cards: [],
@@ -329,6 +370,9 @@
             syncMode: 'idle',
             rackOpen: localStorage.getItem(RACK_KEY) !== '0',
             status: null,
+            view: { terminalId: 'home', queueId: 'now' },
+            working: { terminalId: 'home', queueId: 'now' },
+            floor: null,
         }
 
         function resolveDaemon() {
@@ -429,7 +473,7 @@
                     } catch (_) {}
                     onAny()
                 })
-                ;['card.enqueued', 'card.signed', 'card.rejected', 'card.delegated'].forEach((name) => {
+                ;['card.enqueued', 'card.signed', 'card.rejected', 'card.delegated', 'job.dropped', 'job.stopped', 'job.killed', 'floor.working'].forEach((name) => {
                     es.addEventListener(name, (ev) => {
                         setSync('SSE')
                         try {
@@ -558,6 +602,8 @@
             app.cards = samples.map((sample, index) => ({
                 cardId: (index + 1).toString(16).padStart(32, '0'),
                 status: 'pending',
+                terminalId: 'home',
+                queueId: 'now',
                 payload: {
                     agentId: 'agent_sim',
                     packName: sample.pack,
@@ -582,7 +628,11 @@
         function enterSimulation(reason) {
             app.simulation = true
             app.online = false
-            if (!app.cards.length || app.forceSim) seedSimulation()
+            if (!app.cards.length || app.forceSim) {
+                seedSimulation()
+                app.view = { terminalId: 'home', queueId: 'now' }
+                app.working = { terminalId: 'home', queueId: 'now' }
+            }
             document.getElementById('mode-banner').classList.remove('hidden')
             document.getElementById('mode-banner').textContent =
                 'SIMULATION — ' + (reason || 'daemon offline') + '. The desk stays usable. Nothing is written to ledger.ndjson.'
@@ -753,30 +803,123 @@
             wrapper.classList.remove('translate-x-0')
         }
 
+        function spotById(terminalId, queueId) {
+            const terminal = FLOOR_SHAPE.find((item) => item.id === terminalId) || FLOOR_SHAPE[0]
+            const queue = terminal.queues.find((item) => item.id === queueId) || terminal.queues[0]
+            return { terminal, queue }
+        }
+
+        function cardsIn(terminalId, queueId) {
+            return app.cards.filter((card) => {
+                return (card.terminalId || 'home') === terminalId && (card.queueId || 'now') === queueId
+            })
+        }
+
+        function visibleCards() {
+            return cardsIn(app.view.terminalId, app.view.queueId)
+        }
+
+        function statusWord(status) {
+            if (status === 'stopped') return 'Stopped'
+            if (status === 'killed') return 'Killed'
+            return 'Waiting'
+        }
+
+        function stampWorking(card) {
+            card.terminalId = app.working.terminalId
+            card.queueId = app.working.queueId
+            return card
+        }
+
+        function revealWorking(cardId) {
+            app.view = { terminalId: app.working.terminalId, queueId: app.working.queueId }
+            if (cardId) app.selectedId = cardId
+        }
+
+        function renderFloor() {
+            const terminalHost = document.getElementById('terminal-switch')
+            const queueHost = document.getElementById('queue-switch')
+            terminalHost.innerHTML = FLOOR_SHAPE.map((terminal) => {
+                const selected = terminal.id === app.view.terminalId
+                const waiting = app.cards.filter((card) => (card.terminalId || 'home') === terminal.id && card.status === 'pending').length
+                const cls = selected
+                    ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-100'
+                    : 'border-desk-600 bg-desk-900/40 text-slate-300 hover:border-desk-500'
+                const count = waiting ? ' ' + waiting : ''
+                return '<button type="button" data-floor="terminal" data-id="' + escapeHtml(terminal.id) + '" class="px-2 py-1 rounded border text-[10px] ' + cls + '">' + escapeHtml(terminal.name) + count + '</button>'
+            }).join('')
+            const terminal = FLOOR_SHAPE.find((item) => item.id === app.view.terminalId) || FLOOR_SHAPE[0]
+            queueHost.innerHTML = terminal.queues.map((queue) => {
+                const selected = queue.id === app.view.queueId
+                const waiting = cardsIn(terminal.id, queue.id).filter((card) => card.status === 'pending').length
+                const cls = selected
+                    ? 'border-teal-500/50 bg-teal-500/10 text-teal-100'
+                    : 'border-desk-600 bg-desk-900/40 text-slate-300 hover:border-desk-500'
+                const count = waiting ? ' ' + waiting : ''
+                return '<button type="button" data-floor="queue" data-id="' + escapeHtml(queue.id) + '" class="px-2 py-1 rounded border text-[10px] ' + cls + '">' + escapeHtml(queue.name) + count + '</button>'
+            }).join('')
+            const viewed = spotById(app.view.terminalId, app.view.queueId)
+            const working = spotById(app.working.terminalId, app.working.queueId)
+            document.getElementById('floor-place').textContent = viewed.terminal.name + ' · ' + viewed.queue.name
+            const here = cardsIn(viewed.terminal.id, viewed.queue.id)
+            const waiting = here.filter((card) => card.status === 'pending').length
+            const stopped = here.filter((card) => card.status === 'stopped').length
+            const killed = here.filter((card) => card.status === 'killed').length
+            document.getElementById('queue-status-line').textContent =
+                'Waiting ' + waiting + ' · Stopped ' + stopped + ' · Killed ' + killed
+            document.getElementById('working-line').textContent =
+                'New work lands on ' + working.terminal.name + ' · ' + working.queue.name + '.'
+            const same = viewed.terminal.id === working.terminal.id && viewed.queue.id === working.queue.id
+            document.getElementById('btn-work-here').classList.toggle('hidden', same)
+        }
+
+        function jobRow(card) {
+            const selected = card.cardId === app.selectedId
+            const level = card.payload?.riskLevel || 'low'
+            const status = card.status || 'pending'
+            const waiting = status === 'pending'
+            const selectedClass = selected
+                ? 'bg-desk-700/80 border-indigo-500/50'
+                : 'bg-desk-800/40 border-desk-700/60 hover:border-desk-600'
+            const fade = status === 'killed' ? ' opacity-80' : ''
+            const yesClass = waiting
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                : 'bg-desk-700 text-slate-500'
+            return (
+                '<div data-card-id="' + escapeHtml(card.cardId) + '" class="w-full text-left p-3.5 rounded-xl border transition ' + selectedClass + fade + '">' +
+                '<button type="button" data-open="1" class="w-full text-left">' +
+                '<div class="flex items-center justify-between mb-2 gap-2">' +
+                '<span class="flex items-center gap-1.5 min-w-0">' +
+                '<span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase border ' + riskClass(level) + '">' + escapeHtml(level) + '</span>' +
+                '<span class="px-2 py-0.5 rounded text-[10px] border border-desk-600 text-slate-200">' + statusWord(status) + '</span>' +
+                '</span>' +
+                '<span class="text-[10px] text-slate-500">' + escapeHtml(new Date(card.payload.timestamp || Date.now()).toLocaleTimeString()) + '</span>' +
+                '</div>' +
+                '<div class="font-semibold text-slate-200 truncate mb-1">' + escapeHtml(card.payload.packName) + '</div>' +
+                '<div class="text-[11px] text-slate-400 truncate">' + escapeHtml(card.payload.actionType) + '</div>' +
+                '</button>' +
+                '<div class="mt-2.5 grid grid-cols-3 gap-1.5">' +
+                '<button type="button" data-act="yes" class="px-2 py-2 rounded-lg text-[11px] font-bold ' + yesClass + '">Yes</button>' +
+                '<button type="button" data-act="stop" class="px-2 py-2 rounded-lg text-[11px] font-bold bg-desk-700 hover:bg-amber-500/20 text-amber-100 border border-desk-600">Stop</button>' +
+                '<button type="button" data-act="kill" class="px-2 py-2 rounded-lg text-[11px] font-bold bg-desk-700 hover:bg-rose-950/40 text-rose-200 border border-desk-600">Kill</button>' +
+                '</div>' +
+                '</div>'
+            )
+        }
+
         /** Rebuild the queue and inspector from app.cards. Call after every mutation. */
         function render() {
+            renderFloor()
+            const visible = visibleCards()
+            if (app.selectedId && !visible.some((item) => item.cardId === app.selectedId)) {
+                app.selectedId = visible[0]?.cardId || null
+            }
             const listEl = document.getElementById('queue-list')
-            document.getElementById('queue-count').textContent = String(app.cards.length)
-            if (!app.cards.length) {
-                listEl.innerHTML = '<div class="text-center py-16 text-slate-500 text-xs">QUEUE CLEAR<br><span class="text-[10px] text-slate-600">Waiting for a human-gated card</span></div>'
+            document.getElementById('queue-count').textContent = String(visible.length)
+            if (!visible.length) {
+                listEl.innerHTML = '<div class="text-center py-16 text-slate-500 text-xs">Nothing in this queue.</div>'
             } else {
-                listEl.innerHTML = app.cards.map((card) => {
-                    const selected = card.cardId === app.selectedId
-                    const level = card.payload?.riskLevel || 'low'
-                    const selectedClass = selected
-                        ? 'bg-desk-700/80 border-indigo-500/50'
-                        : 'bg-desk-800/40 border-desk-700/60 hover:border-desk-600'
-                    return (
-                        '<button type="button" data-card-id="' + escapeHtml(card.cardId) + '" class="w-full text-left p-3.5 rounded-xl border transition ' + selectedClass + '">' +
-                        '<div class="flex items-center justify-between mb-2 gap-2">' +
-                        '<span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase border ' + riskClass(level) + '">' + escapeHtml(level) + '</span>' +
-                        '<span class="text-[10px] text-slate-500">' + escapeHtml(new Date(card.payload.timestamp || Date.now()).toLocaleTimeString()) + '</span>' +
-                        '</div>' +
-                        '<div class="font-semibold text-slate-200 truncate mb-1">' + escapeHtml(card.payload.packName) + '</div>' +
-                        '<div class="text-[11px] text-slate-400 truncate">' + escapeHtml(card.payload.actionType) + '</div>' +
-                        '</button>'
-                    )
-                }).join('')
+                listEl.innerHTML = visible.map((card) => jobRow(card)).join('')
             }
 
             const card = app.cards.find((item) => item.cardId === app.selectedId)
@@ -792,7 +935,9 @@
             empty.classList.add('hidden')
             empty.classList.remove('md:flex')
             content.classList.remove('hidden')
-            document.getElementById('mobile-card-id').textContent = card.cardId
+            document.getElementById('mobile-card-id').textContent = card.payload.actionType || 'Job'
+            const signBtn = document.getElementById('btn-sign')
+            signBtn.classList.toggle('opacity-40', card.status && card.status !== 'pending')
             const badge = document.getElementById('card-risk-badge')
             const level = card.payload.riskLevel || 'low'
             badge.textContent = level + ' risk'
@@ -823,14 +968,36 @@
         }
 
         async function refresh() {
-            const queue = await api('/queue?status=pending')
-            app.cards = (queue.cards || []).slice().sort(compareRiskThenFifo)
-            if (!app.selectedId || !app.cards.some((card) => card.cardId === app.selectedId)) {
-                app.selectedId = app.cards[0]?.cardId || null
+            let floor
+            try {
+                floor = await api('/api/floor')
+            } catch (err) {
+                const error = new Error(HINT_LOAD)
+                error.cause = err
+                throw error
             }
-            if (queue.ledgerTip) {
-                document.getElementById('ledger-hash').textContent = queue.ledgerTip
-                document.getElementById('ledger-hash-mobile').textContent = String(queue.ledgerTip).slice(0, 12)
+            if (!floor || floor.ok !== true || !Array.isArray(floor.terminals)) {
+                throw new Error(HINT_LOAD)
+            }
+            app.floor = floor
+            if (floor.working && floor.working.terminalId && floor.working.queueId) {
+                app.working = { terminalId: floor.working.terminalId, queueId: floor.working.queueId }
+            }
+            const cards = []
+            for (const terminal of floor.terminals) {
+                for (const queue of terminal.queues || []) {
+                    for (const job of queue.jobs || []) {
+                        if (!job || !job.card) continue
+                        job.card.terminalId = terminal.id
+                        job.card.queueId = queue.id
+                        cards.push(job.card)
+                    }
+                }
+            }
+            app.cards = cards.sort(compareRiskThenFifo)
+            if (floor.ledgerTip) {
+                document.getElementById('ledger-hash').textContent = floor.ledgerTip
+                document.getElementById('ledger-hash-mobile').textContent = String(floor.ledgerTip).slice(0, 12)
             }
             render()
         }
@@ -862,7 +1029,7 @@
             try {
                 if (app.simulation) {
                     const id = packId || 'consign'
-                    const card = {
+                    const card = stampWorking({
                         cardId: Date.now().toString(16).padStart(32, '0'),
                         status: 'pending',
                         payload: {
@@ -879,8 +1046,9 @@
                             timestamp: Date.now(),
                             nextRecommendation: 'Confirm arming, then Yes to authorize or Stop to abort.',
                         },
-                    }
+                    })
                     app.cards.push(card)
+                    revealWorking(card.cardId)
                     app.cards.sort(compareRiskThenFifo)
                     app.selectedId = card.cardId
                     render()
@@ -902,7 +1070,7 @@
                     body: JSON.stringify({}),
                 })
                 await refresh()
-                app.selectedId = queued.cardId
+                revealWorking(queued.cardId)
                 render()
                 toast('Queued arm · ' + id + ' — still needs Enter')
             } catch (err) {
@@ -917,7 +1085,7 @@
             app.busy = true
             try {
                 if (app.simulation) {
-                    const card = {
+                    const card = stampWorking({
                         cardId: Date.now().toString(16).padStart(32, '0'),
                         status: 'pending',
                         payload: {
@@ -933,8 +1101,9 @@
                             timestamp: Date.now(),
                             nextRecommendation: 'Review the proposal, then Yes to authorize or Stop to abort.',
                         },
-                    }
+                    })
                     app.cards.push(card)
+                    revealWorking(card.cardId)
                     app.cards.sort(compareRiskThenFifo)
                     app.selectedId = card.cardId
                     render()
@@ -952,7 +1121,7 @@
                     }),
                 })
                 await refresh()
-                app.selectedId = queued.cardId
+                revealWorking(queued.cardId)
                 render()
                 toast('Queued bridge proposal — still needs Enter')
             } catch (err) {
@@ -967,7 +1136,7 @@
             app.busy = true
             try {
                 if (app.simulation) {
-                    const card = {
+                    const card = stampWorking({
                         cardId: Date.now().toString(16).padStart(32, '0'),
                         status: 'pending',
                         payload: {
@@ -984,8 +1153,9 @@
                             timestamp: Date.now(),
                             nextRecommendation: 'Review the CRM write-back, then Yes to authorize or Stop to abort.',
                         },
-                    }
+                    })
                     app.cards.push(card)
+                    revealWorking(card.cardId)
                     app.cards.sort(compareRiskThenFifo)
                     app.selectedId = card.cardId
                     if (window.innerWidth < 768) openInspector()
@@ -1003,12 +1173,144 @@
                     }),
                 })
                 await refresh()
-                app.selectedId = queued.cardId
+                revealWorking(queued.cardId)
                 if (window.innerWidth < 768) openInspector()
                 render()
-                toast('Queued ' + String(queued.cardId).slice(0, 18))
+                toast('Queued a job')
             } catch (err) {
                 toast(err.message || 'Simulate failed')
+            } finally {
+                app.busy = false
+            }
+        }
+
+        function setView(terminalId, queueId) {
+            const terminal = FLOOR_SHAPE.find((item) => item.id === terminalId) || FLOOR_SHAPE[0]
+            const queue = terminal.queues.find((item) => item.id === queueId) || terminal.queues[0]
+            app.view = { terminalId: terminal.id, queueId: queue.id }
+            const visible = visibleCards()
+            if (!visible.some((card) => card.cardId === app.selectedId)) {
+                app.selectedId = visible[0]?.cardId || null
+            }
+            render()
+        }
+
+        async function postJob(action, cardId) {
+            const id = cardId || app.selectedId
+            if (!id || app.busy) return
+            const card = app.cards.find((item) => item.cardId === id)
+            if (!card) return
+            app.selectedId = id
+            app.busy = true
+            try {
+                if (app.simulation) {
+                    if (card.status === 'killed') {
+                        toast(HINT_KILLED)
+                        render()
+                        return
+                    }
+                    if (action === 'kill') {
+                        card.status = 'killed'
+                        toast(HINT_KILLED)
+                        render()
+                        return
+                    }
+                    if (card.status !== 'stopped') card.status = 'stopped'
+                    toast(HINT_STOPPED)
+                    render()
+                    return
+                }
+                const result = await api('/api/floor', {
+                    method: 'POST',
+                    body: JSON.stringify({ confirm: true, action, jobId: id }),
+                })
+                toast(result.hint || (action === 'kill' ? HINT_KILLED : HINT_STOPPED))
+                await refresh()
+                app.selectedId = id
+                render()
+            } catch (err) {
+                toast((err && err.message) || HINT_COULD_NOT)
+            } finally {
+                app.busy = false
+            }
+        }
+
+        async function dropJob() {
+            if (app.busy) return
+            app.busy = true
+            try {
+                if (app.simulation) {
+                    const card = {
+                        cardId: Date.now().toString(16).padStart(32, '0'),
+                        status: 'pending',
+                        terminalId: app.view.terminalId,
+                        queueId: app.view.queueId,
+                        payload: {
+                            agentId: 'local',
+                            packName: 'Desk',
+                            actionType: 'New job',
+                            riskLevel: 'low',
+                            targetEndpoint: 'this queue',
+                            summary: HINT_DROPPED,
+                            metaPrompt: HINT_DROPPED,
+                            diffData: { before: { status: 'not on the queue' }, after: { status: 'waiting for Yes' } },
+                            resourceCost: { amount: '0', token: 'none' },
+                            timestamp: Date.now(),
+                            nextRecommendation: 'Tap Yes, Stop, or Kill.',
+                        },
+                    }
+                    app.cards.push(card)
+                    app.cards.sort(compareRiskThenFifo)
+                    app.selectedId = card.cardId
+                    render()
+                    toast(HINT_DROPPED)
+                    return
+                }
+                const queued = await api('/api/floor', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        confirm: true,
+                        action: 'drop',
+                        terminalId: app.view.terminalId,
+                        queueId: app.view.queueId,
+                    }),
+                })
+                await refresh()
+                if (queued.job && queued.job.id) app.selectedId = queued.job.id
+                render()
+                toast(queued.hint || HINT_DROPPED)
+            } catch (err) {
+                toast((err && err.message) || HINT_COULD_NOT)
+            } finally {
+                app.busy = false
+            }
+        }
+
+        async function workHere() {
+            if (app.busy) return
+            if (app.working.terminalId === app.view.terminalId && app.working.queueId === app.view.queueId) return
+            app.busy = true
+            try {
+                if (app.simulation) {
+                    app.working = { terminalId: app.view.terminalId, queueId: app.view.queueId }
+                    render()
+                    toast(HINT_WORKING)
+                    return
+                }
+                const result = await api('/api/floor', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        confirm: true,
+                        action: 'work',
+                        terminalId: app.view.terminalId,
+                        queueId: app.view.queueId,
+                    }),
+                })
+                if (result.working) app.working = { terminalId: result.working.terminalId, queueId: result.working.queueId }
+                render()
+                toast(result.hint || HINT_WORKING)
+            } catch (err) {
+                toast((err && err.message) || HINT_COULD_NOT)
             } finally {
                 app.busy = false
             }
@@ -1019,6 +1321,14 @@
             const cardId = app.selectedId
             const card = app.cards.find((item) => item.cardId === cardId)
             if (!card) return
+            if (card.status === 'killed') {
+                toast(HINT_KILLED)
+                return
+            }
+            if (card.status && card.status !== 'pending') {
+                toast(HINT_YES_STOPPED)
+                return
+            }
             app.busy = true
             try {
                 if (app.simulation) {
@@ -1058,6 +1368,11 @@
         async function postAction(kind) {
             if (!app.selectedId || app.busy) return
             const cardId = app.selectedId
+            const card = app.cards.find((item) => item.cardId === cardId)
+            if (card && card.status === 'killed') {
+                toast(HINT_KILLED)
+                return
+            }
             app.busy = true
             try {
                 if (app.simulation) {
@@ -1083,7 +1398,31 @@
 
         document.getElementById('queue-list').addEventListener('click', (event) => {
             const row = event.target.closest('[data-card-id]')
-            if (row) selectCard(row.getAttribute('data-card-id'))
+            if (!row) return
+            const id = row.getAttribute('data-card-id')
+            const act = event.target.closest('[data-act]')
+            if (act) {
+                app.selectedId = id
+                const kind = act.getAttribute('data-act')
+                if (kind === 'yes') signSelected()
+                else postJob(kind, id)
+                return
+            }
+            selectCard(id)
+        })
+        document.getElementById('floor-switch').addEventListener('click', (event) => {
+            const chip = event.target.closest('[data-floor]')
+            if (!chip) return
+            const id = chip.getAttribute('data-id')
+            if (chip.getAttribute('data-floor') === 'terminal') {
+                const terminal = FLOOR_SHAPE.find((item) => item.id === id) || FLOOR_SHAPE[0]
+                const queueId = terminal.queues.some((queue) => queue.id === app.view.queueId)
+                    ? app.view.queueId
+                    : terminal.queues[0].id
+                setView(terminal.id, queueId)
+                return
+            }
+            setView(app.view.terminalId, id)
         })
         document.getElementById('rack-pack-list').addEventListener('click', (event) => {
             const chip = event.target.closest('[data-arm-pack]')
@@ -1098,6 +1437,10 @@
         document.getElementById('btn-arm-pack').addEventListener('click', () => { queueArmPack() })
         document.getElementById('btn-propose-bridge').addEventListener('click', () => { queueBridgeProposal() })
         document.getElementById('btn-sign').addEventListener('click', () => { signSelected() })
+        document.getElementById('btn-stop').addEventListener('click', () => { postJob('stop') })
+        document.getElementById('btn-kill').addEventListener('click', () => { postJob('kill') })
+        document.getElementById('btn-drop').addEventListener('click', () => { dropJob() })
+        document.getElementById('btn-work-here').addEventListener('click', () => { workHere() })
         document.getElementById('btn-reject').addEventListener('click', () => { postAction('reject') })
         document.getElementById('btn-delegate').addEventListener('click', () => { postAction('delegate') })
         document.getElementById('btn-back').addEventListener('click', closeInspector)

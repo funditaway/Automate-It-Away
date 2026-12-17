@@ -16,6 +16,7 @@ const EMPTY = {
   account: null, accounts: [], sessions: [], approvals: [], locks: [],
   connections: [], jobs: [], audit: [], money: [], workspaces: [], inbox: [], files: [], tickets: [], packs: [], mail: [],
   installHistory: [],
+  moves: [], trash: [],
   migrations: {}
 };
 const SESSION_DAYS = 14;
@@ -75,6 +76,8 @@ function shape(parsed) {
     packs: Array.isArray(parsed.packs) ? parsed.packs : [],
     mail: Array.isArray(parsed.mail) ? parsed.mail : [],
     installHistory: Array.isArray(parsed.installHistory) ? parsed.installHistory : [],
+    moves: Array.isArray(parsed.moves) ? parsed.moves : [],
+    trash: Array.isArray(parsed.trash) ? parsed.trash : [],
     migrations: parsed.migrations && typeof parsed.migrations === "object" && !Array.isArray(parsed.migrations) ? parsed.migrations : {}
   };
 }
@@ -97,6 +100,8 @@ function payload() {
     packs: mem.packs,
     mail: mem.mail,
     installHistory: Array.isArray(mem.installHistory) ? mem.installHistory : [],
+    moves: Array.isArray(mem.moves) ? mem.moves : [],
+    trash: Array.isArray(mem.trash) ? mem.trash : [],
     migrations: mem.migrations && typeof mem.migrations === "object" ? mem.migrations : {}
   };
 }
@@ -1311,6 +1316,8 @@ function applyStore(parsed) {
   mem.packs = next.packs;
   mem.mail = next.mail;
   mem.installHistory = next.installHistory;
+  mem.moves = next.moves;
+  mem.trash = next.trash;
   mem.migrations = next.migrations;
   return mem;
 }
@@ -1546,6 +1553,336 @@ function log(agent, action, result, workspace) {
     undo: result === "OK"
   });
   mem.audit = mem.audit.slice(0, 200);
+}
+
+// ---- Moves and trash (ABL-10 Slice 1, "write it down"). No caller yet. ----
+// One small record for every action and move, plus one Trash for removed bodies.
+// Both live inside the existing store file (mem.moves, mem.trash). Records hold
+// roles, opaque ids, places, a short hash and a size. Never a title, name, text,
+// amount, email, address, token or secret. The closed lists below are the whole
+// vocabulary: anything else is refused, not stored.
+const MOVE_DID = ["add", "edit", "delete", "restore", "empty", "remove", "pass", "kill", "ship", "squash"];
+const MOVE_KIND = ["card", "pack", "ai", "file", "desk", "queue", "terminal", "link", "field"];
+const MOVE_WHO = ["owner", "staff", "helper", "member", "friend", "family", "agent", "ai", "si", "system", "rule", "default"];
+const MOVE_LEVEL = ["account", "terminal", "queue", "desk", "task", "seat", "ai", "pack"];
+const MOVE_PLACE = ["trash", "gone"];
+const MOVE_KEYS = ["at", "who", "did", "kind", "id", "from", "to", "h", "n"];
+const MOVE_LIMITS = {
+  movesMax: 2000,
+  movesBytes: 300 * 1024,
+  rawDays: 14,
+  foldDays: 90,
+  autoFoldDays: 30,
+  dayToMonthDays: 365,
+  monthToYearDays: 3 * 365,
+  trashMax: 100,
+  trashBytes: 1536 * 1024,
+  prevDays: 14,
+  totalBytes: 2 * 1024 * 1024
+};
+const MOVE_HUMAN = ["owner", "staff", "helper", "member", "friend", "family"];
+const MOVE_BOT = ["agent", "ai", "si"];
+const MOVE_SECRET_KEY = /^(password|passcode|pass|pin|pinhash|sealed|secret|secrets|hook|deskcode|session|sessions|xpin|aiasession|cvc|cvv|iban|bank|routing|routingnumber|accountnumber|cardnumber|token|tokenhash|apikey|authorization)$|(token|secret|password)$|code$/;
+const MOVE_SECRET_ID = /token|secret|passw|bearer|api[-_]?key|^(sk|pk|tok|key|sess)[-_]|^ghp_|^xai-/i;
+
+function moveId(v) {
+  const s = String(v == null ? "" : v);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(s) || MOVE_SECRET_ID.test(s)) return null;
+  return s;
+}
+
+// A desk id is its slug: the rule slugify() already makes (a-z, 0-9 and dashes, at most 40). Shop names such as
+// key-west-bakery or token-shop are plain slugs, so the secret-id filter above is not used for desk ids.
+function moveSlug(v) {
+  const s = String(v == null ? "" : v);
+  return s && slugify(s) === s ? s : null;
+}
+
+// "" (nothing), "trash", "gone", or "<level>:<id>". For an edit (and the squash or restore of one), "to" may be a field name.
+function movePlace(v, fieldOk) {
+  const s = String(v == null ? "" : v);
+  if (!s) return "";
+  if (MOVE_PLACE.indexOf(s) >= 0) return s;
+  const i = s.indexOf(":");
+  const lvl = s.slice(0, i);
+  if (i > 0 && MOVE_LEVEL.indexOf(lvl) >= 0 && (lvl === "desk" ? moveSlug(s.slice(i + 1)) : moveId(s.slice(i + 1)))) return s;
+  if (fieldOk && /^[a-z][a-z0-9_]{0,23}$/.test(s)) return s;
+  return null;
+}
+
+function moveGroup(who) {
+  if (MOVE_HUMAN.indexOf(who) >= 0) return "human";
+  if (MOVE_BOT.indexOf(who) >= 0) return "bot";
+  if (who === "*") return "*";
+  return "auto";
+}
+
+// Kill, Yes, Empty and a desk delete are what a person did on purpose. They stay raw forever.
+function moveKept(r) {
+  return r.did === "kill" || r.did === "ship" || r.did === "empty" || (r.did === "delete" && r.kind === "desk");
+}
+
+function moveCanon(v) {
+  if (Array.isArray(v)) return "[" + v.map(moveCanon).join(",") + "]";
+  if (v && typeof v === "object") {
+    return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + moveCanon(v[k])).join(",") + "}";
+  }
+  return JSON.stringify(v === undefined ? null : v);
+}
+
+// A cleaned deep copy: no secret keys, no payment keys, no long digit runs in text.
+function moveClean(v, depth) {
+  if (depth > 12) return null;
+  if (Array.isArray(v)) return v.map((x) => moveClean(x, depth + 1));
+  if (v && typeof v === "object") {
+    const out = {};
+    Object.keys(v).forEach((k) => {
+      if (MOVE_SECRET_KEY.test(String(k).toLowerCase().replace(/[^a-z0-9]/g, ""))) return;
+      if (typeof v[k] === "function" || v[k] === undefined) return;
+      if (typeof v[k] === "string" && /^\s*bearer\s/i.test(v[k])) return;
+      out[k] = moveClean(v[k], depth + 1);
+    });
+    return out;
+  }
+  if (typeof v === "string" && /^\s*bearer\s/i.test(v)) return "";
+  if (typeof v === "string") return v.replace(/\b(?:\d[ -]?){13,19}\b/g, "");
+  return v;
+}
+
+// h = first 12 hex of sha256 over the canonical JSON of the cleaned body; n = its size in bytes.
+function moveSeal(body) {
+  const clean = moveClean(body === undefined ? null : body, 0);
+  return {
+    h: crypto.createHash("sha256").update(moveCanon(clean)).digest("hex").slice(0, 12),
+    n: Buffer.byteLength(JSON.stringify(clean)),
+    body: clean
+  };
+}
+
+function moveRow(rec) {
+  rec = rec && typeof rec === "object" ? rec : {};
+  if (MOVE_WHO.indexOf(rec.who) < 0 || MOVE_DID.indexOf(rec.did) < 0 || MOVE_KIND.indexOf(rec.kind) < 0) return null;
+  const id = rec.kind === "desk" ? moveSlug(rec.id) : moveId(rec.id);
+  const from = movePlace(rec.from, false);
+  const to = movePlace(rec.to, rec.did === "edit" || rec.did === "squash" || rec.did === "restore");
+  if (id === null || from === null || to === null) return null;
+  const h = rec.h == null ? "" : String(rec.h);
+  if (h && !/^[0-9a-f]{12}$/.test(h)) return null;
+  let n = "";
+  if (rec.n !== "" && rec.n != null) {
+    n = typeof rec.n === "number" ? rec.n : (/^\d{1,10}$/.test(String(rec.n)) ? Number(rec.n) : NaN);
+    if (!isFinite(n) || n < 0 || n > 1e10 || Math.floor(n) !== n) return null;
+  }
+  return { at: new Date().toISOString(), who: rec.who, did: rec.did, kind: rec.kind, id: id, from: from, to: to, h: h, n: n };
+}
+
+function moveTime(at) {
+  const t = Date.parse(String(at || ""));
+  return isFinite(t) ? t : null;
+}
+
+function moveFold(r, gran, noPlace) {
+  const len = gran === "year" ? 4 : (gran === "month" ? 7 : 10);
+  return {
+    at: String(r.at).slice(0, len), who: "*", did: r.did, kind: r.kind, id: "*",
+    from: noPlace ? "" : r.from, to: noPlace ? "" : r.to, h: "",
+    n: Number(r.n) || 0, c: r.c > 1 ? r.c : 1
+  };
+}
+
+// Fold the rows the filter picks into one row per key. Counts and bytes only add up.
+function moveFoldPass(rows, pick, gran, noPlace) {
+  const out = [];
+  const seen = {};
+  rows.forEach((r, i) => {
+    if (!r || moveKept(r) || !pick(r, i)) { out.push(r); return; }
+    const f = moveFold(r, gran, noPlace);
+    const key = [f.at, f.from, f.to, f.did, f.kind, moveGroup(r.who)].join("|");
+    if (seen[key] != null) {
+      const hit = out[seen[key]];
+      hit.n = (Number(hit.n) || 0) + f.n;
+      hit.c = (hit.c || 1) + f.c;
+    } else {
+      seen[key] = out.length;
+      out.push(f);
+    }
+  });
+  return { rows: out };
+}
+
+// Size of the moves array in JSON bytes, measured once per array and then carried forward as rows are added.
+let movesSize = { ref: null, len: -1, bytes: 0 };
+function movesBytes(rows) {
+  if (movesSize.ref !== rows || movesSize.len !== rows.length) movesSize = { ref: rows, len: rows.length, bytes: JSON.stringify(rows).length };
+  return movesSize.bytes;
+}
+
+function movesOver(rows) {
+  if (rows.length > MOVE_LIMITS.movesMax) return true;
+  // A row is at most about 420 bytes, so fewer than 700 rows cannot reach the byte cap.
+  return rows.length >= 700 && movesBytes(rows) > MOVE_LIMITS.movesBytes;
+}
+
+// Squash: old raw rows fold into counts (raw 90 days, automatic hops 30), day rows older than a year
+// fold to a month row, month rows older than 3 years to a year row. Over the cap, the oldest fold
+// first, coarser each time. Rows are never dropped: the count and byte sums only grow.
+function squashMoves(opts) {
+  opts = opts && typeof opts === "object" ? opts : {};
+  const now = typeof opts.now === "number" ? opts.now : Date.now();
+  const age = (r) => { const t = moveTime(r.at); return t === null ? -1 : (now - t) / 86400000; };
+  const L = MOVE_LIMITS;
+  if (!Array.isArray(mem.moves)) mem.moves = [];
+  let rows = mem.moves;
+  const before = rows.length;
+  const step = (pick, gran, noPlace) => { rows = moveFoldPass(rows, pick, gran, noPlace).rows; };
+  const oldest = () => { const k = Math.floor(rows.length / 2); return (r, i) => i >= k; };
+  step((r) => String(r.at).length > 10 && age(r) > (r.who === "rule" || r.who === "default" ? L.autoFoldDays : L.foldDays), "day", false);
+  step((r) => String(r.at).length === 10 && age(r) > L.dayToMonthDays, "month", false);
+  step((r) => String(r.at).length === 7 && age(r) > L.monthToYearDays, "year", false);
+  if (opts.cap !== false && movesOver(rows)) {
+    const stages = [
+      [(r) => String(r.at).length > 10 && age(r) > L.rawDays, "day", false],
+      [(r) => String(r.at).length >= 7 && age(r) > L.rawDays, "month", false],
+      [null, "day", false],
+      [null, "month", false],
+      [null, "year", false],
+      [null, "year", true],
+      [() => true, "year", true]
+    ];
+    for (let i = 0; i < stages.length && movesOver(rows); i++) step(stages[i][0] || oldest(), stages[i][1], stages[i][2]);
+  }
+  mem.moves = rows;
+  return { before: before, after: rows.length, folded: before - rows.length };
+}
+
+// Trash size, re-measured only when the Trash array changes.
+let trashSize = { ref: null, len: -1, bytes: 0 };
+function trashBytes(rows) {
+  if (trashSize.ref !== rows || trashSize.len !== rows.length) trashSize = { ref: rows, len: rows.length, bytes: JSON.stringify(rows).length };
+  return trashSize.bytes;
+}
+
+// Moves plus Trash stay under the 2 MB budget inside the store file.
+function storeOver(moves, trash) {
+  const tb = trashBytes(trash);
+  if (moves.length < 700 && tb + 700 * 420 <= MOVE_LIMITS.totalBytes) return false;
+  return movesBytes(moves) + tb > MOVE_LIMITS.totalBytes;
+}
+
+// Write one record: { ok: true, row } or { ok: false, code }. Codes: "bad" (not on the closed lists),
+// "moves-full" (rows that never fold already fill the row or byte cap), "store-full" (moves plus Trash would
+// pass the 2 MB budget). A refused record changes nothing, and nothing already written is dropped to make room.
+function writeMove(rec) {
+  const row = moveRow(rec);
+  if (!row) return { ok: false, code: "bad" };
+  if (!Array.isArray(mem.moves)) mem.moves = [];
+  const before = mem.moves;
+  const size = movesSize.ref === before && movesSize.len === before.length ? movesSize.bytes : -1;
+  mem.moves = [row].concat(before);
+  if (size >= 0) movesSize = { ref: mem.moves, len: mem.moves.length, bytes: before.length ? size + JSON.stringify(row).length + 1 : JSON.stringify(row).length + 2 };
+  if (movesOver(mem.moves)) squashMoves();
+  if (movesOver(mem.moves)) { mem.moves = before; return { ok: false, code: "moves-full" }; }
+  if (storeOver(mem.moves, trashRows())) { mem.moves = before; return { ok: false, code: "store-full" }; }
+  return { ok: true, row: Object.assign({}, row) };
+}
+
+function noteMove(rec) {
+  const w = writeMove(rec);
+  return w.ok ? w.row : null;
+}
+
+function movesOf(filter, limit) {
+  const f = typeof filter === "string" ? { id: filter } : (filter && typeof filter === "object" ? filter : {});
+  const n = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const place = f.desk ? "desk:" + String(f.desk) : "";
+  return (Array.isArray(mem.moves) ? mem.moves : []).filter((r) => r
+    && (!f.id || r.id === f.id) && (!f.kind || r.kind === f.kind) && (!f.did || r.did === f.did)
+    && (!f.who || r.who === f.who) && (!place || r.from === place || r.to === place)
+  ).slice(0, n).map((r) => Object.assign({}, r));
+}
+
+function trashRows() {
+  if (!Array.isArray(mem.trash)) mem.trash = [];
+  return mem.trash;
+}
+
+// Previous values of an edit live 14 days. One that ages out is counted, never lost silently.
+function trashAgePrev(now) {
+  const rows = trashRows();
+  const keep = [];
+  rows.forEach((r) => {
+    const t = r && moveTime(r.at);
+    if (r && r.kind === "prev" && t !== null && (now - t) / 86400000 > MOVE_LIMITS.prevDays) {
+      if (!writeMove({ who: "system", did: "squash", kind: "field", id: r.id, from: "", to: r.field || "", h: r.h, n: r.n }).ok) keep.push(r);
+    } else keep.push(r);
+  });
+  if (keep.length !== rows.length) mem.trash = keep;
+}
+
+// Put a removed item in Trash. Refuses (and loses nothing) when Trash is full. Never drops an old row.
+function putInTrash(item) {
+  item = item && typeof item === "object" ? item : {};
+  const kind = item.kind === "prev" ? "prev" : (MOVE_KIND.indexOf(item.kind) >= 0 ? item.kind : null);
+  const id = kind === "desk" ? moveSlug(item.id) : moveId(item.id);
+  const from = movePlace(item.from, false);
+  const sid = item.sid == null || item.sid === "" ? "" : moveId(item.sid);
+  const field = kind === "prev" ? String(item.field || "") : "";
+  const expect = kind === "prev" && item.expect ? String(item.expect) : "";
+  if (!kind || id === null || from === null || sid === null || MOVE_WHO.indexOf(item.by) < 0) return { ok: false, code: "bad" };
+  if (kind === "prev" && (!/^[a-z][a-z0-9_]{0,23}$/.test(field) || (expect && !/^[0-9a-f]{12}$/.test(expect)))) return { ok: false, code: "bad" };
+  const seal = moveSeal(item.body);
+  if (seal.n > MOVE_LIMITS.trashBytes) return { ok: false, code: "trash-full" };
+  trashAgePrev(Date.now());
+  let rows = trashRows();
+  const old = kind === "prev" ? rows.filter((r) => r && r.kind === "prev" && r.id === id && r.field === field)[0] : null;
+  const next = old ? rows.filter((r) => r !== old) : rows;
+  const tid = "t_" + Date.now().toString(36) + crypto.randomBytes(4).toString("hex");
+  const row = { tid: tid, kind: kind, id: id, from: from, at: new Date().toISOString(), sid: sid, by: item.by, h: seal.h, n: seal.n, body: seal.body };
+  if (kind === "prev") { row.field = field; row.expect = expect; }
+  const all = [row].concat(next);
+  if (all.length > MOVE_LIMITS.trashMax || JSON.stringify(all).length > MOVE_LIMITS.trashBytes) return { ok: false, code: "trash-full" };
+  if (storeOver(mem.moves, all)) return { ok: false, code: "store-full" };
+  const keepMoves = mem.moves;
+  const sq = old ? writeMove({ who: item.by, did: "squash", kind: "field", id: id, from: "", to: field, h: old.h, n: old.n }) : { ok: true };
+  if (!sq.ok) { mem.moves = keepMoves; return { ok: false, code: sq.code }; }
+  const dm = kind !== "prev" ? writeMove({ who: item.by, did: "delete", kind: kind, id: id, from: from, to: "trash", h: seal.h, n: seal.n }) : { ok: true };
+  if (!dm.ok) { mem.moves = keepMoves; return { ok: false, code: dm.code }; }
+  mem.trash = all;
+  return { ok: true, row: Object.assign({}, row) };
+}
+
+// Take a row out of Trash (Put back). opts.keep reads it and leaves it. A second take finds nothing.
+function takeFromTrash(tid, opts) {
+  opts = opts && typeof opts === "object" ? opts : {};
+  const rows = trashRows();
+  const row = rows.filter((r) => r && r.tid === String(tid || ""))[0];
+  if (!row) return { ok: false, code: "gone" };
+  if (opts.keep) return { ok: true, row: Object.assign({}, row) };
+  const w = writeMove({
+    who: MOVE_WHO.indexOf(opts.by) >= 0 ? opts.by : "owner", did: "restore", kind: row.kind === "prev" ? "field" : row.kind,
+    id: row.id, from: "trash", to: row.kind === "prev" ? row.field : row.from, h: row.h, n: row.n
+  });
+  if (!w.ok) return { ok: false, code: w.code };
+  mem.trash = rows.filter((r) => r !== row);
+  return { ok: true, row: Object.assign({}, row) };
+}
+
+// Empty Trash: only the owner, only with confirmEmpty "yes". The bodies go; the h and n stay in the records.
+function emptyTrash(opts) {
+  opts = opts && typeof opts === "object" ? opts : {};
+  if (opts.confirmEmpty !== "yes") return { ok: false, status: 403, code: "needs-yes" };
+  if (opts.by !== "owner") return { ok: false, status: 403, code: "owner-only" };
+  const rows = trashRows();
+  const pick = Array.isArray(opts.tids) ? opts.tids.map(String) : null;
+  const hit = rows.filter((r) => r && (!pick || pick.indexOf(r.tid) >= 0));
+  const keepMoves = mem.moves;
+  for (let i = 0; i < hit.length; i++) {
+    const r = hit[i];
+    const w = writeMove({ who: "owner", did: "empty", kind: r.kind === "prev" ? "field" : r.kind, id: r.id, from: "trash", to: "gone", h: r.h, n: r.n });
+    if (!w.ok) { mem.moves = keepMoves; return { ok: false, code: w.code }; }
+  }
+  mem.trash = rows.filter((r) => hit.indexOf(r) < 0);
+  return { ok: true, count: hit.length, removed: hit };
 }
 
 function slugify(s) {
@@ -2938,6 +3275,7 @@ module.exports = {
   ensurePeople, publicPerson, viewSeat, seatsFor, personOf, deskSeat, queueSession, isOwner, dropPersistTests, isPersistTestJob, PERSIST_TEST_DROP,
   RULE_TEXT_MAX, RULE_MAX, RULE_FORBID_MSG, publicRule, defaultRules, ensureRules,
   addWorkspaceRule, updateWorkspaceRule, removeWorkspaceRule, forbiddenRule, moneyWaitOf, moneyNeedsOwner, scrubLog,
+  noteMove, writeMove, movesOf, putInTrash, takeFromTrash, emptyTrash, squashMoves, moveSeal, MOVE_DID, MOVE_KIND, MOVE_WHO, MOVE_LIMITS,
   matchingRules, ruleWantsOwner, ruleWantsStop, ruleWhy, whenMatches, ifMatches,
   normalizeWhen, normalizeThen, flattenWorkflows, publicWorkflow, applyRuleBody,
   jobOlderHours, jobTagsOf, isPipeJob, isInboundAia, parseDelayHours,

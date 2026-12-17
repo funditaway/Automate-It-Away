@@ -1406,6 +1406,12 @@
     return sayKey("Pick this desk in the Queue to decide.");
   }
 
+  function noteJobOutput(card, j) {
+    var box = window.AIAJobOutput;
+    if (!box || typeof box.attach !== "function") return;
+    try { box.attach(card, j, ownsDesk(cardDesk(j))); } catch (e) {}
+  }
+
   function buildCard(j) {
     var card = document.createElement("article");
     card.className = "item";
@@ -1448,6 +1454,7 @@
     var job = buildJob(j);
     if (job) card.appendChild(job);
     if (go.getAttribute("data-queue-desk")) card.appendChild(go);
+    noteJobOutput(card, j);
     return card;
   }
 
@@ -1478,6 +1485,9 @@
     if ((taps ? taps.getAttribute("data-queue-controls") : ",,") !== wantTaps) return false;
     if ((job ? job.getAttribute("data-queue-job") : "") !== jobSig(j)) return false;
     if ((idf ? idf.getAttribute("data-queue-idface") : "") !== idSig(j)) return false;
+    if (window.AIAJobOutput && typeof AIAJobOutput.fresh === "function") {
+      try { if (AIAJobOutput.fresh(el, j, ownsDesk(cardDesk(j))) === false) return false; } catch (e) {}
+    }
     return true;
   }
 
@@ -1534,6 +1544,7 @@
       else if (n.tagName === "H3") sayWords(n, cardTitleSay(j));
       else if (n.getAttribute && n.getAttribute("data-queue-next") === "1") sayWords(n, cardNextSay(j));
     }
+    noteJobOutput(el, j);
   }
 
   function fieldLike(el) {
@@ -1909,6 +1920,8 @@
       contactName: keepStr(j.contactName),
       flow: Array.isArray(j.flow) ? j.flow.map(function (f) { return { step: f && keepStr(f.step), at: f && keepAt(f.at) }; }) : [],
       killReason: keepStr(j.killReason),
+      output: (typeof j.output === "string" || (j.output && typeof j.output === "object")) ? j.output : "",
+      result: keepStr(j.result),
       doneAt: keepAt(j.doneAt),
       doneHow: keepStr(j.doneHow),
       priorityAt: keepAt(j.priorityAt)

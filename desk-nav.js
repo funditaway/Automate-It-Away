@@ -171,6 +171,8 @@
     if (document.querySelector("script[" + attr + "]")) return;
     var el = document.createElement("script");
     el.src = "/" + name;
+    // The face screen must run before the Queue painter so it can see each jobs list.
+    if (name === "job-output.js" || name === "queue-card-face.js" || name === "queue-login.js") el.async = false;
     el.setAttribute(attr, "1");
     document.body.appendChild(el);
   }
@@ -230,6 +232,8 @@
     loadQueue("desk-queue-ux.js", "data-aia-queue-ux");
     loadQueue("desk-inbox.js", "data-aia-desk-inbox");
     loadQueue("desk-queue-packs.js", "data-aia-queue-packs");
+    loadQueue("job-output.js", "data-aia-job-output");
+    loadQueue("queue-card-face.js", "data-aia-queue-card-face");
     loadQueue("queue-login.js", "data-aia-queue-login");
     if ((tabOf() === "queue" || file() === "account" || file() === "market" || file() === "create") && !document.querySelector("script[data-aia-setup-cards]")) {
       var sc = document.createElement("script");

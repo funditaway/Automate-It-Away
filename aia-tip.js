@@ -251,6 +251,10 @@
       body: "Pick a desk. Drop a task, an errand, a list, or an idea. You still tap Yes or Stop. Nothing sends from here.",
       ask: "What do I Drop?"
     },
+    "draft-pack": {
+      title: "Draft a pack",
+      body: "Say or type what you want. Tap Draft a pack to see it first. Yes saves it on this desk. Stop clears the draft."
+    },
     "more-create": {
       title: "Create",
       body: "Start work. Yes puts a card on the queue. Open this card. You still tap Yes or Stop.",
@@ -382,14 +386,34 @@
       "&from=" + encodeURIComponent(ctx.page || "");
   }
 
+  /* Watch how: only these tips have a how-to page (static, /watch/<topic>). Every other tip shows no Watch how. */
+  var WATCH = {
+    "drop-work": ["drop-kind", "drop-title", "drop-need", "drop-who", "drop-phone", "drop-kind-when", "drop-outcome", "more-drop", "talk"],
+    "drop-file": ["drop-photo"],
+    "draft-pack": ["more-create", "more-build", "desk-ai", "draft-pack"],
+    "yes-stop": ["card-taps", "yes-stop-kill", "needs-you", "more-queue"],
+    "sign-in": ["desk-name", "desk-code", "email", "password", "open-desk"]
+  };
+  var WATCH_BY_TIP = {};
+  Object.keys(WATCH).forEach(function (topic) {
+    WATCH[topic].forEach(function (id) { WATCH_BY_TIP[id] = topic; });
+  });
+
+  function watchHref(id) {
+    var topic = Object.prototype.hasOwnProperty.call(WATCH_BY_TIP, id) ? WATCH_BY_TIP[id] : "";
+    return topic ? "/watch/" + topic : "";
+  }
+
   var pop = null;
   var lastBtn = null;
 
-  function close() {
+  function close(restoreFocus) {
+    var back = lastBtn;
     if (pop && pop.parentNode) pop.parentNode.removeChild(pop);
     pop = null;
-    if (lastBtn) lastBtn.setAttribute("aria-expanded", "false");
+    if (back) back.setAttribute("aria-expanded", "false");
     lastBtn = null;
+    if (restoreFocus === true && back && typeof back.focus === "function") back.focus();
   }
 
   function place(btn) {
@@ -409,6 +433,8 @@
     var tip = TIPS[id];
     if (!tip) return;
     close();
+    // A button marked data-aia-nowatch shows no Watch how (the page is for people who have no desk yet).
+    var watch = btn.hasAttribute("data-aia-nowatch") ? "" : watchHref(id);
     pop = document.createElement("div");
     pop.className = "aia-tip-pop";
     pop.setAttribute("role", "dialog");
@@ -417,6 +443,7 @@
       "<h3></h3><p></p>" +
       "<div class=\"aia-tip-acts\">" +
       "<a class=\"ask\" href=\"\">Ask AIA</a>" +
+      (watch ? "<a class=\"watch\" href=\"\">Watch how</a>" : "") +
       "<button type=\"button\" class=\"got\">Got it</button>" +
       "</div>";
     pop.querySelector("h3").textContent = tip.title;
@@ -428,15 +455,28 @@
       ev.stopPropagation();
       location.href = askHref(id);
     });
+    if (watch) pop.querySelector(".watch").href = watch;
     pop.querySelector(".got").addEventListener("click", function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
-      close();
+      close(true);
     });
     document.body.appendChild(pop);
     lastBtn = btn;
     btn.setAttribute("aria-expanded", "true");
     place(btn);
+    var first = pop.querySelector("a, button");
+    if (first && typeof first.focus === "function") first.focus({ preventScroll: true });
+  }
+
+  function keep(ev) {
+    if (!pop || ev.key !== "Tab") return;
+    var items = pop.querySelectorAll("a, button");
+    if (!items.length) return;
+    var head = items[0];
+    var tail = items[items.length - 1];
+    if (ev.shiftKey && document.activeElement === head) { ev.preventDefault(); tail.focus(); }
+    else if (!ev.shiftKey && document.activeElement === tail) { ev.preventDefault(); head.focus(); }
   }
 
   function onDoc(ev) {
@@ -471,7 +511,8 @@
     paintTips();
     document.addEventListener("click", onDoc);
     document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape") close();
+      if (ev.key === "Escape") close(true);
+      else keep(ev);
     });
     window.addEventListener("resize", function () {
       if (pop && lastBtn) place(lastBtn);
@@ -481,5 +522,5 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bind);
   else bind();
 
-  window.AIATip = { tips: TIPS, context: context, askHref: askHref, close: close };
+  window.AIATip = { tips: TIPS, context: context, askHref: askHref, watchHref: watchHref, close: close, paint: paintTips };
 })();
