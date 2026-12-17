@@ -830,6 +830,51 @@ function writeSetupFields(body, started, saved) {
   return body;
 }
 
+// A Pack saved as private that was listed before keeps its stored ask. "Ever listed" is the
+// stored everListed flag, the row being listed now, or (rows saved before the flag) a private
+// row that still carries an ask, which only a listing could have left there.
+function packWasListed(p) {
+  if (!p) return false;
+  if (p.everListed === true) return true;
+  const st = String(p.status || "").toLowerCase();
+  const vis = String(p.visibility || "").toLowerCase();
+  if (["listed", "published", "submitted"].indexOf(st) >= 0 || ["listed", "published", "submitted"].indexOf(vis) >= 0) return true;
+  return (Number(p.ask) > 0 || Number(p.price) > 0);
+}
+
+// Someone signed in on the desk that owns the Pack. A desk slug alone is not a sign-in.
+function signedInOnDesk(req, workspace) {
+  if (!workspace) return false;
+  const found = personOf(req, workspace);
+  return !!(found && found.workspace && found.person && found.workspace.slug === workspace);
+}
+
+// A private Pack's kept ask is shown only to someone signed in on its own desk.
+function hidePrivateAsk(req, row, out) {
+  if (!row || !out || typeof out !== "object" || row.official) return out;
+  const st = String(row.status || "").toLowerCase();
+  const vis = String(row.visibility || st).toLowerCase();
+  if (!(vis === "private" || st === "private" || st === "draft")) return out;
+  if (signedInOnDesk(req, row.workspace)) return out;
+  if ("ask" in out) out.ask = 0;
+  if ("price" in out) out.price = 0;
+  if ("priced" in out) out.priced = false;
+  if ("collect" in out) out.collect = "none";
+  if ("pipeMissing" in out) out.pipeMissing = false;
+  if (out.collectHold && typeof out.collectHold === "object") out.collectHold = collectHoldOf({ ask: 0, priced: false });
+  if ("note" in out && "hold" in out && "charged" in out) out.note = collectHoldOf({ ask: 0, priced: false }).note;
+  return out;
+}
+
+function hidePrivateAsks(req, rows) {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map(function (pub) {
+    if (!pub || pub.official) return pub;
+    const row = ensurePacks().find(function (p) { return p && p.id === pub.id; });
+    return row ? hidePrivateAsk(req, row, pub) : pub;
+  });
+}
+
 async function packHandler(req, res) {
   cors(res);
   if (req.method === "OPTIONS") return res.status(204).end();
@@ -848,18 +893,20 @@ async function packHandler(req, res) {
       return res.status(200).json({
         ok: true,
         creator: who.toLowerCase() === "grok" ? grokStudio() : { name: who, official: who === "aia", does: "" },
-        packs: packs
+        packs: hidePrivateAsks(req, packs)
       });
     }
     if (q.download || q.file || q.dl === "1") {
-      const listing = listingOf(q.download || q.file || q.id || q.pack, { mine: !!(mine || workspace), workspace: workspace, account: acc })
-        || listingOf(q.download || q.file || q.id || q.pack, { mine: false, account: acc });
+      const dlKey = q.download || q.file || q.id || q.pack;
+      const listing = listingOf(dlKey, { mine: !!(mine || workspace), workspace: workspace, account: acc })
+        || listingOf(dlKey, { mine: false, account: acc });
       if (!listing) return res.status(404).json({ ok: false, error: "No pack by that .aia name." });
-      return sendPackFile(res, listing);
+      return sendPackFile(res, hidePrivateAsk(req, findPack(dlKey, { mine: !!(mine || workspace), workspace: workspace }) || findPack(dlKey, { mine: false }), listing));
     }
     if (q.id || q.pack) {
       const listing = listingOf(q.id || q.pack, { mine: mine, workspace: workspace, account: acc });
       if (!listing) return res.status(404).json({ ok: false, error: "No pack by that name." });
+      hidePrivateAsk(req, findPack(q.id || q.pack, { mine: mine, workspace: workspace }), listing);
       return res.status(200).json({ ok: true, pack: listing, listing: listing });
     }
     if (q.ais === "1" || q.ais === "true") {
@@ -879,6 +926,7 @@ async function packHandler(req, res) {
       useCategory: q.useCategory || q.category || q.use || ""
     });
     const deskDraft = !!pickDrafter(workspace);
+    hidePrivateAsks(req, rows);
     return res.status(200).json({
       ok: true,
       q: String(q.q || q.search || "").slice(0, 80),
@@ -901,7 +949,7 @@ async function packHandler(req, res) {
   const action = body.action || "packs";
 
   if (action === "packs" || action === "pack-search" || action === "marketplace") {
-    return res.status(200).json({ ok: true, packs: searchPacks(body.q || body.search || "", { account: acc }) });
+    return res.status(200).json({ ok: true, packs: hidePrivateAsks(req, searchPacks(body.q || body.search || "", { account: acc })) });
   }
 
   if (action === "studio-draft" || action === "grok-pack") {
@@ -952,6 +1000,25 @@ async function packHandler(req, res) {
     if (action === "test-pack") row.status = row.status || "draft";
     const rows = ensurePacks();
     const idx = rows.findIndex(function (p) { return p && p.id === row.id && p.workspace === workspace; });
+    const prior = idx >= 0 ? rows[idx] : null;
+    if (row.status === "listed" || row.status === "published" || row.status === "submitted" || row.visibility === "listed" || action === "publish-pack" || action === "submit-pack") {
+      row.everListed = true;
+    } else if (prior && prior.everListed === true) {
+      row.everListed = true;
+    }
+    if (action === "private-pack" || row.visibility === "private" || row.status === "private") {
+      if (prior && packWasListed(prior)) {
+        // Listed before: keep the stored ask while private, whatever ask the client re-sends.
+        row.everListed = true;
+        row.ask = Number(prior.ask != null ? prior.ask : prior.price) || 0;
+        row.price = row.ask;
+        row.priced = !!(prior.priced || row.ask > 0);
+      } else {
+        row.ask = 0;
+        row.price = 0;
+        row.priced = false;
+      }
+    }
     if (idx >= 0) rows[idx] = Object.assign({}, rows[idx], row);
     else rows.unshift(row);
     mem.packs = rows.slice(0, 80);
@@ -1052,6 +1119,7 @@ async function packHandler(req, res) {
     if (!row) return res.status(404).json({ error: "No pack by that name on this lab." });
     row.status = "private";
     row.visibility = "private";
+    row.everListed = true;
     await save();
     return res.status(200).json({ ok: true, pack: publicPack(row, acc), note: "Pack is private again. Off Market. Still on this desk if you already installed it." });
   }
@@ -1059,7 +1127,7 @@ async function packHandler(req, res) {
   const pack = findPack(body.id || body.pack || body.name || body.aia || body.file, { mine: true, workspace: workspace });
   if (action === "preview-pack") {
     if (!pack) return res.status(404).json({ error: "No pack by that name." });
-    return res.status(200).json({ ok: true, pack: listingOf(pack.id, { mine: true, workspace: workspace, account: acc }), never: ["send", "stop", "pay"], collectHold: collectHoldOf(pack) });
+    return res.status(200).json({ ok: true, pack: hidePrivateAsk(req, pack, listingOf(pack.id, { mine: true, workspace: workspace, account: acc })), never: ["send", "stop", "pay"], collectHold: hidePrivateAsk(req, pack, collectHoldOf(pack)) });
   }
   if (action === "download-pack" || action === "export-pack") {
     let row = pack || findPack(body.id || body.pack || body.name || body.aia || body.file, { mine: true, workspace: workspace });
@@ -1068,7 +1136,7 @@ async function packHandler(req, res) {
       if (made.ok) row = made.pack;
     }
     if (!row) return res.status(404).json({ ok: false, error: "No pack by that .aia name." });
-    return sendPackFile(res, listingOf(row.id, { mine: true, workspace: workspace, account: acc }) || publicPack(row, acc) || row);
+    return sendPackFile(res, hidePrivateAsk(req, row, listingOf(row.id, { mine: true, workspace: workspace, account: acc }) || publicPack(row, acc) || row));
   }
   if (action === "install-aia" || action === "import-pack" || action === "install-file") {
     if (!workspace) return res.status(400).json({ error: "Open a desk first." });

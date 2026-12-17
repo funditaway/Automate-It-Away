@@ -36,7 +36,6 @@ const path = require("path");
 // BASE = api/ on main for this PR. PIN = files this branch may change.
 const BASE = "21a1a0864ef99d9ea2945b674ba16e3c5cef59cc";
 const PIN = {
-  "api/_packs.js": "158234f46be8bf75d28e693c05418e358f3e5bd6",
   "api/_mcp-tools.js": "63849b59d004502c2ebb5d0e8981ea8fc7a97359",
   "api/mcp.js": "bb9aed8f14e4e467b29e9baca3993dd149c7b36c",
   "api/auth.js": "8abbb9576d171e8f4bcf176392f470e4d32b52a8",
@@ -49,7 +48,8 @@ const PIN = {
   "api/_lib.js": "56f6308de88ffda70f71dd49b55037d49ac3bf2f",
   "api/_desk.js": "f4f09898ed35002617d04a5ab6ab67d2b2c2108a",
   "api/_desks-http.js": "c11f0f27c4921cc1c753a956366a86d6cc3e9a6e",
-  "api/health.js": "6a343fa31f56bfb4a413176f05ea880027632993"
+  "api/health.js": "6a343fa31f56bfb4a413176f05ea880027632993",
+  "api/_packs.js": "3fabdd09147850bcaf7d30ff333d5781d358b02c"
 };
 
 function lines(text) {
