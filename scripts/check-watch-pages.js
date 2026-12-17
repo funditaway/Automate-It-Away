@@ -265,6 +265,8 @@ function packTipTap(tipSrc, cspSrc, which) {
         t.ticks = (t.ticks || 0) + 1;
         try { t.fn(); } catch (e) { errors.push(String(e && e.message || e)); }
         if (t.again && !t.dead && t.ticks < 50) tasks.push(t);
+        // An interval still running when its 50 ticks are used up is not dropped quietly: what it does later is unknown, so the check fails.
+        else if (t.again && !t.dead) drained = false;
       });
     }
     vm.runInContext("0", vmctx);
@@ -1021,6 +1023,9 @@ const MUTANTS = [
   ["an interval that drafts on tick 40", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n40 = 0, iv40 = setInterval(function () { n40++; if (n40 === 40) { clearInterval(iv40); packBtn.click(); } }, 10); });")],
   ["a timer chain that never ends", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { (function forever() { setTimeout(forever, 0); })(); });")],
   ["promise chain inside timers drafts late", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n7 = 0; (function hop() { n7++; Promise.resolve().then(function () { if (n7 === 30) packBtn.click(); else setTimeout(hop, 0); }); })(); });")],
+  ["Y08 an interval never cleared that drafts on tick 51", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n51 = 0; setInterval(function () { n51++; if (n51 === 51) packBtn.click(); }, 10); });")],
+  ["Y09 an interval never cleared that drafts on tick 60", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n60 = 0; setInterval(function () { n60++; if (n60 === 60) packBtn.click(); }, 10); });")],
+  ["Y10 an interval that drafts once on tick 51 and then clears", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n52 = 0, iv52 = setInterval(function () { n52++; if (n52 === 51) { clearInterval(iv52); packBtn.click(); } }, 10); });")],
   ["Draft a pack does nothing when tapped", swap("create-speak-pack.js", "packBtn.addEventListener(\"click\", draftPack);", "")],
   ["the pack tip renamed", swap("create-speak-pack.js", "More about Draft a pack", "More about packs")],
   ["the pack tip button removed", swap("create-speak-pack.js", "row.appendChild(packTip);", "")],
