@@ -905,6 +905,11 @@ async function packHandler(req, res) {
       row.visibility = "listed";
     }
     if (action === "test-pack") row.status = row.status || "draft";
+    if (action === "private-pack" || row.visibility === "private" || row.status === "private") {
+      row.ask = 0;
+      row.price = 0;
+      row.priced = false;
+    }
     const rows = ensurePacks();
     const idx = rows.findIndex(function (p) { return p && p.id === row.id && p.workspace === workspace; });
     if (idx >= 0) rows[idx] = Object.assign({}, rows[idx], row);
