@@ -15,20 +15,26 @@ const CASES = [
   ["HEAD", "http://76.76.21.21/x", "other"], ["POST", "http://www.automateitaway.com/api/jobs", "other"], ["GET", "@own", "own"],
   // Redirects answered by the recorded site itself. Chrome would follow these on its own, so the recorder must read them first.
   ["GET", "/redir-prod", "redir-other"], ["GET", "/redir-prod-dot", "redir-other"], ["GET", "/redir-ip", "redir-other"], ["GET", "/redir-slashes", "redir-other"],
-  ["GET", "/redir-garbage", "redir-other"], ["GET", "/redir-other-port-name", "redir-other"], ["GET", "/redir-same", "redir-own"], ["GET", "/redir-none", "redir-own"]
+  ["GET", "/redir-garbage", "redir-other"], ["GET", "/redir-other-port-name", "redir-other"], ["GET", "/redir-same", "redir-own"], ["GET", "/redir-none", "redir-own"],
+  ["GET", "/fetch-fails", "fails"], ["GET", "/redir-chain-ok", "chain-own"], ["GET", "/redir-chain-prod", "chain-other"], ["GET", "/redir-chain-ip", "chain-other"]
 ];
 // What the recorded site answers to those reads: a redirect, with where it points.
 const REDIRECTS = { "/redir-prod": "https://www.automateitaway.com/desk", "/redir-prod-dot": "https://automateitaway.com./desk", "/redir-ip": "http://76.76.21.21/x",
-  "/redir-slashes": "//www.automateitaway.com/x", "/redir-garbage": "http://[bad", "/redir-other-port-name": "http://evil-" + START.hostname + ":9999/x", "/redir-same": "/desk", "/redir-none": "" };
+  "/redir-slashes": "//www.automateitaway.com/x", "/redir-garbage": "http://[bad", "/redir-other-port-name": "http://evil-" + START.hostname + ":9999/x", "/redir-same": "/desk", "/redir-none": "",
+  "/redir-chain-ok": "/redir-same", "/redir-chain-prod": "/redir-prod", "/redir-chain-ip": "/redir-ip" };
 async function call(handler, method, url) {
-  const seen = { method: method, url: url, fulfilled: false, continued: false, fetched: false, aborted: false, mark: "" };
+  const seen = { method: method, url: url, fulfilled: false, continued: false, fetched: false, aborted: false, mark: "", body: "" };
   const route = {
-    request: function () { return { method: function () { return method; }, url: function () { return url; }, postData: function () { return "{}"; } }; },
-    fulfill: async function (o) { seen.fulfilled = true; seen.mark = (o.headers || {})["x-watch-guard"] || ""; seen.fromResponse = !!o.response; },
+    request: function () { return { method: function () { return method; }, url: function () { return url; }, postData: function () { return "{}"; },
+        isNavigationRequest: function () { return method === "GET" && /^\/(desk|redir-|api\/status)?/.test(new URL(url, own("")).pathname) && new URL(url, own("")).pathname.indexOf("/redir") !== 0 || method === "GET" && new URL(url, own("")).pathname === "/desk"; },
+        frame: function () { const f = { page: function () { return { mainFrame: function () { return f; } }; } }; return f; } }; },
+    fulfill: async function (o) { seen.fulfilled = true; seen.mark = (o.headers || {})["x-watch-guard"] || ""; seen.fromResponse = !!o.response; seen.body = String(o.body || ""); },
     continue: async function () { seen.continued = true; },
     abort: async function () { seen.aborted = true; },
     fetch: async function (o) {
-      seen.fetched = true; seen.maxRedirects = o && o.maxRedirects;
+      if (new URL(url, own("")).pathname === "/fetch-fails") { seen.fetched = true; throw new Error("net::ERR_FAILED"); }
+      seen.fetched = true; seen.fetches = (seen.fetches || 0) + 1; seen.maxRedirects = o && o.maxRedirects;
+      if (o && o.url) { seen.hops = (seen.hops || []).concat([String(o.url)]); url = String(o.url); }
       const p = new URL(url, own("")).pathname;
       const redirect = Object.prototype.hasOwnProperty.call(REDIRECTS, p);
       return { status: function () { return redirect ? 302 : 200; }, headers: function () { return redirect && REDIRECTS[p] ? { location: REDIRECTS[p] } : {}; },
