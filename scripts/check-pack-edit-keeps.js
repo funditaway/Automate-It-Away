@@ -253,6 +253,83 @@ async function behavior() {
   check("newPack", !!orow && orow.ask === 0 && orow.rules.length === 0 && orow.dropHint === "", "the same name on another desk is a new Pack with defaults");
   check("ask", row("Full Pack") && row("Full Pack").ask === 40, "another desk's save does not touch this desk's Pack");
 
+  // 6. Every other stored creator field is kept on an edit that leaves it out, and a sent value overrides.
+  const ALL = {
+    action: "list-pack", name: "All Fields", does: "all d1", visibility: "listed", ask: 10,
+    niche: "Niche A", family: "Family A", aisle: "Aisle A", kinds: ["kind one", "kind two"],
+    pipes: "pipe one, pipe two", ext: "ext one", handTo: "Desk A", version: "2.1",
+    dropForm: { hint: "form hint", label: "Form label" }, moduleType: "addon", authoredBy: "grok",
+    aia: "custom-name.aia"
+  };
+  await call(owner, ALL);
+  const af0 = clone(row("All Fields"));
+  const afid = af0 && af0.id;
+  check("allSetup", !!af0 && af0.niche === "Niche A" && af0.family === "Family A" && af0.aisle === "Aisle A" && same(af0.kinds, ["kind one", "kind two"]) && af0.pipes === "pipe one, pipe two" && af0.ext === "ext one" && af0.handTo === "Desk A" && af0.version === "2.1" && af0.dropForm && af0.dropForm.label === "Form label" && af0.moduleType === "addon" && af0.authoredBy === "grok" && af0.aia === "custom-name.aia", "setup: Pack saved with niche, family, aisle, kinds, pipes, ext, handTo, version, dropForm, moduleType, authoredBy and a custom .aia name: " + J(af0 && { niche: af0.niche, family: af0.family, aisle: af0.aisle, kinds: af0.kinds, pipes: af0.pipes, ext: af0.ext, handTo: af0.handTo, version: af0.version, dropForm: af0.dropForm, moduleType: af0.moduleType, authoredBy: af0.authoredBy, aia: af0.aia }));
+  const NAMED = ["niche", "family", "aisle", "kinds", "pipes", "ext", "handTo", "version", "dropForm", "moduleType", "authoredBy"];
+  await call(owner, { action: "list-pack", id: afid, name: "All Fields", does: "all d2", visibility: "listed", status: "listed" });
+  let af = row("All Fields");
+  NAMED.forEach(function (k) {
+    check("all_" + k, !!af && af0[k] !== undefined && same(af[k], af0[k]), "edit leaving out " + k + " keeps stored " + k + ": " + J(af && af[k]) + " (stored " + J(af0[k]) + ")");
+  });
+  check("all_authoredBy", !!af && af.creatorId === af0.creatorId, "edit leaving out authoredBy keeps stored creatorId: " + J(af && af.creatorId));
+  check("all_aia", !!af && af.aia === "custom-name.aia" && af.aiaLabel === af0.aiaLabel && af.file === af0.file, "edit leaving out the .aia name keeps stored aia, aiaLabel and file: " + J(af && [af.aia, af.aiaLabel, af.file]));
+  check("allSetup", !!af && af.does === "all d2", "edit: the sent description changed");
+  check("all_server", !!af && af.id === afid && af.workspace === af0.workspace, "server-owned id and desk stay as stored");
+  check("all_server", !!af && af.everListed === true && af.visibility === "listed" && af.status === "listed", "server-owned everListed, visibility and status follow the server: " + J(af && { everListed: af.everListed, visibility: af.visibility, status: af.status }));
+  await call(owner, { action: "private-pack", id: afid, name: "All Fields", does: "all d3", visibility: "private", status: "private" });
+  af = row("All Fields");
+  NAMED.forEach(function (k) {
+    check("all_" + k, !!af && same(af[k], af0[k]), "private edit leaving out " + k + " keeps stored " + k + ": " + J(af && af[k]));
+  });
+  check("all_aia", !!af && af.aia === "custom-name.aia", "private edit leaving out the .aia name keeps it: " + J(af && af.aia));
+  check("all_server", !!af && af.visibility === "private" && af.status === "private", "private edit: server sets visibility private");
+  await call(owner, { action: "list-pack", id: afid, name: "All Fields", does: "all d3", visibility: "listed", status: "listed" });
+
+  const OVR = [
+    ["niche", { niche: "Niche B" }, function (r) { return r.niche === "Niche B"; }],
+    ["family", { family: "Family B" }, function (r) { return r.family === "Family B"; }],
+    ["aisle", { aisle: "Aisle B" }, function (r) { return r.aisle === "Aisle B"; }],
+    ["kinds", { kinds: ["kind three"] }, function (r) { return same(r.kinds, ["kind three"]); }],
+    ["kinds", { kinds: [] }, function (r) { return same(r.kinds, []); }],
+    ["pipes", { pipes: "pipe three" }, function (r) { return r.pipes === "pipe three"; }],
+    ["pipes", { pipes: "" }, function (r) { return r.pipes === ""; }],
+    ["ext", { ext: "ext two" }, function (r) { return r.ext === "ext two"; }],
+    ["ext", { ext: "" }, function (r) { return r.ext === ""; }],
+    ["handTo", { handTo: "Desk B" }, function (r) { return r.handTo === "Desk B"; }],
+    ["handTo", { handTo: "" }, function (r) { return r.handTo === ""; }],
+    ["version", { version: "3.0" }, function (r) { return r.version === "3.0"; }],
+    ["dropForm", { dropForm: { hint: "form hint two", label: "Form label two" } }, function (r) { return r.dropForm && r.dropForm.label === "Form label two"; }],
+    ["dropForm", { dropForm: null }, function (r) { return r.dropForm === null; }],
+    ["moduleType", { moduleType: "pack" }, function (r) { return r.moduleType === "pack"; }],
+    ["authoredBy", { authoredBy: "owner" }, function (r) { return r.authoredBy === "owner"; }]
+  ];
+  for (const o of OVR) {
+    const before = clone(row("All Fields"));
+    await call(owner, Object.assign({ action: "list-pack", id: afid, name: "All Fields", does: "all d4", visibility: "listed", status: "listed" }, o[1]));
+    const after = row("All Fields");
+    check("allOverride", !!after && o[2](after), "edit sending " + J(o[1]) + " overrides " + o[0] + ": " + J(after && after[o[0]]));
+    NAMED.filter(function (k) { return k !== o[0]; }).forEach(function (k) {
+      check("all_" + k, !!after && same(after[k], before[k]), "edit sending only " + o[0] + " leaves stored " + k + " alone: " + J(after && after[k]));
+    });
+  }
+  for (const k of ["niche", "family", "aisle"]) {
+    await call(owner, Object.assign({}, ALL, { id: afid }));
+    const o = {}; o[k] = "";
+    await call(owner, Object.assign({ action: "list-pack", id: afid, name: "All Fields", does: "all d5", visibility: "listed", status: "listed" }, o));
+    const after = row("All Fields");
+    check("allOverride", !!after && after[k] !== ALL[k], "edit sending " + k + " \"\" replaces the stored " + k + ": " + J(after && after[k]));
+  }
+  await call(owner, { action: "list-pack", name: "All Fresh", does: "n", visibility: "listed" });
+  const afr = row("All Fresh");
+  check("newPack", !!afr && afr.niche === "" && afr.aisle === "Creator" && afr.moduleType === "pack" && afr.authoredBy === "owner" && afr.version === undefined && afr.dropForm === null, "a new Pack leaving these fields out still gets defaults: " + J(afr && { niche: afr.niche, aisle: afr.aisle, moduleType: afr.moduleType, authoredBy: afr.authoredBy, version: afr.version }));
+
+  // Probe note: a never-listed draft saved with ask 40 keeps 40 when made private.
+  await call(owner, { action: "list-pack", name: "Draft Forty", does: "d", ask: 40 });
+  const df0 = row("Draft Forty");
+  await call(owner, { action: "private-pack", id: df0 && df0.id, name: "Draft Forty", does: "d", visibility: "private" });
+  const df1 = row("Draft Forty");
+  check("clampNever", !!df1 && df1.visibility === "private" && df1.ask === (df0 && df0.ask), "never-listed draft saved with ask " + J(df0 && df0.ask) + " keeps that ask when made private: " + J(df1 && df1.ask));
+
   // 5. Private-pack clamp, both directions. Written to hold with or without the clamp.
   // (a) never listed, saved private with ask 99: an edit leaving ask out keeps whatever is stored.
   await call(owner, { action: "private-pack", name: "Never Listed", does: "p", ask: 99 });
@@ -309,10 +386,15 @@ const MUTS = [
   { name: "edit drops dropHint", groups: ["dropHint"], file: P, from: " && prior.dropHint !== undefined) row.dropHint = prior.dropHint;\n", to: " && false) row.dropHint = prior.dropHint;\n" },
   { name: "edit drops face", groups: ["face"], file: P, from: "  if (!bodySends(src, [\"face\"]) && prior.face !== undefined) row.face = prior.face;\n", to: "" },
   { name: "edit drops categories", groups: ["categories"], file: P, from: "  if (!bodySends(src, [\"useCategories\", \"useCategory\", \"categories\"]) && prior.useCategories !== undefined) row.useCategories = prior.useCategories;\n", to: "" },
-  { name: "keep-stored never runs on edit", groups: ["ais", "ask", "categories", "clampListed", "clampNever", "dropHint", "face", "fields", "noFold", "queue", "rules", "workflows"], file: P, from: CALL, to: "" },
+  { name: "keep-stored never runs on edit", groups: ["ais", "all_aia", "all_aisle", "all_authoredBy", "all_dropForm", "all_ext", "all_family", "all_handTo", "all_kinds", "all_moduleType", "all_niche", "all_pipes", "all_version", "ask", "categories", "clampListed", "clampNever", "dropHint", "face", "fields", "noFold", "queue", "rules", "workflows"], file: P, from: CALL, to: "" },
   { name: "explicit ask ignored on edit", groups: ["override"], file: P, from: "  if (!bodySends(src, [\"ask\", \"price\"])) {\n", to: "  if (true) {\n" },
   { name: "explicit rules ignored on edit", groups: ["noFold", "override"], file: P, from: "  if (bodySends(src, [\"rules\", \"rule\"])) {\n", to: "  if (false) {\n" },
-  { name: "a sent field counts as left out when empty (rules [] kept)", groups: ["override"], file: P, from: "return keys.some(function (k) { return Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined; });", to: "return keys.some(function (k) { return Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined && !(Array.isArray(body[k]) && !body[k].length); });" },
+  { name: "a sent field counts as left out when empty (rules [] kept)", groups: ["allOverride", "override"], file: P, from: "return keys.some(function (k) { return Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined; });", to: "return keys.some(function (k) { return Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined && !(Array.isArray(body[k]) && !body[k].length); });" },
+  { name: "edit resets the other stored fields (keep of other fields dropped)", groups: ["all_aia", "all_aisle", "all_authoredBy", "all_dropForm", "all_ext", "all_family", "all_handTo", "all_kinds", "all_moduleType", "all_niche", "all_pipes", "all_version"], file: P, from: "  keepOtherStoredOnPackEdit(src, row, prior);\n", to: "" },
+  { name: "edit resets version", groups: ["all_version"], file: P, from: "    if (prior[k] === undefined) delete row[k];\n", to: "    if (k === \"version\") { row[k] = undefined; return; }\n    else if (prior[k] === undefined) delete row[k];\n" },
+  { name: "edit resets moduleType and authoredBy", groups: ["all_authoredBy", "all_moduleType"], file: P, from: "    if (prior[k] === undefined) delete row[k];\n", to: "    if (k === \"moduleType\" || k === \"authoredBy\" || k === \"creatorId\") return;\n    if (prior[k] === undefined) delete row[k];\n" },
+  { name: "edit resets dropForm", groups: ["all_dropForm"], file: P, from: "    if (prior[k] === undefined) delete row[k];\n", to: "    if (k === \"dropForm\") { row[k] = null; return; }\n    if (prior[k] === undefined) delete row[k];\n" },
+  { name: "sent niche, family, aisle, kinds, pipes ignored on edit", groups: ["allOverride", "allSetup", "clampListed", "clampNever", "setup"], file: P, from: "    if (bodySends(src, PACK_FIELD_KEYS[k] || [k])) return;\n", to: "    if (bodySends(src, PACK_FIELD_KEYS[k] || [k]) && [\"dropForm\", \"moduleType\", \"authoredBy\", \"creatorId\", \"version\", \"ext\", \"handTo\", \"aia\", \"aiaLabel\", \"file\"].indexOf(k) >= 0) return;\n" },
   { name: "workflow rules folded into rules on edit", groups: ["noFold", "rules"], file: P, from: "  if (bodySends(src, [\"rules\", \"rule\"])) {\n    const split", to: "  if (true) {\n    const split", fold: true },
 ];
 

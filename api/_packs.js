@@ -612,6 +612,40 @@ function keepStoredOnPackEdit(body, row, prior, made) {
   if (!bodySends(src, ["dropHint"]) && !(src.dropForm && typeof src.dropForm === "object" && src.dropForm.hint != null) && prior.dropHint !== undefined) row.dropHint = prior.dropHint;
   if (!bodySends(src, ["face"]) && prior.face !== undefined) row.face = prior.face;
   if (!bodySends(src, ["useCategories", "useCategory", "categories"]) && prior.useCategories !== undefined) row.useCategories = prior.useCategories;
+  keepOtherStoredOnPackEdit(src, row, prior);
+}
+
+// Every other stored field the request leaves out keeps its stored value too: niche, family, aisle,
+// kinds, does, pipes, ext, handTo, version, dropForm, moduleType, authoredBy (with creatorId), the
+// .aia name (aia, aiaLabel, file) and any other stored field that is not server-owned. A field the
+// request sends, even empty, still replaces the stored one. Server-owned fields stay as the server
+// sets them: id, workspace, creator, internet, chain, owned, never, collect, official, type, status,
+// visibility, everListed, createdAt, updatedAt.
+const PACK_SERVER_OWNED = ["id", "workspace", "creator", "internet", "chain", "owned", "never", "collect", "official", "type", "status", "visibility", "everListed", "createdAt", "updatedAt", "live", "charged"];
+const PACK_KEPT_ALREADY = ["ask", "price", "priced", "rules", "rulesNotKept", "ais", "bots", "fields", "workflows", "sequences", "queue", "dropHint", "face", "useCategories"];
+const PACK_FIELD_KEYS = {
+  niche: ["niche"],
+  family: ["family"],
+  aisle: ["aisle"],
+  moduleType: ["moduleType", "type"],
+  authoredBy: ["authoredBy", "creatorId"],
+  creatorId: ["authoredBy", "creatorId"],
+  aia: ["aia", "aiaName", "file"],
+  aiaLabel: ["aia", "aiaName", "file"],
+  file: ["aia", "aiaName", "file"],
+  name: ["name", "title"],
+  dropHint: ["dropHint", "dropForm"]
+};
+
+function keepOtherStoredOnPackEdit(src, row, prior) {
+  const keys = Object.keys(prior);
+  Object.keys(row).forEach(function (k) { if (keys.indexOf(k) < 0) keys.push(k); });
+  keys.forEach(function (k) {
+    if (PACK_SERVER_OWNED.indexOf(k) >= 0 || PACK_KEPT_ALREADY.indexOf(k) >= 0) return;
+    if (bodySends(src, PACK_FIELD_KEYS[k] || [k])) return;
+    if (prior[k] === undefined) delete row[k];
+    else row[k] = prior[k];
+  });
 }
 
 function installPackOnDesk(shop, pack) {

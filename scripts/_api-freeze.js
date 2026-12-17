@@ -49,7 +49,7 @@ const PIN = {
   "api/_desk.js": "f4f09898ed35002617d04a5ab6ab67d2b2c2108a",
   "api/_desks-http.js": "c11f0f27c4921cc1c753a956366a86d6cc3e9a6e",
   "api/health.js": "6a343fa31f56bfb4a413176f05ea880027632993",
-  "api/_packs.js": "3fabdd09147850bcaf7d30ff333d5781d358b02c"
+  "api/_packs.js": "ef2f8e91899f9faab1eba35d690fe13b212a6c9c"
 };
 
 function lines(text) {
