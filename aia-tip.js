@@ -251,10 +251,6 @@
       body: "Pick a desk. Drop a task, an errand, a list, or an idea. You still tap Yes or Stop. Nothing sends from here.",
       ask: "What do I Drop?"
     },
-    "draft-pack": {
-      title: "Draft a pack",
-      body: "Say or type what you want. Tap Draft a pack to see it first. Yes saves it on this desk. Stop clears the draft."
-    },
     "more-create": {
       title: "Create",
       body: "Start work. Yes puts a card on the queue. Open this card. You still tap Yes or Stop.",
@@ -390,7 +386,7 @@
   var WATCH = {
     "drop-work": ["drop-kind", "drop-title", "drop-need", "drop-who", "drop-phone", "drop-kind-when", "drop-outcome", "more-drop", "talk"],
     "drop-file": ["drop-photo"],
-    "draft-pack": ["more-create", "more-build", "desk-ai", "draft-pack"],
+    "draft-pack": ["more-create", "more-build", "desk-ai"],
     "yes-stop": ["card-taps", "yes-stop-kill", "needs-you", "more-queue"],
     "sign-in": ["desk-name", "desk-code", "email", "password", "open-desk"]
   };
@@ -522,5 +518,5 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bind);
   else bind();
 
-  window.AIATip = { tips: TIPS, context: context, askHref: askHref, watchHref: watchHref, close: close, paint: paintTips };
+  window.AIATip = { tips: TIPS, context: context, askHref: askHref, watchHref: watchHref, close: close };
 })();

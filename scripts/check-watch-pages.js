@@ -55,9 +55,6 @@ const PAGE_SHA = { "onboard.html": "59100d2aa6b23babdab441b997aa2f64ce2515507301
 // Exactly these ? buttons skip Watch how: the pages are for people with no desk yet.
 const NOWATCH_ONLY = { "onboard.html": ["desk-name", "email", "desk-code"], "setup.html": ["open-desk"] };
 // Pages that have their video (slice b). A page with a video shows it in place of the not-ready note.
-// Slice d: the ? next to Draft a pack on Create (strings 47-49).
-const PACK_TIP = { label: "More about Draft a pack", title: "Draft a pack",
-  body: "Say or type what you want. Tap Draft a pack to see it first. Yes saves it on this desk. Stop clears the draft." };
 const VIDEOS = ["drop-work", "drop-file", "draft-pack", "yes-stop", "sign-in"];
 const MAX_MP4 = 2200000, MAX_POSTER = 200000, MIN_SEC = 30, MAX_SEC = 60;
 // help.html as it is on main (281d4832). This change must not touch it.
@@ -68,7 +65,7 @@ const MAP = {
   "drop-phone": "drop-work", "drop-kind-when": "drop-work", "drop-outcome": "drop-work", "more-drop": "drop-work",
   "talk": "drop-work",
   "drop-photo": "drop-file",
-  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack", "draft-pack": "draft-pack",
+  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack",
   "card-taps": "yes-stop", "yes-stop-kill": "yes-stop", "needs-you": "yes-stop", "more-queue": "yes-stop",
   "desk-name": "sign-in", "desk-code": "sign-in", "email": "sign-in", "password": "sign-in", "open-desk": "sign-in"
 };
@@ -116,9 +113,8 @@ function tipHrefs(tipSrc) {
 function fakePage() {
   const doc = { listeners: {}, readyState: "complete", activeElement: null };
   function parseSel(one) {
-    const m = { tag: "", classes: [], attrs: [], id: "" };
+    const m = { tag: "", classes: [], attrs: [] };
     one.replace(/^[a-z0-9]+/i, function (t) { m.tag = t.toLowerCase(); return ""; })
-      .replace(/#([a-z0-9_-]+)/gi, function (_, i) { m.id = i; return ""; })
       .replace(/\.([a-z0-9_-]+)/gi, function (_, c) { m.classes.push(c); return ""; })
       .replace(/\[([a-z0-9_-]+)(?:="?([^"\]]*)"?)?\]/gi, function (_, a, v) { m.attrs.push([a, v]); return ""; });
     return m;
@@ -127,7 +123,6 @@ function fakePage() {
     return sel.split(",").some(function (one) {
       const m = parseSel(one.trim());
       if (m.tag && el.tagName !== m.tag) return false;
-      if (m.id && el.id !== m.id && el.attrs.id !== m.id) return false;
       const cls = (el.attrs["class"] || "").split(/\s+/);
       if (!m.classes.every(function (c) { return cls.indexOf(c) >= 0; })) return false;
       return m.attrs.every(function (a) { return a[1] === undefined ? a[0] in el.attrs : el.attrs[a[0]] === a[1]; });
@@ -149,22 +144,12 @@ function fakePage() {
     set innerHTML(html) { this.children = []; this.text = ""; addHtml(this, html); },
     insertAdjacentHTML: function (pos, html) { addHtml(this, html); },
     appendChild: function (c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; },
-    insertBefore: function (c, ref) {
-      if (c.parentNode) c.parentNode.removeChild(c);
-      c.parentNode = this;
-      const at = ref ? this.children.indexOf(ref) : -1;
-      if (at < 0) this.children.push(c); else this.children.splice(at, 0, c);
-      return c;
-    },
     removeChild: function (c) { this.children = this.children.filter(function (x) { return x !== c; }); c.parentNode = null; return c; },
     all: function () { const out = []; (function walk(n) { n.children.forEach(function (c) { out.push(c); walk(c); }); })(this); return out; },
     querySelectorAll: function (sel) { return this.all().filter(function (e) { return matches(e, sel); }); },
     querySelector: function (sel) { return this.querySelectorAll(sel)[0] || null; },
     closest: function (sel) { let n = this; while (n && n.tagName) { if (matches(n, sel)) return n; n = n.parentNode; } return null; },
     addEventListener: function (t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); },
-    // Like a browser: click() and dispatchEvent() run the handlers (a disabled button takes no click).
-    click: function () { if (this.disabled === true) return; fire(this, "click"); },
-    dispatchEvent: function (ev) { if (this.disabled === true && ev && ev.type === "click") return true; fire(this, ev && ev.type, ev); return true; },
     // Like a browser: a node that is not in the page cannot take focus.
     focus: function () { let n = this; while (n && n !== body) n = n.parentNode; if (n !== body) return; doc.activeElement = this; },
     blur: function () { if (doc.activeElement === this) doc.activeElement = body; },
@@ -186,7 +171,6 @@ function fakePage() {
   const body = new El("body");
   doc.body = body; doc.documentElement = new El("html"); doc.activeElement = body;
   doc.createElement = function (t) { return new El(t); };
-  doc.getElementById = function (id) { return body.all().filter(function (e) { return e.id === id || e.attrs.id === id; })[0] || null; };
   doc.querySelectorAll = function (sel) { return body.querySelectorAll(sel); };
   doc.querySelector = function (sel) { return body.querySelector(sel); };
   doc.addEventListener = function (t, fn) { (doc.listeners[t] = doc.listeners[t] || []).push(fn); };
@@ -202,108 +186,11 @@ function fakePage() {
 }
 
 // Opens the popup for one tip id and reports what a keyboard or screen-reader person gets.
-// Slice d: tap the ? next to Draft a pack (and, as a control, Draft a pack itself) on a stand-in Create page.
-// Counts every request the page could make. The ? must make none and must not start a draft.
-function packTipTap(tipSrc, cspSrc, which) {
-  const page = fakePage();
-  const counts = { fetch: 0, xhr: 0, beacon: 0 };
-  const store = { aia_ws: "shop", aia_session: "session" };
-  const sandbox = { document: page.doc, location: { pathname: "/create", href: "", search: "" }, innerWidth: 390, innerHeight: 844,
-    addEventListener: function () {}, navigator: { userAgent: "check", sendBeacon: function () { counts.beacon += 1; return true; } },
-    localStorage: { getItem: function (k) { return store[k] || null; }, setItem: function () {} },
-    sessionStorage: { getItem: function () { return null; }, setItem: function () {} }, console: console,
-    __note: function (k) { counts[k] += 1; } };
-  // Everything put off to "later" is held, then run when we say, so a draft started later is still counted:
-  // timers, intervals, setImmediate, animation frames, idle callbacks, nextTick, messages on a MessageChannel, and promise steps.
-  // A throw inside any of them is kept and fails the check (nothing is swallowed).
-  const tasks = [], errors = [];
-  let nextId = 1;
-  function later(fn, again) { const t = { id: nextId++, fn: fn, again: !!again, dead: false }; tasks.push(t); return t.id; }
-  function cancel(id) { tasks.forEach(function (t) { if (t.id === id) t.dead = true; }); }
-  sandbox.setTimeout = function (fn) { return typeof fn === "function" ? later(fn, false) : 0; };
-  sandbox.setInterval = function (fn) { return typeof fn === "function" ? later(fn, true) : 0; };
-  sandbox.setImmediate = function (fn) { return typeof fn === "function" ? later(fn, false) : 0; };
-  sandbox.requestAnimationFrame = function (fn) { return later(function () { fn(0); }, false); };
-  sandbox.requestIdleCallback = function (fn) { return later(function () { fn({ didTimeout: false, timeRemaining: function () { return 50; } }); }, false); };
-  sandbox.clearTimeout = cancel; sandbox.clearInterval = cancel; sandbox.clearImmediate = cancel;
-  sandbox.cancelAnimationFrame = cancel; sandbox.cancelIdleCallback = cancel;
-  sandbox.process = { nextTick: function (fn) { later(fn, false); } };
-  sandbox.Event = function (type, init) { this.type = type; this.bubbles = !!(init && init.bubbles); this.cancelable = !!(init && init.cancelable); };
-  sandbox.CustomEvent = sandbox.Event; sandbox.MouseEvent = sandbox.Event; sandbox.PointerEvent = sandbox.Event;
-  sandbox.MessageChannel = function () {
-    const ports = [{ onmessage: null, listeners: [] }, { onmessage: null, listeners: [] }];
-    ports.forEach(function (p, i) {
-      const other = ports[1 - i];
-      p.postMessage = function (data) {
-        later(function () {
-          const ev = { type: "message", data: data };
-          if (typeof other.onmessage === "function") other.onmessage(ev);
-          other.listeners.slice().forEach(function (fn) { fn(ev); });
-        }, false);
-      };
-      p.addEventListener = function (t, fn) { if (t === "message") p.listeners.push(fn); };
-      p.removeEventListener = function () {}; p.start = function () {}; p.close = function () {};
-    });
-    this.port1 = ports[0]; this.port2 = ports[1];
-  };
-  sandbox.queueMicrotask = function (fn) { Promise.resolve().then(fn); };
-  sandbox.window = sandbox;
-  const vmctx = vm.createContext(sandbox, { microtaskMode: "afterEvaluate" });
-  vm.runInContext('globalThis.fetch = function () { __note("fetch"); return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } }); };' +
-    'globalThis.XMLHttpRequest = function () { __note("xhr"); this.open = function () {}; this.send = function () {}; this.setRequestHeader = function () {}; };', vmctx);
-  // Run everything put off until nothing is left to run. An interval runs up to 50 ticks. A hard cap of 200 rounds stops a chain that
-  // never ends; hitting the cap fails the check (drained stays false).
-  let drained = true;
-  function flush() {
-    let round = 0;
-    for (; round < 200; round++) {
-      vm.runInContext("0", vmctx);
-      const batch = tasks.splice(0);
-      if (!batch.length) break;
-      batch.forEach(function (t) {
-        if (t.dead) return;
-        t.ticks = (t.ticks || 0) + 1;
-        try { t.fn(); } catch (e) { errors.push(String(e && e.message || e)); }
-        if (t.again && !t.dead && t.ticks < 50) tasks.push(t);
-        // An interval still running when its 50 ticks are used up is not dropped quietly: what it does later is unknown, so the check fails.
-        else if (t.again && !t.dead) drained = false;
-      });
-    }
-    vm.runInContext("0", vmctx);
-    if (round >= 200 && tasks.some(function (t) { return !t.dead; })) drained = false;
-  }
-  const root = new page.El("div"); root.id = "cs";
-  const draft = new page.El("button"); draft.id = "cs-draft"; draft.textContent = "Draft it";
-  const words = new page.El("textarea"); words.id = "cs-words"; words.value = "Answer missed calls and text back";
-  root.appendChild(words); root.appendChild(draft);
-  page.body.appendChild(root);
-  vm.runInContext(tipSrc, vmctx, { filename: "aia-tip.js", timeout: 3000 });
-  vm.runInContext(cspSrc, vmctx, { filename: "create-speak-pack.js", timeout: 3000 });
-  const out = { counts: counts, errors: errors };
-  const tipBtn = page.body.querySelector("button[data-aia-tip=draft-pack]");
-  const packBtn = page.doc.getElementById("cs-draft-pack");
-  const review = page.doc.getElementById("cs-pack-review");
-  out.found = !!tipBtn && !!packBtn && !!review;
-  if (!out.found) return out;
-  out.reviewHiddenAtStart = review.hidden === true;
-  page.fire(which === "pack" ? packBtn : tipBtn, "click");
-  flush();
-  out.drained = drained;
-  out.requests = counts.fetch + counts.xhr + counts.beacon;
-  out.popup = !!page.body.querySelector(".aia-tip-pop");
-  out.reviewHidden = review.hidden === true;
-  out.packBtnFree = packBtn.disabled !== true;
-  out.href = sandbox.location.href;
-  return out;
-}
-
 function tipBehavior(tipSrc, id, nowatch) {
   const page = fakePage();
   const sandbox = { document: page.doc, location: { pathname: "/drop", href: "", search: "" }, innerWidth: 390, innerHeight: 844,
     addEventListener: function () {}, navigator: { userAgent: "check" }, localStorage: { getItem: function () { return null; }, setItem: function () {} },
-    sessionStorage: { getItem: function () { return null; }, setItem: function () {} }, console: console,
-    // No tip may call out; if one does, the stand-in answers so a late call cannot crash the check.
-    fetch: function () { return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } }); } };
+    sessionStorage: { getItem: function () { return null; }, setItem: function () {} }, console: console };
   sandbox.window = sandbox;
   const btn = new page.El("button");
   btn.setAttribute("class", "aia-tip"); btn.setAttribute("type", "button"); btn.setAttribute("data-aia-tip", id);
@@ -322,8 +209,6 @@ function tipBehavior(tipSrc, id, nowatch) {
   const items = pop.querySelectorAll("a, button");
   const head = items[0], tail = items[items.length - 1];
   out.labels = items.map(function (i) { return i.textContent; });
-  out.title = pop.querySelector("h3") ? pop.querySelector("h3").textContent : "";
-  out.body = pop.querySelector("p") ? pop.querySelector("p").textContent : "";
   out.focusIn = doc.activeElement === head;
   out.expanded = btn.getAttribute("aria-expanded");
   tail.focus(); key("Tab", false); out.tabWraps = doc.activeElement === head;
@@ -749,7 +634,7 @@ function rules(files, sink) {
   ok(/location\.href = askHref\(id\)/.test(tipSrc), "Ask AIA still opens Help chat", sink);
   // Behavior, in a stand-in page: one mapped tip per topic, and one tip with no page.
   const unmapped = info ? info.ids.filter(function (id) { return !MAP[id]; })[0] : "";
-  ["drop-kind", "drop-photo", "more-create", "yes-stop-kill", "desk-code", "draft-pack", unmapped].forEach(function (id) {
+  ["drop-kind", "drop-photo", "more-create", "yes-stop-kill", "desk-code", unmapped].forEach(function (id) {
     let b = null;
     try { b = tipBehavior(tipSrc, id); } catch (e) { b = { error: e.message }; }
     const topic = MAP[id];
@@ -759,9 +644,6 @@ function rules(files, sink) {
     ok(b.shiftTabWraps === true, "tip " + id + ": Shift+Tab on the first action goes to the last", sink);
     ok(b.escapeCloses === true && b.escapeFocus === true && b.escapeExpanded === "false", "tip " + id + ": Escape closes and gives focus back to the ? button", sink);
     ok(b.gotCloses === true && b.gotFocus === true, "tip " + id + ": Got it closes and gives focus back to the ? button", sink);
-    if (id === "draft-pack") {
-      ok(b.title === PACK_TIP.title && b.body === PACK_TIP.body, "the Draft a pack tip says the approved title and words", sink);
-    }
     if (topic) {
       ok(JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", WATCH_LABEL, "Got it"]), "tip " + id + ": actions are Ask AIA, Watch how, Got it", sink);
       ok(!!b.watch && b.watch.href === "/watch/" + topic, "tip " + id + ": Watch how goes to exactly /watch/" + topic, sink);
@@ -770,21 +652,6 @@ function rules(files, sink) {
       ok(JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", "Got it"]) && b.watch === null, "tip " + id + " (no page): no Watch how link", sink);
     }
   });
-  const csp = files["create-speak-pack.js"] || "";
-  ok(csp.indexOf('make("button", "aia-tip", "", "?")') > 0 && csp.indexOf('setAttribute("data-aia-tip", "draft-pack")') > 0 && csp.indexOf('setAttribute("aria-label", "' + PACK_TIP.label + '")') > 0, "Create puts a ? named More about Draft a pack next to Draft a pack", sink);
-  ok(csp.indexOf("row.appendChild(packTip)") > csp.indexOf("row.appendChild(packBtn)") && csp.indexOf("row.appendChild(packBtn)") > 0, "the ? sits right after the Draft a pack button", sink);
-  ok(/tipLib\.paint\(\)/.test(csp) && /paint: paintTips/.test(tipSrc), "the ? gets the same icon as every other tip", sink);
-  // Tapping the ? next to Draft a pack only opens the tip: no request, no draft.
-  ok((csp.match(/addEventListener\("click", draftPack\)/g) || []).length === 1 && /packBtn\.addEventListener\("click", draftPack\)/.test(csp) && !/packTip\.(addEventListener|onclick)/.test(csp), "only Draft a pack itself runs a draft; the ? has no draft action", sink);
-  ok(/row\.appendChild\(packTip\)/.test(csp) && !/packBtn\.appendChild\(packTip\)/.test(csp), "the ? is beside Draft a pack, not inside it", sink);
-  let ctl = null, tap = null;
-  try { ctl = packTipTap(tipSrc, csp, "pack"); tap = packTipTap(tipSrc, csp, "tip"); } catch (e) { ctl = { error: e.message }; tap = { error: e.message }; }
-  ok(ctl.found === true && ctl.requests >= 1 && ctl.reviewHidden === false, "stand-in Create: tapping Draft a pack itself does start a draft (the check can see one)", sink);
-  ok(tap.found === true && tap.reviewHiddenAtStart === true && tap.popup === true, "stand-in Create: tapping the ? opens its tip", sink);
-  ok(tap.requests === 0 && tap.counts && tap.counts.fetch === 0 && tap.counts.xhr === 0 && tap.counts.beacon === 0, "stand-in Create: tapping the ? makes no request", sink);
-  ok(tap.reviewHidden === true && tap.packBtnFree === true && tap.href === "", "stand-in Create: tapping the ? starts no draft and goes nowhere", sink);
-  ok(tap.drained === true && ctl.drained === true, "stand-in Create: everything put off to later runs out (within 200 rounds, intervals for 50 ticks)", sink);
-  ok(tap.errors && tap.errors.length === 0 && ctl.errors && ctl.errors.length === 0, "stand-in Create: nothing put off to later (timers, frames, idle, messages) throws" + (tap.errors && tap.errors.length ? ": " + tap.errors[0] : ""), sink);
   const rec = files["scripts/watch/record.js"] || "";
   ok(/serviceWorkers: "block"/.test(rec), "the recorder blocks service workers, so no request skips the guard", sink);
   const readBlock = rec.indexOf('if (m === "GET" || m === "HEAD" || m === "OPTIONS") {');
@@ -956,7 +823,7 @@ function rules(files, sink) {
 function realFiles() {
   const files = {};
   Object.keys(PAGES).forEach(function (slug) { files["watch/" + slug + ".html"] = read("watch/" + slug + ".html"); });
-  ["aia-tip.js", "theme.css", "vercel.json", ".vercelignore", "package.json", "help.html", "create-speak-pack.js"].forEach(function (n) { files[n] = read(n); });
+  ["aia-tip.js", "theme.css", "vercel.json", ".vercelignore", "package.json", "help.html"].forEach(function (n) { files[n] = read(n); });
   files["api-list"] = fs.readdirSync(path.join(root, "api")).join("\n");
   files["scripts/watch/record.js"] = read("scripts/watch/record.js");
   WATCH_SRC.forEach(function (n) { files["scripts/watch/" + n] = read("scripts/watch/" + n); });
@@ -990,47 +857,6 @@ function swap(name, from, to) {
   };
 }
 const MUTANTS = [
-  ["the ? also runs Draft a pack", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", draftPack);")],
-  ["the ? sits inside the Draft a pack button", swap("create-speak-pack.js", "row.appendChild(packTip);", "packBtn.appendChild(packTip);")],
-  ["tapping any ? makes a request", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); fetch(\"/api/jobs\");")],
-  ["the ? puts off a request with a promise", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); Promise.resolve().then(function () { fetch(\"/api/desks\"); });")],
-  ["the ? puts off a request with a timer", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); setTimeout(function () { fetch(\"/api/desks\"); }, 0);")],
-  ["the ? starts Draft a pack a moment later (promise)", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { Promise.resolve().then(draftPack); });")],
-  ["the ? starts Draft a pack a moment later (timer)", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(draftPack, 0); });")],
-  ["a delegated click starts Draft a pack later", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); Promise.resolve().then(function () { var b = document.getElementById(\"cs-draft-pack\"); if (b && id === \"draft-pack\") b.listeners.click.forEach(function (fn) { fn({}); }); });")],
-  ["V13 the ? clicks Draft a pack 100 ms later (getElementById.click)", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { document.getElementById(\"cs-draft-pack\").click(); }, 100); });")],
-  ["W1 the ? clicks Draft a pack 100 ms later (querySelector.click)", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { document.querySelector(\"#cs-draft-pack\").click(); }, 100); });")],
-  ["W7 the ? sends Draft a pack a click event 100 ms later", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { document.getElementById(\"cs-draft-pack\").dispatchEvent(new Event(\"click\")); }, 100); });")],
-  ["the ? sends a mouse click event later", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { packBtn.dispatchEvent(new MouseEvent(\"click\", { bubbles: true })); }, 0); });")],
-  ["the ? clicks Draft a pack on the next animation frame", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestAnimationFrame(function () { packBtn.click(); }); });")],
-  ["the ? clicks Draft a pack when the browser is idle", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestIdleCallback(function () { packBtn.click(); }); });")],
-  ["the ? clicks Draft a pack from a MessageChannel message", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var mc = new MessageChannel(); mc.port1.onmessage = function () { packBtn.click(); }; mc.port2.postMessage(1); });")],
-  ["the ? clicks Draft a pack from an interval", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var iv = setInterval(function () { clearInterval(iv); packBtn.click(); }, 50); });")],
-  ["the ? clicks Draft a pack from an interval that is never cleared", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setInterval(function () { packBtn.click(); }, 50); });")],
-  ["the ? clicks Draft a pack with setImmediate", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setImmediate(function () { packBtn.click(); }); });")],
-  ["the ? clicks Draft a pack on nextTick", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { process.nextTick(function () { packBtn.click(); }); });")],
-  ["the ? clicks Draft a pack from nested timers", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { setTimeout(function () { setTimeout(function () { packBtn.click(); }, 0); }, 0); }, 0); });")],
-  ["a timer put off by the ? throws", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { throw new Error(\"later\"); }, 0); });")],
-  ["a frame put off by the ? throws", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestAnimationFrame(function () { throw new Error(\"later\"); }); });")],
-  ["an interval put off by the ? throws", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setInterval(function () { throw new Error(\"later\"); }, 10); });")],
-  ["a message put off by the ? throws", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var mc2 = new MessageChannel(); mc2.port1.onmessage = function () { throw new Error(\"later\"); }; mc2.port2.postMessage(1); });")],
-  ["the ? makes a request from a frame", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestAnimationFrame(function () { fetch(\"/api/desks\"); }); });")],
-  ["the ? makes a request from a MessageChannel message", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var mc3 = new MessageChannel(); mc3.port1.onmessage = function () { fetch(\"/api/desks\"); }; mc3.port2.postMessage(1); });")],
-  ["the ? makes a request from an interval", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setInterval(function () { fetch(\"/api/desks\"); }, 10); });")],
-  ["X12 a timer that re-arms itself and drafts on run 20", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n12 = 0; (function again() { n12++; if (n12 === 20) { packBtn.click(); return; } setTimeout(again, 0); })(); });")],
-  ["X19 timers nested 14 deep, the last one drafts", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var d19 = 0; (function nest() { d19++; if (d19 === 14) { packBtn.click(); return; } setTimeout(nest, 0); })(); });")],
-  ["X14 an interval that drafts on tick 6", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n14 = 0, iv14 = setInterval(function () { n14++; if (n14 === 6) { clearInterval(iv14); packBtn.click(); } }, 10); });")],
-  ["an interval that drafts on tick 40", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n40 = 0, iv40 = setInterval(function () { n40++; if (n40 === 40) { clearInterval(iv40); packBtn.click(); } }, 10); });")],
-  ["a timer chain that never ends", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { (function forever() { setTimeout(forever, 0); })(); });")],
-  ["promise chain inside timers drafts late", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n7 = 0; (function hop() { n7++; Promise.resolve().then(function () { if (n7 === 30) packBtn.click(); else setTimeout(hop, 0); }); })(); });")],
-  ["Y08 an interval never cleared that drafts on tick 51", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n51 = 0; setInterval(function () { n51++; if (n51 === 51) packBtn.click(); }, 10); });")],
-  ["Y09 an interval never cleared that drafts on tick 60", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n60 = 0; setInterval(function () { n60++; if (n60 === 60) packBtn.click(); }, 10); });")],
-  ["Y10 an interval that drafts once on tick 51 and then clears", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n52 = 0, iv52 = setInterval(function () { n52++; if (n52 === 51) { clearInterval(iv52); packBtn.click(); } }, 10); });")],
-  ["Draft a pack does nothing when tapped", swap("create-speak-pack.js", "packBtn.addEventListener(\"click\", draftPack);", "")],
-  ["the pack tip renamed", swap("create-speak-pack.js", "More about Draft a pack", "More about packs")],
-  ["the pack tip button removed", swap("create-speak-pack.js", "row.appendChild(packTip);", "")],
-  ["the pack tip words changed", swap("aia-tip.js", "Stop clears the draft.\"", "Stop clears it.\"")],
-  ["the pack tip has no Watch how", swap("aia-tip.js", "\"desk-ai\", \"draft-pack\"]", "\"desk-ai\"]")],
   ["M08 Got it gives no focus back", swap("aia-tip.js", "ev.stopPropagation();\n      close(true);", "ev.stopPropagation();\n      close();")],
   ["M09 Tab trap removed", swap("aia-tip.js", "else keep(ev);", "else void 0;")],
   ["M10 Shift+Tab escapes", swap("aia-tip.js", "if (ev.shiftKey && document.activeElement === head) { ev.preventDefault(); tail.focus(); }\n    else if", "if (false) {}\n    else if")],
