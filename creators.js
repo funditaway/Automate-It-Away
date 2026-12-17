@@ -153,6 +153,28 @@
     }
   }
 
+  function copy(v) {
+    return JSON.parse(JSON.stringify(v));
+  }
+
+  function loadedRules(p) {
+    if (!p) return [];
+    if (Array.isArray(p.rules)) return p.rules;
+    if (Array.isArray(p.ruleRows)) return p.ruleRows;
+    return [];
+  }
+
+  // Editing sends every loaded rule back as it was loaded. The one rule box shows
+  // the first rule only: if the creator changed it, only the first rule changes.
+  function editRules(rule) {
+    var rows = copy(loadedRules(loaded));
+    if (!rule || rule === ruleText(loaded)) return rows;
+    var first = rows[0];
+    if (first && typeof first === "object") first.text = rule;
+    else rows[0] = { text: rule };
+    return rows;
+  }
+
   function saveBody() {
     var name = val("name");
     var does = val("does");
@@ -165,14 +187,26 @@
       visibility: share,
       status: share === "private" ? "private" : "listed"
     };
-    if (loaded && loaded.id) body.id = loaded.id;
+    var editing = !!(loaded && loaded.id);
+    if (editing) body.id = loaded.id;
     if (loaded && loaded.aia) body.aia = loaded.aia;
     if (loaded && loaded.ask != null) body.ask = loaded.ask;
-    if (rule) body.rules = [{ text: rule }];
+    if (editing) {
+      var kept = editRules(rule);
+      if (kept.length) body.rules = kept;
+    } else if (rule) body.rules = [{ text: rule }];
     else if (loaded && Array.isArray(loaded.rules)) body.rules = loaded.rules;
     else if (loaded && Array.isArray(loaded.ruleRows)) body.rules = loaded.ruleRows;
     if (loaded && Array.isArray(loaded.aiRows) && loaded.aiRows.length) body.ais = loaded.aiRows;
-    if (loaded && Array.isArray(loaded.workflowRows) && loaded.workflowRows.length) body.workflows = loaded.workflowRows;
+    // Workflows are not resent on edit: the listing shows each workflow twice, and
+    // resending them would fold their rules into the pack rules again.
+    if (!editing && loaded && Array.isArray(loaded.workflowRows) && loaded.workflowRows.length) body.workflows = loaded.workflowRows;
+    if (editing) {
+      if (loaded.queue && typeof loaded.queue === "object") body.queue = copy(loaded.queue);
+      if (typeof loaded.dropHint === "string") body.dropHint = loaded.dropHint;
+      if (loaded.face && typeof loaded.face === "object") body.face = copy(loaded.face);
+      if (Array.isArray(loaded.useCategories)) body.useCategories = copy(loaded.useCategories);
+    }
     return body;
   }
 
