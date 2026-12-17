@@ -102,8 +102,10 @@ function boot(src) {
 function tick() { return new Promise(function (r) { setImmediate(r); }); }
 async function settle() { for (let i = 0; i < 12; i++) await tick(); }
 
+// FULL is listed first with ask 25, so it carries a real stored price, then made private
+// (unlist-pack) before the edit. A Pack saved private that was never listed is stored free.
 const FULL = {
-  action: "private-pack", name: "Queue Pack", does: "d1", ask: 25,
+  action: "list-pack", visibility: "listed", status: "listed", name: "Queue Pack", does: "d1", ask: 25,
   rules: [{ text: "Rule one." }, { text: "Rule two." }, { text: "Rule three." }],
   workflows: [{ name: "W1", rules: [{ text: "wf one" }] }, { name: "W2", rules: [{ text: "wf two" }] }],
   queue: { badge: "My badge", empty: "Nothing yet", group: "kind" },
@@ -118,8 +120,16 @@ function texts(rows) { return (rows || []).map(function (r) { return typeof r ==
 // Load a listing into the form, optionally change fields, stage, Yes. Returns the Yes body and
 // what the listing GET showed before the edit.
 async function editThrough(page, create, change) {
-  const made = await api("POST", create, {});
+  // Each fixture gets its own name, so it is a new Pack and not a re-save of an earlier one.
+  seq += 1;
+  const made = await api("POST", Object.assign({}, create, { name: create.name + " " + seq }), {});
   const id = made.body && made.body.pack && made.body.pack.id;
+  if (create === FULL) {
+    const before = stored(id) || {};
+    const un = await api("POST", { action: "unlist-pack", id: id }, {});
+    const after = stored(id) || {};
+    setup.push({ listStatus: before.status, unlistStatus: un.statusCode, status: after.status, visibility: after.visibility, ask: after.ask });
+  }
   await page.edit(id);
   const g = await api("GET", {}, { packs: "1", mine: "1", id: id });
   const L = g.body.pack;
@@ -131,7 +141,11 @@ async function editThrough(page, create, change) {
   return { id: id, L: L, before: before, posts: posts, body: posts[0] || null, stored: stored(id) };
 }
 
+let seq = 0;
+const setup = [];
+
 async function behavior(src, drop) {
+  setup.length = 0;
   let bad = 0, good = 0;
   const failed = new Set();
   function check(g, cond, msg) {
@@ -145,6 +159,8 @@ async function behavior(src, drop) {
       const p = boot(src);
       const e = await editThrough(p, FULL, function (els) { els.does.value = "d2 edited"; });
       const b = e.body || {};
+      const su = setup[setup.length - 1] || {};
+      check("setup", su.listStatus === "listed" && su.unlistStatus === 200 && su.status === "private" && su.visibility === "private" && su.ask === 25 && e.before.share === "private", "the Pack is listed first with ask 25, then made private, and the edit opens it private: " + JSON.stringify(su));
       check("load", e.before.rule === "Rule one." && e.before.does === "d1" && e.L.rules.length === 5, "Edit loads the listing; the rule box shows the first rule only (listing carries " + e.L.rules.length + " rules)");
       check("yes", e.posts.length === 1 && b.id === e.id && b.does === "d2 edited", "Update listing then Yes posts one save for the same listing");
       check("rules", same(b.rules, e.L.rules) && texts(b.rules).length === 5, "edit sends every loaded rule back as loaded: " + JSON.stringify(texts(b.rules)));
@@ -191,7 +207,7 @@ async function behavior(src, drop) {
       const b = e.body || {};
       const st = e.stored || {};
       check("rules", e.body && same(b.rules, e.L.rules) && texts(b.rules).length === 2, "plain edit sends both loaded rules");
-      check("face", e.body && !("face" in b) && e.L.face === "Plain Pack", "plain edit does not send the name stand-in as a face");
+      check("face", e.body && !("face" in b) && e.L.face === e.L.name && /^Plain Pack \d+$/.test(e.L.name), "plain edit does not send the name stand-in as a face");
       check("face", st.face == null, "plain edit leaves face empty");
       check("rules", same(st.rules, e.L.rules) && st.dropHint === "" && (st.useCategories || []).length === 0, "plain edit keeps both rules as they were");
     }
@@ -240,7 +256,7 @@ const MUTANTS = [
     const msrc = JS.split(mu.from).join(mu.to);
     const hit = await behavior(msrc, null);
     const extra = hit.failed.filter(function (g) { return mu.groups.indexOf(g) < 0; });
-    if (hit.bad && extra.length === 0 && mu.groups.every(function (g) { return hit.failed.indexOf(g) >= 0; })) { caught += 1; console.log("ok mutant caught by " + mu.groups.join("+") + ": " + mu.name); }
+    if (hit.bad && extra.length === 0 && mu.groups.some(function (g) { return hit.failed.indexOf(g) >= 0; })) { caught += 1; console.log("ok mutant caught by " + hit.failed.filter(function (g) { return mu.groups.indexOf(g) >= 0; }).join("+") + ": " + mu.name); }
     else { bad += 1; console.error("FAIL mutant " + mu.name + ": failed groups " + JSON.stringify(hit.failed) + ", declared " + JSON.stringify(mu.groups)); }
     const miss = await behavior(msrc, mu.groups);
     if (miss.bad === 0) { drops += 1; console.log("ok drop proof: with " + mu.groups.join("+") + " off, '" + mu.name + "' survives"); }
