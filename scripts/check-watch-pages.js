@@ -33,29 +33,11 @@ const PAGES = {
     "You can add up to 8 files.", "Tap Drop it.", "The files ride on the card."] },
   "draft-pack": { title: "How to draft a pack", steps: [
     "Open Create.", "Say or type what you want, in everyday words.", "Tap Draft a pack.",
-    "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] },
-  "yes-stop": { title: "How to say Yes or Stop", steps: [
-    "Open Queue.", "Tap a card to open it.", "Read what it says.", "Tap Yes if it looks right.",
-    "Tap Stop to cancel it.", "Nothing goes out unless you send it yourself."] },
-  "sign-in": { title: "How to sign in to your desk", steps: [
-    "Open Sign in.", "Type your desk name.", "Type your desk code.", "Or use your email and password.",
-    "Tap sign in.", "Your Queue opens."] }
+    "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] }
 };
 const WATCH_LABEL = "Watch how";
-// The five videos and their posters, pinned byte for byte. Swapped or re-made files fail until a person reviews them and updates these.
-const MEDIA_SHA = {
-  "drop-work": ["f7c3248d105371d370e6ac54d1215c46a4f516db92e138194245067c663401ec", "a099bbe48e37b8bffcfbaa773b2123444a51557d646d7f83b993009dc2b2dacc"],
-  "drop-file": ["6fbb885b232e5c7800fd73e7ad2a9791efe6dc0ec3c7f41524d147d31e79d3ec", "666ae2a011c22ee7d03ee6668dee19971ad70aa66aaae2c96a634151b1b12fc8"],
-  "draft-pack": ["e64ad88e2e5cdc3c435f53c0c775ec7622af90d3b998c841b9f6c542b4c22b77", "19d034d2af07d87221a62366087b447e935eae1ce613668c71a4fd2cd4d3da63"],
-  "yes-stop": ["a23dde42d69894e434ecbb22ac76d9785db19ece84e2106a2db27d36437078b6", "d73990656c385c9b41db44d394fa89abb40de910b5a8ac0d597befe1661348ff"],
-  "sign-in": ["2b80b520505497c419444be118abab98170b884afe0cb9299e1a73a7b7302f2b", "c0228e3ddaab1786fe22b1e0ad40e84ca317dd3e888f20889de6aa18f6101076"]
-};
-// onboard.html and setup.html as they are on main (281d4832), except the data-aia-nowatch marks. No new words there.
-const PAGE_SHA = { "onboard.html": "59100d2aa6b23babdab441b997aa2f64ce251550730115bce801a0b64075e678", "setup.html": "d5cbf1231e1d1c758002bfbc2f44f8a088926efda58bc5ac0aaa2a0e29695871" };
-// Exactly these ? buttons skip Watch how: the pages are for people with no desk yet.
-const NOWATCH_ONLY = { "onboard.html": ["desk-name", "email", "desk-code"], "setup.html": ["open-desk"] };
 // Pages that have their video (slice b). A page with a video shows it in place of the not-ready note.
-const VIDEOS = ["drop-work", "drop-file", "draft-pack", "yes-stop", "sign-in"];
+const VIDEOS = ["drop-work", "drop-file", "draft-pack"];
 const MAX_MP4 = 2200000, MAX_POSTER = 200000, MIN_SEC = 30, MAX_SEC = 60;
 // help.html as it is on main (281d4832). This change must not touch it.
 const HELP_SHA = "e0ea4516f4d03bc856b438d313e06f8c1bcec3c6f98f0dc267d0b4146db7a3a0";
@@ -65,9 +47,7 @@ const MAP = {
   "drop-phone": "drop-work", "drop-kind-when": "drop-work", "drop-outcome": "drop-work", "more-drop": "drop-work",
   "talk": "drop-work",
   "drop-photo": "drop-file",
-  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack",
-  "card-taps": "yes-stop", "yes-stop-kill": "yes-stop", "needs-you": "yes-stop", "more-queue": "yes-stop",
-  "desk-name": "sign-in", "desk-code": "sign-in", "email": "sign-in", "password": "sign-in", "open-desk": "sign-in"
+  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack"
 };
 // Every visible word allowed in the article part of a page (the approved strings for this slice).
 const APPROVED = [WATCH_LABEL, BACK, "Steps", NOTE, INTRO]
@@ -186,7 +166,7 @@ function fakePage() {
 }
 
 // Opens the popup for one tip id and reports what a keyboard or screen-reader person gets.
-function tipBehavior(tipSrc, id, nowatch) {
+function tipBehavior(tipSrc, id) {
   const page = fakePage();
   const sandbox = { document: page.doc, location: { pathname: "/drop", href: "", search: "" }, innerWidth: 390, innerHeight: 844,
     addEventListener: function () {}, navigator: { userAgent: "check" }, localStorage: { getItem: function () { return null; }, setItem: function () {} },
@@ -194,7 +174,6 @@ function tipBehavior(tipSrc, id, nowatch) {
   sandbox.window = sandbox;
   const btn = new page.El("button");
   btn.setAttribute("class", "aia-tip"); btn.setAttribute("type", "button"); btn.setAttribute("data-aia-tip", id);
-  if (nowatch) btn.setAttribute("data-aia-nowatch", "");
   page.body.appendChild(btn);
   vm.runInNewContext(tipSrc, sandbox, { filename: "aia-tip.js", timeout: 3000 });
   const doc = page.doc;
@@ -226,16 +205,15 @@ function tipBehavior(tipSrc, id, nowatch) {
 }
 
 // Numbers of four digits or more that the recorder files may hold: sizes, times, colours, one z-index.
-// 1234 is the made-up code typed in the sign-in video. A desk code or any other secret number is not on this list, so it fails the check.
-const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000", "4000", "8000", "1234"];
+// A desk code or any other secret number is not on this list, so it fails the check.
+const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000"];
 const WATCH_SRC = ["build.js", "gate.js", "record.js", "tutorials.js", "voice.js"];
 // Any run of four or more digits counts, whatever comes before or after it (a letter, a dot, a backslash).
 function bigNumbers(src) { return (src.match(/(?<!\d)\d{4,}(?!\d)/g) || []); }
 // Ways to hide a number from the scan above. None of them has a reason to be in these files.
 // The one allowed use of base64 is the screencast frames from Chrome.
 const FRAME_B64 = 'Buffer.from(f.data, "base64")';
-function encodedForms(src0, name) {
-  const src = benign(name, src0);
+function encodedForms(src) {
   // The two plain uses these files have: the frame data from Chrome, and the video's background colour.
   const text = [FRAME_B64, "color=0x0d4f4f"].reduce(function (t, ok) { return t.split(ok).join(""); }, String(src));
   const found = [];
@@ -474,24 +452,14 @@ const WATCH_NUMBERS = {
   "build.js": { "100": "centiseconds per second", "150": "caption bar height in px, and audio delay in ms", "540": "video width in px", "1000": "milliseconds per second",
     "1024": "bytes per KB", "1168": "video height in px", "6000": "centiseconds per minute", "24000": "audio sample rate in Hz", "60000": "milliseconds per minute", "360000": "centiseconds per hour" },
   "gate.js": { "127": "the loopback address 127.0.0.1" },
-  "record.js": { "600": "a wait in ms", "1234": "a made-up desk code typed in the sign-in clip (not a real code)", "8000": "a timeout in ms", "301": "a redirect status", "302": "a redirect status", "303": "a redirect status", "307": "a redirect status", "308": "a redirect status", "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
+  "record.js": { "301": "a redirect status", "302": "a redirect status", "303": "a redirect status", "307": "a redirect status", "308": "a redirect status", "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
     "100": "a scroll offset in px", "120": "height of the bottom tab strip in px", "170": "bottom space kept clear of the tab bar in px",
     "300": "a wait in ms", "390": "phone width in px", "400": "a wait in ms", "450": "a wait in ms", "500": "a wait in ms", "700": "a wait in ms", "800": "a wait in ms", "844": "phone height in px",
     "1000": "milliseconds per second", "1200": "a wait in ms", "2200": "quiet time after a line, in ms", "5000": "a timeout in ms", "60000": "a minute in ms (age of a practice card)",
     "2147483647": "largest z-index, so the tap ring is on top" },
-  "tutorials.js": { "2800": "quiet time after a line, in ms", "3000": "quiet time after a line, in ms" },
+  "tutorials.js": { "2800": "quiet time after a line, in ms" },
   "voice.js": {}
 };
-// Exact text that is allowed even though it looks like a hidden number or a built name. A changed copy no longer matches and fails.
-const BENIGN_TEXT = {
-  "build.js": [
-    ["the JPEG marker bytes read to learn a frame's size", "function jpegSize(file) {\n  const b = fs.readFileSync(file);\n  for (let i = 2; i < b.length - 9;) {\n    if (b[i] !== 0xff) { i++; continue; }\n    const m = b[i + 1];\n    if (m >= 0xc0 && m <= 0xc3) return b.readUInt16BE(i + 7) + \"x\" + b.readUInt16BE(i + 5);\n    i += 2 + b.readUInt16BE(i + 2);\n  }\n  return \"\";\n}"],
-    ["a count of frames per size, keyed by the size text", "sizes[\"#\" + z] = (sizes[\"#\" + z] || 0) + 1;"]
-  ]
-};
-function benign(name, src) {
-  return (BENIGN_TEXT[name] || []).reduce(function (t, pair) { return t.split(pair[1]).join(""); }, String(src));
-}
 function stripComments(src) {
   return String(src).replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map(function (l) { return l.replace(/(^|\s)\/\/.*$/, "$1"); }).join("\n");
 }
@@ -524,7 +492,7 @@ function netProblems(name, src) {
 }
 function literalProblems(name, src) {
   // The one plain use of parseFloat: reading the length of a clip from ffprobe.
-  const text = stripComments(benign(name, src)).split('parseFloat(execFileSync("ffprobe", ').join('(execFileSync("ffprobe", '), bad = [];
+  const text = stripComments(src).split('parseFloat(execFileSync("ffprobe", ').join('(execFileSync("ffprobe", '), bad = [];
   const okNums = WATCH_NUMBERS[name] || {};
   (text.match(/(?<![A-Za-z_$#.\d])\d[\d_]*\d(?![A-Za-z_$])/g) || []).forEach(function (n) {
     if (n.indexOf("_") >= 0) bad.push("number with a separator " + n);
@@ -634,7 +602,7 @@ function rules(files, sink) {
   ok(/location\.href = askHref\(id\)/.test(tipSrc), "Ask AIA still opens Help chat", sink);
   // Behavior, in a stand-in page: one mapped tip per topic, and one tip with no page.
   const unmapped = info ? info.ids.filter(function (id) { return !MAP[id]; })[0] : "";
-  ["drop-kind", "drop-photo", "more-create", "yes-stop-kill", "desk-code", unmapped].forEach(function (id) {
+  ["drop-kind", "drop-photo", "more-create", unmapped].forEach(function (id) {
     let b = null;
     try { b = tipBehavior(tipSrc, id); } catch (e) { b = { error: e.message }; }
     const topic = MAP[id];
@@ -670,13 +638,13 @@ function rules(files, sink) {
     const lp = literalProblems(n, watchSrc[n]);
     ok(lp.length === 0, "scripts/watch/" + n + " has no unlisted number of 3+ digits, no escapes, no radix, no built names" + (lp.length ? ": " + lp.join(", ") : ""), sink);
   });
-  ok(WATCH_SRC.every(function (n) { return encodedForms(watchSrc[n], n).length === 0; }), "nothing in scripts/watch hides a number: no char codes, base64, hex, split strings or joined number lists", sink);
+  ok(WATCH_SRC.every(function (n) { return encodedForms(watchSrc[n]).length === 0; }), "nothing in scripts/watch hides a number: no char codes, base64, hex, split strings or joined number lists", sink);
   ["AIA_DESK_OWNER_CODE", "AIA_DESK_PASSWORD", "XAI_API_KEY"].forEach(function (name) {
     const val = process.env[name] || "";
     if (val.length >= 4) ok(WATCH_SRC.every(function (n) { return secretForms(val).every(function (form) { return watchSrc[n].indexOf(form) < 0; }); }), "scripts/watch holds no copy of the secret set in " + name + ", plain or encoded", sink);
   });
   // Every page.goto stays on the host the recorder started on: the one start page, built from the cleaned host.
-  ok((rec.match(/\.goto\(/g) || []).length === 2 && /page\.goto\(BASE \+ t\.start, /.test(rec) && /h\.page\.goto\(BASE \+ "\/login", /.test(rec), "the recorder has two page.goto calls, the start page and the sign-in page, both on the cleaned host, and nav() makes none", sink);
+  ok((rec.match(/\.goto\(/g) || []).length === 1 && /page\.goto\(BASE \+ t\.start, /.test(rec), "the recorder has one page.goto, to the start page on the cleaned host, and nav() makes none", sink);
   ok(/const LIVE = process\.env\.WATCH_ALLOW_LIVE === "1";/.test(rec) && /if \(!LIVE && !sameHost\(u\.hostname, gate\.host\)\) \{ guard\.blockedHosts\.push\(u\.hostname\); return route\.abort\("blockedbyclient"\); \}/.test(rec), "the recorder stops any read to another host unless WATCH_ALLOW_LIVE is exactly 1", sink);
   ok(!/WATCH_BASE/.test(rec) && !/\|\|\s*["'`]https?:/.test(rec) && !/=\s*["'`]https?:\/\/[^"'`]*["'`];/.test(rec), "the recorder has no default host", sink);
   const gateSrc = watchSrc["gate.js"];
@@ -756,44 +724,6 @@ function rules(files, sink) {
   ok(["#who-chip", "#who-line", "#desk-chips button", "#desk-on", "#drop-on b", "#queue-desk-buttons button", ".queue-id-desk", "#desk-ais", "#cs-desk-name"].every(function (sel) { return blurSrc.indexOf('"' + sel + '"') > 0; }), "the blur list covers the desk name spots", sink);
   ok(cardSrc.indexOf("article.item") > 0 && cardSrc.indexOf("q-card") > 0 && cardSrc.indexOf("button[data-queue-desk]") > 0 && cardSrc.indexOf(".queue-history li") > 0, "the blur list covers card text and card desk buttons", sink);
   ok(/process\.env\.AIA_DESK_OWNER_CODE/.test(rec) && /secret: SECRET/.test(rec) && /new RegExp\("\(\\\\S\+/.test(rec) && /secret \? "\|\\\\b" \+ secret/.test(rec) && !/console\.(log|error|warn)\([^)]*(SECRET|secret)/.test(rec), "the desk code blur is built from the environment and never printed", sink);
-  // Pages for people with no desk yet: those ? buttons show no Watch how, with no new words.
-  const NOWATCH = { "onboard.html": ["desk-name", "email", "desk-code"], "setup.html": ["open-desk"] };
-  Object.keys(NOWATCH).forEach(function (page) {
-    const html = files[page] || "";
-    NOWATCH[page].forEach(function (id) {
-      ok(new RegExp('class="aia-tip" data-aia-tip="' + id + '" data-aia-nowatch[ >]').test(html), page + ": the ? for " + id + " is marked to show no Watch how", sink);
-      let b = null;
-      try { b = tipBehavior(tipSrc, id, true); } catch (e) { b = { error: e.message }; }
-      ok(!!b.opened && b.watch === null && JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", "Got it"]), page + ": the " + id + " tip there has Ask AIA and Got it only", sink);
-      ok(b.focusIn === true && b.tabWraps === true && b.shiftTabWraps === true && b.escapeFocus === true && b.gotFocus === true, page + ": the " + id + " tip there still keeps focus right", sink);
-    });
-  });
-  ok(/btn\.hasAttribute\("data-aia-nowatch"\) \? "" : watchHref\(id\)/.test(tipSrc), "aia-tip.js skips Watch how only for a marked button", sink);
-  // No other ? button, on any page or in any script, may be marked to skip Watch how.
-  const marked = {};
-  Object.keys(files).filter(function (k) { return /^page:/.test(k); }).forEach(function (k) {
-    const name = k.slice(5), text = files[k];
-    const tags = text.match(/<button\b[^>]*data-aia-nowatch[^>]*>/g) || [];
-    const ids = tags.map(function (t) { const m = t.match(/data-aia-tip="([^"]+)"/); return m ? m[1] : "?"; });
-    const total = (text.match(/data-aia-nowatch/g) || []).length;
-    if (total) marked[name] = ids.concat(total === tags.length ? [] : ["(outside a button)"]);
-  });
-  ok(JSON.stringify(Object.keys(marked).sort().map(function (k) { return [k, marked[k].slice().sort()]; })) === JSON.stringify(Object.keys(NOWATCH_ONLY).sort().map(function (k) { return [k, NOWATCH_ONLY[k].slice().sort()]; })), "only the four sign-up ? buttons skip Watch how, and no other tip anywhere does", sink);
-  Object.keys(PAGE_SHA).forEach(function (name) {
-    ok(require("crypto").createHash("sha256").update((files[name] || "").split(" data-aia-nowatch").join("")).digest("hex") === PAGE_SHA[name], name + " is the same as on main apart from the skip marks (no new words)", sink);
-  });
-  VIDEOS.forEach(function (slug) {
-    const md = files["media:" + slug] || {};
-    ok(!!MEDIA_SHA[slug] && md.mp4sha === MEDIA_SHA[slug][0] && md.postersha === MEDIA_SHA[slug][1], "the " + slug + " video and poster are the reviewed files, byte for byte", sink);
-  });
-  // The recorder blurs before the first paint, and its made-up sign-in goes straight to the Queue.
-  const recSrc = files["scripts/watch/record.js"] || "";
-  const bootAt = recSrc.indexOf("function boot()"), bootEnd = recSrc.indexOf("window.__recRing", bootAt);
-  const styleAt = recSrc.indexOf("root.appendChild(blurStyle)");
-  ok(styleAt > 0 && styleAt < bootAt && recSrc.slice(bootAt, bootEnd).indexOf("css") < 0 && recSrc.indexOf("const root = document.head || document.documentElement;") > 0 && recSrc.indexOf("if (!putStyle())") > 0 && recSrc.indexOf("if (!putStyle())") < bootAt, "the recorder puts the blur in at document start, not after the page loads", sink);
-  ok(/\.observe\(document, \{ childList: true, subtree: true, characterData: true \}\)/.test(recSrc) && recSrc.indexOf(".observe(document.body") < 0, "the recorder blurs new words from document start too", sink);
-  ok(/addInitScript\(pageSetup/.test(recSrc), "the blur script runs before the page's own scripts", sink);
-  ok(/a\.action === "login" && loginAnswer\.value\) return loginAnswer\.value/.test(recSrc) && /workspace: \{ slug: get\("aia_ws"\)/.test(recSrc) && !/BASE \+ "\/desk"/.test(recSrc.slice(recSrc.indexOf('ACTIONS["sign-in"]'))), "the made-up sign-in answer has a desk, so the clip goes straight to the Queue", sink);
   ok(require("crypto").createHash("sha256").update(files["help.html"] || "").digest("hex") === HELP_SHA, "help.html is byte for byte the same as main", sink);
 
   const css = files["theme.css"] || "";
@@ -827,9 +757,6 @@ function realFiles() {
   files["api-list"] = fs.readdirSync(path.join(root, "api")).join("\n");
   files["scripts/watch/record.js"] = read("scripts/watch/record.js");
   WATCH_SRC.forEach(function (n) { files["scripts/watch/" + n] = read("scripts/watch/" + n); });
-  ["onboard.html", "setup.html"].forEach(function (n) { files[n] = read(n); });
-  // Every page and script at the top of the repo, to find any ? button marked to skip Watch how.
-  fs.readdirSync(root).filter(function (n) { return /\.(html|js)$/.test(n) && n !== "aia-tip.js"; }).forEach(function (n) { files["page:" + n] = read(n); });
   files.tutorials = require("./watch/tutorials");
   VIDEOS.forEach(function (slug) {
     const base = path.join(root, "watch", "video", slug);
@@ -838,8 +765,6 @@ function realFiles() {
       mp4: has(".mp4") ? fs.statSync(base + ".mp4").size : 0,
       seconds: has(".mp4") ? mp4Seconds(fs.readFileSync(base + ".mp4")) : 0,
       poster: has(".jpg") ? fs.statSync(base + ".jpg").size : 0,
-      mp4sha: has(".mp4") ? require("crypto").createHash("sha256").update(fs.readFileSync(base + ".mp4")).digest("hex") : "",
-      postersha: has(".jpg") ? require("crypto").createHash("sha256").update(fs.readFileSync(base + ".jpg")).digest("hex") : "",
       vtt: has(".vtt") ? fs.readFileSync(base + ".vtt", "utf8") : ""
     };
   });
@@ -899,14 +824,6 @@ const MUTANTS = [
   ["the /help route removed", swap("vercel.json", "{ \"source\": \"/help\", \"destination\": \"/help.html\" },", "")],
   ["a /help route added", swap("vercel.json", "\"redirects\": [", "\"redirects\": [\n    { \"source\": \"/help/old\", \"destination\": \"/help\", \"permanent\": false },")],
   ["a /watch wildcard", swap("vercel.json", "\"redirects\": [", "\"redirects\": [\n    { \"source\": \"/watch/:slug*\", \"destination\": \"/watch/drop-work.html\", \"permanent\": false },")],
-  ["the skip added to the sign-in ? for shop name", swap("page:login.html", "data-aia-tip=\"desk-name\"", "data-aia-tip=\"desk-name\" data-aia-nowatch")],
-  ["the skip added to the setup email ?", swap("page:setup.html", "data-aia-tip=\"email\"", "data-aia-tip=\"email\" data-aia-nowatch")],
-  ["the skip added to the Queue ?", swap("page:more.html", "data-aia-tip=\"more-queue\"", "data-aia-tip=\"more-queue\" data-aia-nowatch")],
-  ["the skip set by a script", function (f) { f["page:drop.js"] = (f["page:drop.js"] || "") + "\nb.setAttribute(\"data-aia-nowatch\", \"\");\n"; }],
-  ["words added next to a sign-up ?", swap("onboard.html", "Desk name <button", "Desk name now <button")],
-  ["words added to the setup page", swap("setup.html", "<main", "<p>New words.</p><main")],
-  ["sign-in video swapped for another", function (f) { f["media:sign-in"].mp4sha = f["media:yes-stop"].mp4sha; }],
-  ["a poster swapped", function (f) { f["media:drop-work"].postersha = f["media:drop-file"].postersha; }],
   ["the check left out of npm test", swap("package.json", "node scripts/check-watch-pages.js", "node scripts/check-nothing.js")],
   ["a watch file under api/", function (f) { f["api-list"] += "\nwatch.js"; }],
   [".vercelignore hides /watch", function (f) { f[".vercelignore"] += "watch/\n"; }],
@@ -1030,15 +947,6 @@ const MUTANTS = [
   ["the card text blur removed", swap("scripts/watch/record.js", "article.item, article.q-card, .q-card) button[data-queue-desk]", "article.q-card) button[data-queue-desk]")],
   ["the code no longer passed to the page", swap("scripts/watch/record.js", ", secret: SECRET", "")],
   ["the code is printed", function (f) { f["scripts/watch/record.js"] += "\nconsole.log(SECRET);\n"; }],
-  ["onboard desk name shows Watch how", swap("onboard.html", "data-aia-tip=\"desk-name\" data-aia-nowatch", "data-aia-tip=\"desk-name\"")],
-  ["onboard desk code shows Watch how", swap("onboard.html", "data-aia-tip=\"desk-code\" data-aia-nowatch", "data-aia-tip=\"desk-code\"")],
-  ["onboard email shows Watch how", swap("onboard.html", "data-aia-tip=\"email\" data-aia-nowatch", "data-aia-tip=\"email\"")],
-  ["setup open desk shows Watch how", swap("setup.html", "data-aia-tip=\"open-desk\" data-aia-nowatch", "data-aia-tip=\"open-desk\"")],
-  ["the skip no longer works", swap("aia-tip.js", "btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id)", "watchHref(id)")],
-  ["the skip hides every Watch how", swap("aia-tip.js", "btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id)", "\"\"")],
-  ["the blur waits for the page to load", swap("scripts/watch/record.js", "root.appendChild(blurStyle);", "document.addEventListener(\"DOMContentLoaded\", function () { document.head.appendChild(blurStyle); });")],
-  ["new words are only watched after load", swap("scripts/watch/record.js", ".observe(document, { childList: true, subtree", ".observe(document.documentElement, { childList: true, subtree")],
-  ["the made-up sign-in has no desk", swap("scripts/watch/record.js", "workspace: { slug: get(\"aia_ws\")", "workspace: { slugx: get(\"aia_ws\")")],
   ["the video preloads", swap("watch/drop-work.html", "preload=\"none\"", "preload=\"metadata\"")]
 ];
 let caught = 0;

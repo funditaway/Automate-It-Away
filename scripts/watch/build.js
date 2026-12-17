@@ -53,28 +53,6 @@ lines.forEach(function (text, i) { vtt.push(String(i + 1), vttTime(starts[i]) + 
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, slug + ".vtt"), vtt.join("\n"));
 
-// Every frame must be the same size, or ffmpeg stalls on the concat list. Resize any odd one out.
-function jpegSize(file) {
-  const b = fs.readFileSync(file);
-  for (let i = 2; i < b.length - 9;) {
-    if (b[i] !== 0xff) { i++; continue; }
-    const m = b[i + 1];
-    if (m >= 0xc0 && m <= 0xc3) return b.readUInt16BE(i + 7) + "x" + b.readUInt16BE(i + 5);
-    i += 2 + b.readUInt16BE(i + 2);
-  }
-  return "";
-}
-const frameFiles = fs.readFileSync(timing.raw, "utf8").split("\n").filter(function (l) { return l.indexOf("file '") === 0; }).map(function (l) { return l.slice(6, -1); });
-const sizes = {};
-frameFiles.forEach(function (f) { const z = jpegSize(f); sizes[f] = z; sizes["#" + z] = (sizes["#" + z] || 0) + 1; });
-const common = Object.keys(sizes).filter(function (k) { return k[0] === "#"; }).sort(function (a, b) { return sizes[b] - sizes[a]; })[0].slice(1);
-frameFiles.forEach(function (f) {
-  if (sizes[f] === common) return;
-  const tmp = f + ".fix.jpg";
-  execFileSync("ffmpeg", ["-y", "-v", "error", "-i", f, "-vf", "scale=" + common.replace("x", ":"), "-q:v", "2", tmp]);
-  fs.renameSync(tmp, f);
-});
-
 const args = ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", timing.raw];
 voice.forEach(function (v) { args.push("-i", v.file); });
 const fv = "[0:v]fps=24,trim=0:" + timing.end + ",setpts=PTS-STARTPTS,scale=" + VW + ":" + VH + ":flags=lanczos,pad=" + VW + ":" + TH + ":0:0:color=0x0d4f4f,subtitles=" + assFile + "[v]";

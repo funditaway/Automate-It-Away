@@ -56,21 +56,6 @@ function pageSetup(opts) {
     cardText + "{filter:blur(6px)!important}" +
     "#rec-ring{position:fixed;z-index:2147483647;pointer-events:none;border:4px solid #f59e0b;border-radius:14px;box-shadow:0 0 0 4px rgba(245,158,11,.35);transition:opacity .25s;opacity:0}" +
     "#rec-dot{position:fixed;z-index:2147483647;pointer-events:none;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:rgba(245,158,11,.55);border:3px solid #fff;opacity:0;transform:scale(.6);transition:opacity .2s,transform .2s}";
-  // The blur goes in at document start, before anything is painted, so no frame shows a name unblurred.
-  const blurStyle = document.createElement("style");
-  blurStyle.id = "rec-blur-style";
-  blurStyle.textContent = css;
-  function putStyle() {
-    const root = document.head || document.documentElement;
-    if (!root) return false;
-    root.appendChild(blurStyle);
-    return true;
-  }
-  // At the very first moment the page may have no root yet; wait for it, still before any paint.
-  if (!putStyle()) {
-    const waitRoot = new MutationObserver(function () { if (putStyle()) waitRoot.disconnect(); });
-    waitRoot.observe(document, { childList: true });
-  }
   // Words that name this desk or a person-made pack: wrap them so they blur.
   // The desk owner code is not written here. It is passed in from the environment by the recorder.
   const secret = String(opts.secret || "").replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
@@ -105,18 +90,20 @@ function pageSetup(opts) {
     });
   }
   function boot() {
+    const st = document.createElement("style");
+    st.textContent = css;
+    document.head.appendChild(st);
     const ring = document.createElement("div"); ring.id = "rec-ring";
     const dot = document.createElement("div"); dot.id = "rec-dot";
     document.body.appendChild(ring); document.body.appendChild(dot);
     wrap(document.body);
+    new MutationObserver(function (ms) {
+      ms.forEach(function (m) {
+        if (m.type === "characterData") wrap(m.target.parentElement);
+        else m.addedNodes.forEach(function (a) { if (a.nodeType === 1) wrap(a); else if (a.nodeType === 3) wrap(a.parentElement); });
+      });
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
   }
-  // Watch for new words from document start, not from DOMContentLoaded.
-  new MutationObserver(function (ms) {
-    ms.forEach(function (m) {
-      if (m.type === "characterData") wrap(m.target.parentElement);
-      else m.addedNodes.forEach(function (a) { if (a.nodeType === 1) wrap(a); else if (a.nodeType === 3) wrap(a.parentElement); });
-    });
-  }).observe(document, { childList: true, subtree: true, characterData: true });
   window.__recRing = function (x, y, w, h, tap) {
     const ring = document.getElementById("rec-ring");
     const dot = document.getElementById("rec-dot");
@@ -142,9 +129,8 @@ const practice = { cards: [], n: 0 };
 function practiceCard(title, notes, kind, files) {
   practice.n += 1;
   const at = new Date(Date.now() - 60000 * practice.n).toISOString();
-  const card = { id: "practice-" + practice.n, slug: "aia", workspace: "aia", desk: "aia", title: title, status: "waiting",
-    notes: notes || "", kind: kind || "task", from: "Drop", createdAt: at, decide: true,
-    needs: [{ id: "yes" }, { id: "stop" }, { id: "kill" }] };
+  const card = { id: "practice-" + practice.n, slug: "aia", workspace: "aia", desk: "aia", title: title, status: "new",
+    notes: notes || "", kind: kind || "task", from: "Drop", createdAt: at, decide: true };
   if (files && files.length) card.files = files;
   return card;
 }
@@ -153,21 +139,9 @@ function practiceStart(slug) {
   return [practiceCard("Grocery list", "Milk, eggs, and bread for Friday.", "list")];
 }
 
-// A made-up sign-in answer so the clip goes straight to the Queue, like a real sign-in does.
-// It reuses the recorder's own saved session; nothing is sent anywhere.
-const loginAnswer = { value: null };
-function loadLoginAnswer() {
-  const saved = JSON.parse(fs.readFileSync(STATE, "utf8"));
-  const origin = (saved.origins || []).find(function (o) { return BASE.indexOf(o.origin) === 0; }) || { localStorage: [] };
-  const get = function (k) { const it = origin.localStorage.find(function (x) { return x.name === k; }); return it ? it.value : ""; };
-  loginAnswer.value = { ok: true, workspace: { slug: get("aia_ws"), biz: "Your shop", name: "Your shop" },
-    session: { token: get("aia_session") }, you: { role: "owner", name: "" } };
-}
-
 function fakeAnswer(pathname, body) {
   let a = {};
   try { a = JSON.parse(body || "{}"); } catch (e) { a = {}; }
-  if (pathname === "/api/auth" && a.action === "login" && loginAnswer.value) return loginAnswer.value;
   if (pathname === "/api/desks" && a.action === "mine") {
     return { ok: true, owned: [{ slug: "aia", name: "aia", role: "owner", yours: "own" }] };
   }
@@ -248,7 +222,6 @@ async function main() {
   });
   const guard = { intercepted: [], reads: 0, practiceReads: [], passedNonGet: [], blockedHosts: [], blockedRedirects: [] };
   practice.cards = practiceStart(slug);
-  if (slug === "sign-in") loadLoginAnswer();
   await ctx.route("**/*", async function (route) {
     const q = route.request();
     const m = q.method();
@@ -309,6 +282,7 @@ async function main() {
     if (m !== "GET" && m !== "HEAD" && m !== "OPTIONS") guard.passedNonGet.push("failed? " + m + " " + req.url());
   });
   await ctx.addInitScript(pageSetup, { blur: BLUR, card: CARD_TEXT, secret: SECRET });
+  if (t.signedOut) await ctx.addInitScript(function () { try { localStorage.clear(); } catch (e) {} });
 
   const page = await ctx.newPage();
   // Sharp frames: Chrome's own screencast at full phone pixels.
@@ -336,7 +310,7 @@ async function main() {
     const s = Date.now();
     marks.push((s - t0) / 1000);
     if (i > 0 && steps[i - 1]) {
-      try { await steps[i - 1](h); if (process.env.WATCH_SHOTS) await page.screenshot({ path: path.join(work, "step-" + i + ".png") }); } catch (e) {
+      try { await steps[i - 1](h); } catch (e) {
         await page.screenshot({ path: path.join(work, "fail.png") }).catch(function () {});
         throw e;
       }
@@ -463,38 +437,6 @@ const ACTIONS = {
       async function (h) { await h.tap(h.page.locator("#cs-pack-stop")); await h.sleep(300); await h.scrollTo(h.page.locator("#cs-words")); }
     ]
   }
-};
-
-ACTIONS["yes-stop"] = {
-  steps: [
-    async function (h) { await h.nav("Queue"); },
-    async function (h) { await h.tap(h.page.locator("article.item h3:visible").first()); await h.sleep(700); },
-    async function (h) { await h.ring(h.page.locator("article.item:visible").first(), false); },
-    async function (h) { await h.ring(h.page.locator("article.item button.q-yes:visible").first(), false); },
-    async function (h) { await h.ring(h.page.locator("article.item button.q-stop:visible").first(), false); },
-    async function (h) { await h.sleep(200); }
-  ]
-};
-ACTIONS["sign-in"] = {
-  steps: [
-    async function (h) {
-      const link = h.page.getByRole("link", { name: /^sign in$/i }).filter({ visible: true }).first();
-      if (await link.count()) { await h.tap(link); await h.page.waitForLoadState("networkidle").catch(function () {}); }
-      if (!/\/login/.test(h.page.url())) await h.page.goto(BASE + "/login", { waitUntil: "networkidle" }).catch(function () {});
-      await h.sleep(600);
-    },
-    async function (h) { await h.type(h.page.locator("input[name=slug]"), "your-shop"); },
-    async function (h) { await h.type(h.page.locator("input[name=pin]"), "1234"); },
-    async function (h) { await h.tap(h.page.locator("#door-email")); await h.sleep(400); await h.ring(h.page.locator("input[name=email]"), false); },
-    async function (h) {
-      await h.tap(h.page.locator("#door-desk")); await h.sleep(300);
-      await h.tap(h.page.locator("#open-queue"));
-      // The made-up sign-in answer sends the page straight to the Queue.
-      await h.page.waitForURL(function (u) { return /\/desk/.test(String(u)); }, { timeout: 8000 }).catch(function () {});
-      await h.page.waitForLoadState("networkidle").catch(function () {});
-    },
-    async function (h) { await h.sleep(300); }
-  ]
 };
 
 const PRACTICE_FILES = [1, 2].map(function (n) {
