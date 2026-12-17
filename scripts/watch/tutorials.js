@@ -41,5 +41,32 @@ module.exports = {
       "Tap Yes to save it on this desk.",
       "Tap Stop to clear the draft and keep your words."
     ]
+  },
+  "yes-stop": {
+    title: "How to say Yes or Stop",
+    gap: 2800,
+    start: "/drop",
+    steps: [
+      "Open Queue.",
+      "Tap a card to open it.",
+      "Read what it says.",
+      "Tap Yes if it looks right.",
+      "Tap Stop to cancel it.",
+      "Nothing goes out unless you send it yourself."
+    ]
+  },
+  "sign-in": {
+    title: "How to sign in to your desk",
+    gap: 3000,
+    start: "/",
+    signedOut: true,
+    steps: [
+      "Open Sign in.",
+      "Type your desk name.",
+      "Type your desk code.",
+      "Or use your email and password.",
+      "Tap sign in.",
+      "Your Queue opens."
+    ]
   }
 };
