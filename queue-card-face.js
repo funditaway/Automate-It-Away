@@ -224,7 +224,12 @@
     for (var i = 0; i < kids.length; i++) {
       if (kids[i] && kids[i].getAttribute && kids[i].getAttribute("data-queue-next") === "1") next = kids[i];
     }
-    if (next) card.insertBefore(box, next.nextSibling || null);
+    var ctl = null;
+    for (var j = 0; j < kids.length; j++) {
+      if (kids[j] && kids[j].getAttribute && kids[j].getAttribute("data-queue-controls") !== null) ctl = kids[j];
+    }
+    if (ctl) card.insertBefore(box, ctl.nextSibling || null);
+    else if (next) card.insertBefore(box, next.nextSibling || null);
     else card.appendChild(box);
   }
   function setNote(box, text) {

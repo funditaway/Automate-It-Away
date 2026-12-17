@@ -1923,25 +1923,28 @@ const TOL = 8;
 const VPS = { phone: { w: 390, h: 844 }, desktop: { w: 1280, h: 800 } };
 // Known-red baseline: rows that fail today on main and are pinned as failing.
 // Queue: phone Yes/Stop/Kill sit at ~906, under the ~774 fold (stacked desk picker + sticky Refresh).
-// Faces (#629): the face box (with or without its iframe) is put above .queue-controls, so Yes/Stop/Kill
-// move down and are no longer above and outside the face, nor in the same spot as on plain cards.
+// Faces (Dig 1b): the face box sits after .queue-controls, so the face rows must PASS: Yes/Stop/Kill
+// above and outside the face, at the same offset in the card as on plain cards.
 const KNOWN_RED = [
-  "Q phone Yes, 3 cards", "Q phone Stop, 3 cards", "Q phone Kill, 3 cards", "Q phone Yes, 12 cards",
-  "Face card with iframe, phone", "Face card with iframe, desktop", "Face card without iframe, phone", "Face card without iframe, desktop"
+  "Q phone Yes, 3 cards", "Q phone Stop, 3 cards", "Q phone Kill, 3 cards", "Q phone Yes, 12 cards"
 ];
 const TODO_ROWS = ["Q phone #drop-go", "Q desktop #drop-go", "History phone search", "History desktop search"];
 // Pinned positions for TODO rows (oracle values on main). A TODO row that comes into reach is a flip.
-const TODO_PIN = { "Q desktop #drop-go": 1720, "History phone search": 1109, "History desktop search": 805 };
+// Probe note (c): the History pins are the node model's own tops (1102.4 phone, 798.8 desktop), so the
+// +/-8 tolerance is centred on what the check measures. Chrome shows 1109.2 / 804.6, within 8 of these.
+// The old pins were the Chrome values (1109 / 805), which left only about 1.2px before a false alarm.
+const TODO_PIN = { "Q desktop #drop-go": 1720, "History phone search": 1102.4, "History desktop search": 798.8 };
 
 // Pinned Yes tops for the known-red Queue phone rows (Chrome oracle on main 7facca94). A known-red
 // row that stays failing but moves by more than TOL is reported as a problem (RED-MOVED).
 const RED_PIN = { "Q phone Yes, 3 cards": 906, "Q phone Stop, 3 cards": 906, "Q phone Kill, 3 cards": 906, "Q phone Yes, 12 cards": 906 };
-// Pinned face rows: Yes top, and the face box top..bottom (Chrome oracle on main 7facca94).
+// Pinned face rows (Dig 1b, face after .queue-controls): Yes top, and the face box top..bottom.
+// Checked on every face row, passing or failing, so a face that grows or moves is reported.
 const FACE_PIN = {
-  "Face card with iframe, phone": [1377.1, 906.1, 1368.6],
-  "Face card without iframe, phone": [2336.8, 2287.8, 2328.3],
-  "Face card with iframe, desktop": [923.3, 504.2, 914.7],
-  "Face card without iframe, desktop": [1819, 1769.9, 1810.4]
+  "Face card with iframe, phone": [906.1, 958.1, 1420.6],
+  "Face card without iframe, phone": [2287.8, 2339.8, 2380.3],
+  "Face card with iframe, desktop": [504.2, 556.2, 966.7],
+  "Face card without iframe, desktop": [1769.9, 1821.9, 1862.4]
 };
 // Faces are lazy: at scroll 0 only the first card's frame is mounted; after scrolling down the
 // third card's frame mounts too. Pin which face cards carry an iframe at scroll 0 and at the bottom.
@@ -1951,6 +1954,7 @@ const FACE_IFRAMES_BOTTOM = [true, true];
 // phone, 3 cards: Chrome oracle 2227.
 const DROP_GO_HIDDEN_PIN = { "Q phone #drop-go": 2227 };
 
+let foldMissing = [];
 const layoutCache = new Map();
 async function layoutOf(pg, vn, scen) {
   const key = pg + "|" + vn + "|" + scen;
@@ -2044,6 +2048,7 @@ async function tapsFor(which) {
 
 async function runRows() {
   const rows = [];
+  foldMissing = [];
   const add = (name, status, detail) => rows.push({ name, status, detail });
   const src = (f) => { try { return R.readSrc(f); } catch (e) { return ""; } };
   const ql = src("queue-login.js");
@@ -2086,6 +2091,17 @@ async function runRows() {
   const p12 = await layoutOf("desk", "phone", "cards12");
   const pe = await layoutOf("desk", "phone", "empty");
   const q = (L, sel) => measure(L.LX, L.env, firstVisible(L.LX, L.r.doc, sel), "#desk-actions");
+  // Probe note (a): a known-red fold row whose button is missing or not shown must be reported,
+  // not left as an expected FAIL (RED_PIN is skipped when there is no top).
+  // foldMissing is reset at the start of runRows
+  const needButton = (name, L, sel) => {
+    const el = firstVisible(L.LX, L.r.doc, sel);
+    if (!el) foldMissing.push(name + ": " + sel + (L.r.doc.querySelector(sel) ? " is not shown" : " is missing"));
+  };
+  needButton("Q phone Yes, 3 cards", d3p, "[data-queue-yes]");
+  needButton("Q phone Stop, 3 cards", d3p, "[data-queue-stop]");
+  needButton("Q phone Kill, 3 cards", d3p, "[data-queue-kill]");
+  needButton("Q phone Yes, 12 cards", p12, "[data-queue-yes]");
   gate("Q phone Yes, 3 cards", q(d3p, "[data-queue-yes]"), true);
   gate("Q phone Stop, 3 cards", q(d3p, "[data-queue-stop]"), true);
   gate("Q phone Kill, 3 cards", q(d3p, "[data-queue-kill]"), true);
@@ -2104,7 +2120,10 @@ async function runRows() {
       if (!yes || !shown(L.LX, yes)) continue;
       const cb = boxOf(L.LX, card), yb = boxOf(L.LX, yes);
       const st = card.querySelector("[data-queue-stop]"), kl = card.querySelector("[data-queue-kill]");
-      const same = (!st || Math.abs(boxOf(L.LX, st).top - yb.top) <= 1) && (!kl || Math.abs(boxOf(L.LX, kl).top - yb.top) <= 1);
+      // A missing or hidden Stop/Kill is reported, not crashed on (Probe note d).
+      if (!st || !shown(L.LX, st) || !boxOf(L.LX, st)) sameSpot.push("Stop missing or not shown");
+      if (!kl || !shown(L.LX, kl) || !boxOf(L.LX, kl)) sameSpot.push("Kill missing or not shown");
+      const same = (!st || !boxOf(L.LX, st) || Math.abs(boxOf(L.LX, st).top - yb.top) <= 1) && (!kl || !boxOf(L.LX, kl) || Math.abs(boxOf(L.LX, kl).top - yb.top) <= 1);
       if (!same) sameSpot.push("Yes/Stop/Kill not on one row");
       offs.push(yb.top - cb.top);
     }
@@ -2125,7 +2144,17 @@ async function runRows() {
     if (pin != null && Math.abs(m.top - pin) > TOL) { add(name, "TODO-MOVED", fmt(m) + " pinned " + pin); return; }
     add(name, "TODO", fmt(m));
   };
-  todo("Q phone #drop-go", measure(d3p.LX, d3p.env, d3p.r.doc.querySelector("#drop-go"), "#desk-actions"), true, d3p.LX, d3p.r.doc.querySelector("#drop-go"));
+  // Probe note (b): DROP_GO_HIDDEN_PIN could never fire, because a display:none #drop-go has no box.
+  // Instead: #drop-go must exist, stay hidden at 390 wide, and stay out of reach.
+  {
+    const name = "Q phone #drop-go";
+    const el = d3p.r.doc.querySelector("#drop-go");
+    const m = measure(d3p.LX, d3p.env, el, "#desk-actions");
+    if (!el) add(name, "TODO-MOVED", "#drop-go is missing");
+    else if (m && m.inFirst) add(name, "TODO-FLIP", fmt(m) + " now in reach");
+    else if (m) add(name, "TODO-MOVED", fmt(m) + " is shown at 390 wide (pinned hidden)");
+    else add(name, "TODO", "hidden at 390 wide and out of reach");
+  }
   todo("Q desktop #drop-go", measure(d3d.LX, d3d.env, d3d.r.doc.querySelector("#drop-go")), true);
 
   const cp = await layoutOf("create", "phone", "cards3");
@@ -2165,13 +2194,25 @@ async function runRows() {
       const yes = found.card.querySelector("[data-queue-yes]");
       const yb = boxOf(F.LX, yes), fb = boxOf(F.LX, found.face), cb = boxOf(F.LX, found.card);
       const kids = [...found.card.children];
-      const faceAbove = yes && kids.indexOf(found.face) < kids.indexOf(yes.closest(".queue-controls"));
+      const ctlEl = yes && yes.closest(".queue-controls");
+      const ctlTop = ctlEl && found.card.contains(ctlEl) ? ctlEl : ctlEl && ctlEl.closest(".queue-job");
+      const ci = ctlTop ? kids.indexOf(ctlTop) : -1;
+      // Anything face-like before .queue-controls counts: the face box, or a bare iframe/face put above it.
+      let faceAbove = !!(yes && ci >= 0 && kids.indexOf(found.face) < ci);
+      for (let i = 0; ci >= 0 && i < ci; i++) {
+        const k = kids[i];
+        if ((k.hasAttribute && k.hasAttribute("data-queue-face")) || k.localName === "iframe" || (k.querySelector && k.querySelector("iframe,[data-queue-face]"))) faceAbove = true;
+      }
+      const cb0 = boxOf(F.LX, ctlTop);
+      const ctlBottom = cb0 ? cb0.top + cb0.h : null;
+      // The face starts below the controls row (not beside or over it).
+      const faceBelowCtl = fb && ctlBottom != null && fb.top >= ctlBottom - 0.5;
       const off = yb && cb ? yb.top - cb.top : null;
       const same = off != null && plainOff != null && Math.abs(off - plainOff) <= TOL;
-      const aboveOutside = yb && fb && yb.bottom <= fb.top + 0.5;
+      const aboveOutside = yb && fb && yb.top + yb.h <= fb.top + 0.5 && !!faceBelowCtl;
       const ok = !faceAbove && same && aboveOutside;
       var faceRec = { yes: yb ? yb.top : null, top: fb ? fb.top : null, bottom: fb ? fb.top + fb.h : null };
-      add(name, ok ? "PASS" : "FAIL", "Yes " + (yb ? yb.top.toFixed(1) : "-") + ", face " + (fb ? fb.top.toFixed(1) + ".." + (fb.top + fb.h).toFixed(1) : "-") + ", offset in card " + (off != null ? off.toFixed(1) : "-") + " vs plain " + (plainOff != null ? plainOff.toFixed(1) : "-") + (faceAbove ? ", face is above .queue-controls" : ""));
+      add(name, ok ? "PASS" : "FAIL", "Yes " + (yb ? yb.top.toFixed(1) : "-") + ", face " + (fb ? fb.top.toFixed(1) + ".." + (fb.top + fb.h).toFixed(1) : "-") + ", offset in card " + (off != null ? off.toFixed(1) : "-") + " vs plain " + (plainOff != null ? plainOff.toFixed(1) : "-") + (faceAbove ? ", face is above .queue-controls" : "") + (faceBelowCtl ? "" : ", face does not start below .queue-controls"));
       rows[rows.length - 1].face = faceRec;
     }
   }
@@ -2191,14 +2232,17 @@ function verdict(rows) {
   const red = rows.filter((r) => r.status === "FAIL").map((r) => r.name).sort();
   const known = KNOWN_RED.slice().sort();
   for (const n of known) if (!red.includes(n)) problems.push("known-red row is no longer failing: " + n);
+  for (const m of foldMissing) problems.push("known-red row button missing: " + m);
   for (const r of rows) {
-    if (r.status !== "FAIL") continue;
-    if (RED_PIN[r.name] != null && r.top != null && Math.abs(r.top - RED_PIN[r.name]) > TOL) problems.push("known-red row moved: " + r.name + " top " + r.top.toFixed(1) + " pinned " + RED_PIN[r.name]);
     const fp = FACE_PIN[r.name];
     if (fp && r.face) {
       const got = [r.face.yes, r.face.top, r.face.bottom];
-      if (got.some((v, i) => v == null || Math.abs(v - fp[i]) > TOL)) problems.push("known-red face row moved: " + r.name + " Yes/face " + got.map((v) => v == null ? "-" : v.toFixed(1)).join("/") + " pinned " + fp.join("/"));
+      if (got.some((v, i) => v == null || Math.abs(v - fp[i]) > TOL)) problems.push("face row moved: " + r.name + " Yes/face " + got.map((v) => v == null ? "-" : v.toFixed(1)).join("/") + " pinned " + fp.join("/"));
     }
+  }
+  for (const r of rows) {
+    if (r.status !== "FAIL") continue;
+    if (RED_PIN[r.name] != null && r.top != null && Math.abs(r.top - RED_PIN[r.name]) > TOL) problems.push("known-red row moved: " + r.name + " top " + r.top.toFixed(1) + " pinned " + RED_PIN[r.name]);
   }
   for (const n of red) if (!known.includes(n)) problems.push("new failing row: " + n);
   for (const r of rows) {
@@ -2225,6 +2269,11 @@ const MUTANTS = [
   { name: "face/iframe above .queue-controls", apply: () => { global.__AR_DOM_MUTANT = (doc) => { for (const ctl of doc.querySelectorAll("#queue-all-cards article[data-queue-card] .queue-controls")) { const card = ctl.closest("article[data-queue-card]"); const f = doc.createElement("iframe"); f.className = "queue-face-frame"; f.style.height = "320px"; card.insertBefore(f, ctl.closest(".queue-job") || ctl); } }; } },
   { name: "control order swap", apply: () => { global.__AR_DOM_MUTANT = (doc) => { for (const ctl of doc.querySelectorAll(".queue-controls")) { const y = ctl.querySelector("[data-queue-yes]"); if (y) ctl.appendChild(y); } }; jsMutant("queue-login.js", `    if (c.yes) row.appendChild(controlButton("go q-yes", "data-queue-yes", id, desk, "Yes"));\n    if (c.stop) row.appendChild(controlButton("kill q-stop", "data-queue-stop", id, desk, "Stop"));\n    if (c.kill) row.appendChild(controlButton("kill q-kill", "data-queue-kill", id, desk, "Kill"));`, `    if (c.kill) row.appendChild(controlButton("kill q-kill", "data-queue-kill", id, desk, "Kill"));\n    if (c.stop) row.appendChild(controlButton("kill q-stop", "data-queue-stop", id, desk, "Stop"));\n    if (c.yes) row.appendChild(controlButton("go q-yes", "data-queue-yes", id, desk, "Yes"));`); } },
   { name: "known-red row going green", apply: () => { styleMutant("@media (max-width:640px){#queue-desk-picker,#queue-named{display:none!important}}"); } },
+  { name: "phone Yes/Stop/Kill buttons removed", apply: () => { styleMutant("#queue-all-cards .queue-controls{display:none!important}"); } },
+  { name: "phone Kill button removed", apply: () => { styleMutant("#queue-all-cards .queue-controls [data-queue-kill]{display:none!important}"); } },
+  { name: "hidden phone #drop-go shown", apply: () => { const css = srcOf("ui-fix-rest.css"); const a = "body.has-desk-nav #drop-go {\n    display: none !important;\n  }"; if (!css.includes(a)) throw new Error("drop-go hide rule missing"); R.OVERRIDES["ui-fix-rest.css"] = css.replace(a, "body.has-desk-nav #drop-go {\n    display: inline-block !important;\n  }"); } },
+  { name: "phone #drop-go removed", apply: () => { global.__AR_DOM_MUTANT = (doc) => { for (const el of doc.querySelectorAll("#drop-go")) el.remove(); } } },
+  { name: "History search moved down 12px", apply: () => { styleMutant("history-stub-none{}"); R.OVERRIDES["history.html"] = srcOf("history.html").replace("</head>", "<style>#q{margin-top:12px!important}</style></head>"); } },
   { name: "face card Yes/Stop/Kill moved further down", apply: () => { styleMutant("#queue-all-cards .queue-face{padding-bottom:200px!important}"); } }
 ];
 function srcOf(rel) { return R.OVERRIDES[rel] != null ? R.OVERRIDES[rel] : R.readSrc(rel); }

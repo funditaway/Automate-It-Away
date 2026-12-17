@@ -349,7 +349,8 @@ async function suite(faceSrc, queueSrc) {
   const nextAt = childIndex(card, (el) => el.getAttribute && el.getAttribute("data-queue-next") === "1");
   const faceAt = childIndex(card, (el) => el.getAttribute && el.getAttribute("data-queue-face") !== null);
   const tapsAt = childIndex(card, (el) => el.getAttribute && el.getAttribute("data-queue-controls") !== null);
-  ok(titleAt >= 0 && nextAt > titleAt && faceAt > nextAt && tapsAt > faceAt, "[place] the face sits after the title and next step, and before Yes, Stop, and Kill (" + [titleAt, nextAt, faceAt, tapsAt].join(",") + ")");
+  ok(titleAt >= 0 && nextAt > titleAt && tapsAt > nextAt && faceAt > tapsAt, "[place] the face sits after the title and next step, and after Yes, Stop, and Kill (" + [titleAt, nextAt, tapsAt, faceAt].join(",") + ")");
+  ok(tapsAt >= 0 && faceAt === tapsAt + 1, "[place] the face comes right after the Yes, Stop, and Kill row (" + [tapsAt, faceAt].join(",") + ")");
   const faceCss = (owner.document.getElementById("aia-card-face-css") || {}).textContent || "";
   ok(!/position\s*:\s*fixed/i.test(faceCss) && !styleFixed(fr) && !styleFixed(box), "[place] the face does not use a fixed layer over the taps");
   ok(buttons(card).some((b) => b.textContent === "Stop") && buttons(card).some((b) => b.textContent === "Kill"), "[owner] Stop and Kill stay");
@@ -609,8 +610,9 @@ const MUTANT_LIST = [
   ["controls shown to a helper", "queue-card-face.js", "    if (info.run === true) {\n      var row = document.createElement(\"div\");", "    if (true) {\n      var row = document.createElement(\"div\");"],
   ["share sends the face too", "queue-card-face.js", "    postFill(key, { faceShare: next }).then(function (out) {", "    postFill(key, { faceShare: next, faceHtml: \"x\" }).then(function (out) {"],
   ["note stores the title", "queue-card-face.js", "    list.push({ h: h8, at: Date.now() });", "    list.push({ h: h8, at: Date.now(), title: \"Paint the door\" });"],
-  ["face appended after the taps", "queue-card-face.js", "    if (next) card.insertBefore(box, next.nextSibling || null);\n    else card.appendChild(box);", "    card.appendChild(box);"],
-  ["face inserted above the title", "queue-card-face.js", "    if (next) card.insertBefore(box, next.nextSibling || null);\n    else card.appendChild(box);", "    card.insertBefore(box, card.firstChild || null);"],
+  ["face put back above the taps", "queue-card-face.js", "    if (ctl) card.insertBefore(box, ctl.nextSibling || null);\n    else if (next) card.insertBefore(box, next.nextSibling || null);\n    else card.appendChild(box);", "    if (next) card.insertBefore(box, next.nextSibling || null);\n    else card.appendChild(box);"],
+  ["face appended after the taps", "queue-card-face.js", "    if (ctl) card.insertBefore(box, ctl.nextSibling || null);\n    else if (next) card.insertBefore(box, next.nextSibling || null);\n    else card.appendChild(box);", "    card.appendChild(box);"],
+  ["face inserted above the title", "queue-card-face.js", "    if (ctl) card.insertBefore(box, ctl.nextSibling || null);\n    else if (next) card.insertBefore(box, next.nextSibling || null);\n    else card.appendChild(box);", "    card.insertBefore(box, card.firstChild || null);"],
   ["frame css is fixed", "queue-card-face.js", "height:min(40vh,320px);border:0;border-radius:8px;background:#0c1116}", "height:min(40vh,320px);border:0;border-radius:8px;background:#0c1116;position:fixed}"],
   ["frame style is fixed", "queue-card-face.js", "    fr.style.height = \"min(40vh, 320px)\";", "    fr.style.height = \"min(40vh, 320px)\";\n    fr.style.position = \"fixed\";"],
   ["freeze clears at once", "queue-card-face.js", "  }, 5000);", "  }, 0);"],
