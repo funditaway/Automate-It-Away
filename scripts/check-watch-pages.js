@@ -33,11 +33,32 @@ const PAGES = {
     "You can add up to 8 files.", "Tap Drop it.", "The files ride on the card."] },
   "draft-pack": { title: "How to draft a pack", steps: [
     "Open Create.", "Say or type what you want, in everyday words.", "Tap Draft a pack.",
-    "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] }
+    "Read Your draft pack.", "Tap Yes to save it on this desk.", "Tap Stop to clear the draft and keep your words."] },
+  "yes-stop": { title: "How to say Yes or Stop", steps: [
+    "Open Queue.", "Tap a card to open it.", "Read what it says.", "Tap Yes if it looks right.",
+    "Tap Stop to cancel it.", "Nothing goes out unless you send it yourself."] },
+  "sign-in": { title: "How to sign in to your desk", steps: [
+    "Open Sign in.", "Type your desk name.", "Type your desk code.", "Or use your email and password.",
+    "Tap sign in.", "Your Queue opens."] }
 };
 const WATCH_LABEL = "Watch how";
+// The five videos and their posters, pinned byte for byte. Swapped or re-made files fail until a person reviews them and updates these.
+const MEDIA_SHA = {
+  "drop-work": ["f7c3248d105371d370e6ac54d1215c46a4f516db92e138194245067c663401ec", "a099bbe48e37b8bffcfbaa773b2123444a51557d646d7f83b993009dc2b2dacc"],
+  "drop-file": ["6fbb885b232e5c7800fd73e7ad2a9791efe6dc0ec3c7f41524d147d31e79d3ec", "666ae2a011c22ee7d03ee6668dee19971ad70aa66aaae2c96a634151b1b12fc8"],
+  "draft-pack": ["e64ad88e2e5cdc3c435f53c0c775ec7622af90d3b998c841b9f6c542b4c22b77", "19d034d2af07d87221a62366087b447e935eae1ce613668c71a4fd2cd4d3da63"],
+  "yes-stop": ["a23dde42d69894e434ecbb22ac76d9785db19ece84e2106a2db27d36437078b6", "d73990656c385c9b41db44d394fa89abb40de910b5a8ac0d597befe1661348ff"],
+  "sign-in": ["2b80b520505497c419444be118abab98170b884afe0cb9299e1a73a7b7302f2b", "c0228e3ddaab1786fe22b1e0ad40e84ca317dd3e888f20889de6aa18f6101076"]
+};
+// onboard.html and setup.html as they are on main (281d4832), except the data-aia-nowatch marks. No new words there.
+const PAGE_SHA = { "onboard.html": "59100d2aa6b23babdab441b997aa2f64ce251550730115bce801a0b64075e678", "setup.html": "d5cbf1231e1d1c758002bfbc2f44f8a088926efda58bc5ac0aaa2a0e29695871" };
+// Exactly these ? buttons skip Watch how: the pages are for people with no desk yet.
+const NOWATCH_ONLY = { "onboard.html": ["desk-name", "email", "desk-code"], "setup.html": ["open-desk"] };
 // Pages that have their video (slice b). A page with a video shows it in place of the not-ready note.
-const VIDEOS = ["drop-work", "drop-file", "draft-pack"];
+// Slice d: the ? next to Draft a pack on Create (strings 47-49).
+const PACK_TIP = { label: "More about Draft a pack", title: "Draft a pack",
+  body: "Say or type what you want. Tap Draft a pack to see it first. Yes saves it on this desk. Stop clears the draft." };
+const VIDEOS = ["drop-work", "drop-file", "draft-pack", "yes-stop", "sign-in"];
 const MAX_MP4 = 2200000, MAX_POSTER = 200000, MIN_SEC = 30, MAX_SEC = 60;
 // help.html as it is on main (281d4832). This change must not touch it.
 const HELP_SHA = "e0ea4516f4d03bc856b438d313e06f8c1bcec3c6f98f0dc267d0b4146db7a3a0";
@@ -47,7 +68,9 @@ const MAP = {
   "drop-phone": "drop-work", "drop-kind-when": "drop-work", "drop-outcome": "drop-work", "more-drop": "drop-work",
   "talk": "drop-work",
   "drop-photo": "drop-file",
-  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack"
+  "more-create": "draft-pack", "more-build": "draft-pack", "desk-ai": "draft-pack", "draft-pack": "draft-pack",
+  "card-taps": "yes-stop", "yes-stop-kill": "yes-stop", "needs-you": "yes-stop", "more-queue": "yes-stop",
+  "desk-name": "sign-in", "desk-code": "sign-in", "email": "sign-in", "password": "sign-in", "open-desk": "sign-in"
 };
 // Every visible word allowed in the article part of a page (the approved strings for this slice).
 const APPROVED = [WATCH_LABEL, BACK, "Steps", NOTE, INTRO]
@@ -93,8 +116,9 @@ function tipHrefs(tipSrc) {
 function fakePage() {
   const doc = { listeners: {}, readyState: "complete", activeElement: null };
   function parseSel(one) {
-    const m = { tag: "", classes: [], attrs: [] };
+    const m = { tag: "", classes: [], attrs: [], id: "" };
     one.replace(/^[a-z0-9]+/i, function (t) { m.tag = t.toLowerCase(); return ""; })
+      .replace(/#([a-z0-9_-]+)/gi, function (_, i) { m.id = i; return ""; })
       .replace(/\.([a-z0-9_-]+)/gi, function (_, c) { m.classes.push(c); return ""; })
       .replace(/\[([a-z0-9_-]+)(?:="?([^"\]]*)"?)?\]/gi, function (_, a, v) { m.attrs.push([a, v]); return ""; });
     return m;
@@ -103,6 +127,7 @@ function fakePage() {
     return sel.split(",").some(function (one) {
       const m = parseSel(one.trim());
       if (m.tag && el.tagName !== m.tag) return false;
+      if (m.id && el.id !== m.id && el.attrs.id !== m.id) return false;
       const cls = (el.attrs["class"] || "").split(/\s+/);
       if (!m.classes.every(function (c) { return cls.indexOf(c) >= 0; })) return false;
       return m.attrs.every(function (a) { return a[1] === undefined ? a[0] in el.attrs : el.attrs[a[0]] === a[1]; });
@@ -124,12 +149,22 @@ function fakePage() {
     set innerHTML(html) { this.children = []; this.text = ""; addHtml(this, html); },
     insertAdjacentHTML: function (pos, html) { addHtml(this, html); },
     appendChild: function (c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; },
+    insertBefore: function (c, ref) {
+      if (c.parentNode) c.parentNode.removeChild(c);
+      c.parentNode = this;
+      const at = ref ? this.children.indexOf(ref) : -1;
+      if (at < 0) this.children.push(c); else this.children.splice(at, 0, c);
+      return c;
+    },
     removeChild: function (c) { this.children = this.children.filter(function (x) { return x !== c; }); c.parentNode = null; return c; },
     all: function () { const out = []; (function walk(n) { n.children.forEach(function (c) { out.push(c); walk(c); }); })(this); return out; },
     querySelectorAll: function (sel) { return this.all().filter(function (e) { return matches(e, sel); }); },
     querySelector: function (sel) { return this.querySelectorAll(sel)[0] || null; },
     closest: function (sel) { let n = this; while (n && n.tagName) { if (matches(n, sel)) return n; n = n.parentNode; } return null; },
     addEventListener: function (t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); },
+    // Like a browser: click() and dispatchEvent() run the handlers (a disabled button takes no click).
+    click: function () { if (this.disabled === true) return; fire(this, "click"); },
+    dispatchEvent: function (ev) { if (this.disabled === true && ev && ev.type === "click") return true; fire(this, ev && ev.type, ev); return true; },
     // Like a browser: a node that is not in the page cannot take focus.
     focus: function () { let n = this; while (n && n !== body) n = n.parentNode; if (n !== body) return; doc.activeElement = this; },
     blur: function () { if (doc.activeElement === this) doc.activeElement = body; },
@@ -151,6 +186,7 @@ function fakePage() {
   const body = new El("body");
   doc.body = body; doc.documentElement = new El("html"); doc.activeElement = body;
   doc.createElement = function (t) { return new El(t); };
+  doc.getElementById = function (id) { return body.all().filter(function (e) { return e.id === id || e.attrs.id === id; })[0] || null; };
   doc.querySelectorAll = function (sel) { return body.querySelectorAll(sel); };
   doc.querySelector = function (sel) { return body.querySelector(sel); };
   doc.addEventListener = function (t, fn) { (doc.listeners[t] = doc.listeners[t] || []).push(fn); };
@@ -166,14 +202,112 @@ function fakePage() {
 }
 
 // Opens the popup for one tip id and reports what a keyboard or screen-reader person gets.
-function tipBehavior(tipSrc, id) {
+// Slice d: tap the ? next to Draft a pack (and, as a control, Draft a pack itself) on a stand-in Create page.
+// Counts every request the page could make. The ? must make none and must not start a draft.
+function packTipTap(tipSrc, cspSrc, which) {
+  const page = fakePage();
+  const counts = { fetch: 0, xhr: 0, beacon: 0 };
+  const store = { aia_ws: "shop", aia_session: "session" };
+  const sandbox = { document: page.doc, location: { pathname: "/create", href: "", search: "" }, innerWidth: 390, innerHeight: 844,
+    addEventListener: function () {}, navigator: { userAgent: "check", sendBeacon: function () { counts.beacon += 1; return true; } },
+    localStorage: { getItem: function (k) { return store[k] || null; }, setItem: function () {} },
+    sessionStorage: { getItem: function () { return null; }, setItem: function () {} }, console: console,
+    __note: function (k) { counts[k] += 1; } };
+  // Everything put off to "later" is held, then run when we say, so a draft started later is still counted:
+  // timers, intervals, setImmediate, animation frames, idle callbacks, nextTick, messages on a MessageChannel, and promise steps.
+  // A throw inside any of them is kept and fails the check (nothing is swallowed).
+  const tasks = [], errors = [];
+  let nextId = 1;
+  function later(fn, again) { const t = { id: nextId++, fn: fn, again: !!again, dead: false }; tasks.push(t); return t.id; }
+  function cancel(id) { tasks.forEach(function (t) { if (t.id === id) t.dead = true; }); }
+  sandbox.setTimeout = function (fn) { return typeof fn === "function" ? later(fn, false) : 0; };
+  sandbox.setInterval = function (fn) { return typeof fn === "function" ? later(fn, true) : 0; };
+  sandbox.setImmediate = function (fn) { return typeof fn === "function" ? later(fn, false) : 0; };
+  sandbox.requestAnimationFrame = function (fn) { return later(function () { fn(0); }, false); };
+  sandbox.requestIdleCallback = function (fn) { return later(function () { fn({ didTimeout: false, timeRemaining: function () { return 50; } }); }, false); };
+  sandbox.clearTimeout = cancel; sandbox.clearInterval = cancel; sandbox.clearImmediate = cancel;
+  sandbox.cancelAnimationFrame = cancel; sandbox.cancelIdleCallback = cancel;
+  sandbox.process = { nextTick: function (fn) { later(fn, false); } };
+  sandbox.Event = function (type, init) { this.type = type; this.bubbles = !!(init && init.bubbles); this.cancelable = !!(init && init.cancelable); };
+  sandbox.CustomEvent = sandbox.Event; sandbox.MouseEvent = sandbox.Event; sandbox.PointerEvent = sandbox.Event;
+  sandbox.MessageChannel = function () {
+    const ports = [{ onmessage: null, listeners: [] }, { onmessage: null, listeners: [] }];
+    ports.forEach(function (p, i) {
+      const other = ports[1 - i];
+      p.postMessage = function (data) {
+        later(function () {
+          const ev = { type: "message", data: data };
+          if (typeof other.onmessage === "function") other.onmessage(ev);
+          other.listeners.slice().forEach(function (fn) { fn(ev); });
+        }, false);
+      };
+      p.addEventListener = function (t, fn) { if (t === "message") p.listeners.push(fn); };
+      p.removeEventListener = function () {}; p.start = function () {}; p.close = function () {};
+    });
+    this.port1 = ports[0]; this.port2 = ports[1];
+  };
+  sandbox.queueMicrotask = function (fn) { Promise.resolve().then(fn); };
+  sandbox.window = sandbox;
+  const vmctx = vm.createContext(sandbox, { microtaskMode: "afterEvaluate" });
+  vm.runInContext('globalThis.fetch = function () { __note("fetch"); return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } }); };' +
+    'globalThis.XMLHttpRequest = function () { __note("xhr"); this.open = function () {}; this.send = function () {}; this.setRequestHeader = function () {}; };', vmctx);
+  // Run everything put off until nothing is left to run. An interval runs up to 50 ticks. A hard cap of 200 rounds stops a chain that
+  // never ends; hitting the cap fails the check (drained stays false).
+  let drained = true;
+  function flush() {
+    let round = 0;
+    for (; round < 200; round++) {
+      vm.runInContext("0", vmctx);
+      const batch = tasks.splice(0);
+      if (!batch.length) break;
+      batch.forEach(function (t) {
+        if (t.dead) return;
+        t.ticks = (t.ticks || 0) + 1;
+        try { t.fn(); } catch (e) { errors.push(String(e && e.message || e)); }
+        if (t.again && !t.dead && t.ticks < 50) tasks.push(t);
+        // An interval still running when its 50 ticks are used up is not dropped quietly: what it does later is unknown, so the check fails.
+        else if (t.again && !t.dead) drained = false;
+      });
+    }
+    vm.runInContext("0", vmctx);
+    if (round >= 200 && tasks.some(function (t) { return !t.dead; })) drained = false;
+  }
+  const root = new page.El("div"); root.id = "cs";
+  const draft = new page.El("button"); draft.id = "cs-draft"; draft.textContent = "Draft it";
+  const words = new page.El("textarea"); words.id = "cs-words"; words.value = "Answer missed calls and text back";
+  root.appendChild(words); root.appendChild(draft);
+  page.body.appendChild(root);
+  vm.runInContext(tipSrc, vmctx, { filename: "aia-tip.js", timeout: 3000 });
+  vm.runInContext(cspSrc, vmctx, { filename: "create-speak-pack.js", timeout: 3000 });
+  const out = { counts: counts, errors: errors };
+  const tipBtn = page.body.querySelector("button[data-aia-tip=draft-pack]");
+  const packBtn = page.doc.getElementById("cs-draft-pack");
+  const review = page.doc.getElementById("cs-pack-review");
+  out.found = !!tipBtn && !!packBtn && !!review;
+  if (!out.found) return out;
+  out.reviewHiddenAtStart = review.hidden === true;
+  page.fire(which === "pack" ? packBtn : tipBtn, "click");
+  flush();
+  out.drained = drained;
+  out.requests = counts.fetch + counts.xhr + counts.beacon;
+  out.popup = !!page.body.querySelector(".aia-tip-pop");
+  out.reviewHidden = review.hidden === true;
+  out.packBtnFree = packBtn.disabled !== true;
+  out.href = sandbox.location.href;
+  return out;
+}
+
+function tipBehavior(tipSrc, id, nowatch) {
   const page = fakePage();
   const sandbox = { document: page.doc, location: { pathname: "/drop", href: "", search: "" }, innerWidth: 390, innerHeight: 844,
     addEventListener: function () {}, navigator: { userAgent: "check" }, localStorage: { getItem: function () { return null; }, setItem: function () {} },
-    sessionStorage: { getItem: function () { return null; }, setItem: function () {} }, console: console };
+    sessionStorage: { getItem: function () { return null; }, setItem: function () {} }, console: console,
+    // No tip may call out; if one does, the stand-in answers so a late call cannot crash the check.
+    fetch: function () { return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } }); } };
   sandbox.window = sandbox;
   const btn = new page.El("button");
   btn.setAttribute("class", "aia-tip"); btn.setAttribute("type", "button"); btn.setAttribute("data-aia-tip", id);
+  if (nowatch) btn.setAttribute("data-aia-nowatch", "");
   page.body.appendChild(btn);
   vm.runInNewContext(tipSrc, sandbox, { filename: "aia-tip.js", timeout: 3000 });
   const doc = page.doc;
@@ -188,6 +322,8 @@ function tipBehavior(tipSrc, id) {
   const items = pop.querySelectorAll("a, button");
   const head = items[0], tail = items[items.length - 1];
   out.labels = items.map(function (i) { return i.textContent; });
+  out.title = pop.querySelector("h3") ? pop.querySelector("h3").textContent : "";
+  out.body = pop.querySelector("p") ? pop.querySelector("p").textContent : "";
   out.focusIn = doc.activeElement === head;
   out.expanded = btn.getAttribute("aria-expanded");
   tail.focus(); key("Tab", false); out.tabWraps = doc.activeElement === head;
@@ -205,15 +341,16 @@ function tipBehavior(tipSrc, id) {
 }
 
 // Numbers of four digits or more that the recorder files may hold: sizes, times, colours, one z-index.
-// A desk code or any other secret number is not on this list, so it fails the check.
-const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000"];
+// 1234 is the made-up code typed in the sign-in video. A desk code or any other secret number is not on this list, so it fails the check.
+const BENIGN_NUMBERS = ["00000000", "0006", "1000", "1024", "1168", "24000", "360000", "6000", "60000", "1200", "2147483647", "2200", "5000", "2800", "3000", "4000", "8000", "1234"];
 const WATCH_SRC = ["build.js", "gate.js", "record.js", "tutorials.js", "voice.js"];
 // Any run of four or more digits counts, whatever comes before or after it (a letter, a dot, a backslash).
 function bigNumbers(src) { return (src.match(/(?<!\d)\d{4,}(?!\d)/g) || []); }
 // Ways to hide a number from the scan above. None of them has a reason to be in these files.
 // The one allowed use of base64 is the screencast frames from Chrome.
 const FRAME_B64 = 'Buffer.from(f.data, "base64")';
-function encodedForms(src) {
+function encodedForms(src0, name) {
+  const src = benign(name, src0);
   // The two plain uses these files have: the frame data from Chrome, and the video's background colour.
   const text = [FRAME_B64, "color=0x0d4f4f"].reduce(function (t, ok) { return t.split(ok).join(""); }, String(src));
   const found = [];
@@ -452,14 +589,24 @@ const WATCH_NUMBERS = {
   "build.js": { "100": "centiseconds per second", "150": "caption bar height in px, and audio delay in ms", "540": "video width in px", "1000": "milliseconds per second",
     "1024": "bytes per KB", "1168": "video height in px", "6000": "centiseconds per minute", "24000": "audio sample rate in Hz", "60000": "milliseconds per minute", "360000": "centiseconds per hour" },
   "gate.js": { "127": "the loopback address 127.0.0.1" },
-  "record.js": { "301": "a redirect status", "302": "a redirect status", "303": "a redirect status", "307": "a redirect status", "308": "a redirect status", "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
+  "record.js": { "600": "a wait in ms", "1234": "a made-up desk code typed in the sign-in clip (not a real code)", "8000": "a timeout in ms", "301": "a redirect status", "302": "a redirect status", "303": "a redirect status", "307": "a redirect status", "308": "a redirect status", "158": "amber of the tap ring (rgba 245,158,11)", "245": "amber of the tap ring (rgba 245,158,11)", "200": "HTTP status of a made-up answer",
     "100": "a scroll offset in px", "120": "height of the bottom tab strip in px", "170": "bottom space kept clear of the tab bar in px",
     "300": "a wait in ms", "390": "phone width in px", "400": "a wait in ms", "450": "a wait in ms", "500": "a wait in ms", "700": "a wait in ms", "800": "a wait in ms", "844": "phone height in px",
     "1000": "milliseconds per second", "1200": "a wait in ms", "2200": "quiet time after a line, in ms", "5000": "a timeout in ms", "60000": "a minute in ms (age of a practice card)",
     "2147483647": "largest z-index, so the tap ring is on top" },
-  "tutorials.js": { "2800": "quiet time after a line, in ms" },
+  "tutorials.js": { "2800": "quiet time after a line, in ms", "3000": "quiet time after a line, in ms" },
   "voice.js": {}
 };
+// Exact text that is allowed even though it looks like a hidden number or a built name. A changed copy no longer matches and fails.
+const BENIGN_TEXT = {
+  "build.js": [
+    ["the JPEG marker bytes read to learn a frame's size", "function jpegSize(file) {\n  const b = fs.readFileSync(file);\n  for (let i = 2; i < b.length - 9;) {\n    if (b[i] !== 0xff) { i++; continue; }\n    const m = b[i + 1];\n    if (m >= 0xc0 && m <= 0xc3) return b.readUInt16BE(i + 7) + \"x\" + b.readUInt16BE(i + 5);\n    i += 2 + b.readUInt16BE(i + 2);\n  }\n  return \"\";\n}"],
+    ["a count of frames per size, keyed by the size text", "sizes[\"#\" + z] = (sizes[\"#\" + z] || 0) + 1;"]
+  ]
+};
+function benign(name, src) {
+  return (BENIGN_TEXT[name] || []).reduce(function (t, pair) { return t.split(pair[1]).join(""); }, String(src));
+}
 function stripComments(src) {
   return String(src).replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map(function (l) { return l.replace(/(^|\s)\/\/.*$/, "$1"); }).join("\n");
 }
@@ -492,7 +639,7 @@ function netProblems(name, src) {
 }
 function literalProblems(name, src) {
   // The one plain use of parseFloat: reading the length of a clip from ffprobe.
-  const text = stripComments(src).split('parseFloat(execFileSync("ffprobe", ').join('(execFileSync("ffprobe", '), bad = [];
+  const text = stripComments(benign(name, src)).split('parseFloat(execFileSync("ffprobe", ').join('(execFileSync("ffprobe", '), bad = [];
   const okNums = WATCH_NUMBERS[name] || {};
   (text.match(/(?<![A-Za-z_$#.\d])\d[\d_]*\d(?![A-Za-z_$])/g) || []).forEach(function (n) {
     if (n.indexOf("_") >= 0) bad.push("number with a separator " + n);
@@ -602,7 +749,7 @@ function rules(files, sink) {
   ok(/location\.href = askHref\(id\)/.test(tipSrc), "Ask AIA still opens Help chat", sink);
   // Behavior, in a stand-in page: one mapped tip per topic, and one tip with no page.
   const unmapped = info ? info.ids.filter(function (id) { return !MAP[id]; })[0] : "";
-  ["drop-kind", "drop-photo", "more-create", unmapped].forEach(function (id) {
+  ["drop-kind", "drop-photo", "more-create", "yes-stop-kill", "desk-code", "draft-pack", unmapped].forEach(function (id) {
     let b = null;
     try { b = tipBehavior(tipSrc, id); } catch (e) { b = { error: e.message }; }
     const topic = MAP[id];
@@ -612,6 +759,9 @@ function rules(files, sink) {
     ok(b.shiftTabWraps === true, "tip " + id + ": Shift+Tab on the first action goes to the last", sink);
     ok(b.escapeCloses === true && b.escapeFocus === true && b.escapeExpanded === "false", "tip " + id + ": Escape closes and gives focus back to the ? button", sink);
     ok(b.gotCloses === true && b.gotFocus === true, "tip " + id + ": Got it closes and gives focus back to the ? button", sink);
+    if (id === "draft-pack") {
+      ok(b.title === PACK_TIP.title && b.body === PACK_TIP.body, "the Draft a pack tip says the approved title and words", sink);
+    }
     if (topic) {
       ok(JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", WATCH_LABEL, "Got it"]), "tip " + id + ": actions are Ask AIA, Watch how, Got it", sink);
       ok(!!b.watch && b.watch.href === "/watch/" + topic, "tip " + id + ": Watch how goes to exactly /watch/" + topic, sink);
@@ -620,6 +770,21 @@ function rules(files, sink) {
       ok(JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", "Got it"]) && b.watch === null, "tip " + id + " (no page): no Watch how link", sink);
     }
   });
+  const csp = files["create-speak-pack.js"] || "";
+  ok(csp.indexOf('make("button", "aia-tip", "", "?")') > 0 && csp.indexOf('setAttribute("data-aia-tip", "draft-pack")') > 0 && csp.indexOf('setAttribute("aria-label", "' + PACK_TIP.label + '")') > 0, "Create puts a ? named More about Draft a pack next to Draft a pack", sink);
+  ok(csp.indexOf("row.appendChild(packTip)") > csp.indexOf("row.appendChild(packBtn)") && csp.indexOf("row.appendChild(packBtn)") > 0, "the ? sits right after the Draft a pack button", sink);
+  ok(/tipLib\.paint\(\)/.test(csp) && /paint: paintTips/.test(tipSrc), "the ? gets the same icon as every other tip", sink);
+  // Tapping the ? next to Draft a pack only opens the tip: no request, no draft.
+  ok((csp.match(/addEventListener\("click", draftPack\)/g) || []).length === 1 && /packBtn\.addEventListener\("click", draftPack\)/.test(csp) && !/packTip\.(addEventListener|onclick)/.test(csp), "only Draft a pack itself runs a draft; the ? has no draft action", sink);
+  ok(/row\.appendChild\(packTip\)/.test(csp) && !/packBtn\.appendChild\(packTip\)/.test(csp), "the ? is beside Draft a pack, not inside it", sink);
+  let ctl = null, tap = null;
+  try { ctl = packTipTap(tipSrc, csp, "pack"); tap = packTipTap(tipSrc, csp, "tip"); } catch (e) { ctl = { error: e.message }; tap = { error: e.message }; }
+  ok(ctl.found === true && ctl.requests >= 1 && ctl.reviewHidden === false, "stand-in Create: tapping Draft a pack itself does start a draft (the check can see one)", sink);
+  ok(tap.found === true && tap.reviewHiddenAtStart === true && tap.popup === true, "stand-in Create: tapping the ? opens its tip", sink);
+  ok(tap.requests === 0 && tap.counts && tap.counts.fetch === 0 && tap.counts.xhr === 0 && tap.counts.beacon === 0, "stand-in Create: tapping the ? makes no request", sink);
+  ok(tap.reviewHidden === true && tap.packBtnFree === true && tap.href === "", "stand-in Create: tapping the ? starts no draft and goes nowhere", sink);
+  ok(tap.drained === true && ctl.drained === true, "stand-in Create: everything put off to later runs out (within 200 rounds, intervals for 50 ticks)", sink);
+  ok(tap.errors && tap.errors.length === 0 && ctl.errors && ctl.errors.length === 0, "stand-in Create: nothing put off to later (timers, frames, idle, messages) throws" + (tap.errors && tap.errors.length ? ": " + tap.errors[0] : ""), sink);
   const rec = files["scripts/watch/record.js"] || "";
   ok(/serviceWorkers: "block"/.test(rec), "the recorder blocks service workers, so no request skips the guard", sink);
   const readBlock = rec.indexOf('if (m === "GET" || m === "HEAD" || m === "OPTIONS") {');
@@ -638,13 +803,13 @@ function rules(files, sink) {
     const lp = literalProblems(n, watchSrc[n]);
     ok(lp.length === 0, "scripts/watch/" + n + " has no unlisted number of 3+ digits, no escapes, no radix, no built names" + (lp.length ? ": " + lp.join(", ") : ""), sink);
   });
-  ok(WATCH_SRC.every(function (n) { return encodedForms(watchSrc[n]).length === 0; }), "nothing in scripts/watch hides a number: no char codes, base64, hex, split strings or joined number lists", sink);
+  ok(WATCH_SRC.every(function (n) { return encodedForms(watchSrc[n], n).length === 0; }), "nothing in scripts/watch hides a number: no char codes, base64, hex, split strings or joined number lists", sink);
   ["AIA_DESK_OWNER_CODE", "AIA_DESK_PASSWORD", "XAI_API_KEY"].forEach(function (name) {
     const val = process.env[name] || "";
     if (val.length >= 4) ok(WATCH_SRC.every(function (n) { return secretForms(val).every(function (form) { return watchSrc[n].indexOf(form) < 0; }); }), "scripts/watch holds no copy of the secret set in " + name + ", plain or encoded", sink);
   });
   // Every page.goto stays on the host the recorder started on: the one start page, built from the cleaned host.
-  ok((rec.match(/\.goto\(/g) || []).length === 1 && /page\.goto\(BASE \+ t\.start, /.test(rec), "the recorder has one page.goto, to the start page on the cleaned host, and nav() makes none", sink);
+  ok((rec.match(/\.goto\(/g) || []).length === 2 && /page\.goto\(BASE \+ t\.start, /.test(rec) && /h\.page\.goto\(BASE \+ "\/login", /.test(rec), "the recorder has two page.goto calls, the start page and the sign-in page, both on the cleaned host, and nav() makes none", sink);
   ok(/const LIVE = process\.env\.WATCH_ALLOW_LIVE === "1";/.test(rec) && /if \(!LIVE && !sameHost\(u\.hostname, gate\.host\)\) \{ guard\.blockedHosts\.push\(u\.hostname\); return route\.abort\("blockedbyclient"\); \}/.test(rec), "the recorder stops any read to another host unless WATCH_ALLOW_LIVE is exactly 1", sink);
   ok(!/WATCH_BASE/.test(rec) && !/\|\|\s*["'`]https?:/.test(rec) && !/=\s*["'`]https?:\/\/[^"'`]*["'`];/.test(rec), "the recorder has no default host", sink);
   const gateSrc = watchSrc["gate.js"];
@@ -724,6 +889,44 @@ function rules(files, sink) {
   ok(["#who-chip", "#who-line", "#desk-chips button", "#desk-on", "#drop-on b", "#queue-desk-buttons button", ".queue-id-desk", "#desk-ais", "#cs-desk-name"].every(function (sel) { return blurSrc.indexOf('"' + sel + '"') > 0; }), "the blur list covers the desk name spots", sink);
   ok(cardSrc.indexOf("article.item") > 0 && cardSrc.indexOf("q-card") > 0 && cardSrc.indexOf("button[data-queue-desk]") > 0 && cardSrc.indexOf(".queue-history li") > 0, "the blur list covers card text and card desk buttons", sink);
   ok(/process\.env\.AIA_DESK_OWNER_CODE/.test(rec) && /secret: SECRET/.test(rec) && /new RegExp\("\(\\\\S\+/.test(rec) && /secret \? "\|\\\\b" \+ secret/.test(rec) && !/console\.(log|error|warn)\([^)]*(SECRET|secret)/.test(rec), "the desk code blur is built from the environment and never printed", sink);
+  // Pages for people with no desk yet: those ? buttons show no Watch how, with no new words.
+  const NOWATCH = { "onboard.html": ["desk-name", "email", "desk-code"], "setup.html": ["open-desk"] };
+  Object.keys(NOWATCH).forEach(function (page) {
+    const html = files[page] || "";
+    NOWATCH[page].forEach(function (id) {
+      ok(new RegExp('class="aia-tip" data-aia-tip="' + id + '" data-aia-nowatch[ >]').test(html), page + ": the ? for " + id + " is marked to show no Watch how", sink);
+      let b = null;
+      try { b = tipBehavior(tipSrc, id, true); } catch (e) { b = { error: e.message }; }
+      ok(!!b.opened && b.watch === null && JSON.stringify(b.labels) === JSON.stringify(["Ask AIA", "Got it"]), page + ": the " + id + " tip there has Ask AIA and Got it only", sink);
+      ok(b.focusIn === true && b.tabWraps === true && b.shiftTabWraps === true && b.escapeFocus === true && b.gotFocus === true, page + ": the " + id + " tip there still keeps focus right", sink);
+    });
+  });
+  ok(/btn\.hasAttribute\("data-aia-nowatch"\) \? "" : watchHref\(id\)/.test(tipSrc), "aia-tip.js skips Watch how only for a marked button", sink);
+  // No other ? button, on any page or in any script, may be marked to skip Watch how.
+  const marked = {};
+  Object.keys(files).filter(function (k) { return /^page:/.test(k); }).forEach(function (k) {
+    const name = k.slice(5), text = files[k];
+    const tags = text.match(/<button\b[^>]*data-aia-nowatch[^>]*>/g) || [];
+    const ids = tags.map(function (t) { const m = t.match(/data-aia-tip="([^"]+)"/); return m ? m[1] : "?"; });
+    const total = (text.match(/data-aia-nowatch/g) || []).length;
+    if (total) marked[name] = ids.concat(total === tags.length ? [] : ["(outside a button)"]);
+  });
+  ok(JSON.stringify(Object.keys(marked).sort().map(function (k) { return [k, marked[k].slice().sort()]; })) === JSON.stringify(Object.keys(NOWATCH_ONLY).sort().map(function (k) { return [k, NOWATCH_ONLY[k].slice().sort()]; })), "only the four sign-up ? buttons skip Watch how, and no other tip anywhere does", sink);
+  Object.keys(PAGE_SHA).forEach(function (name) {
+    ok(require("crypto").createHash("sha256").update((files[name] || "").split(" data-aia-nowatch").join("")).digest("hex") === PAGE_SHA[name], name + " is the same as on main apart from the skip marks (no new words)", sink);
+  });
+  VIDEOS.forEach(function (slug) {
+    const md = files["media:" + slug] || {};
+    ok(!!MEDIA_SHA[slug] && md.mp4sha === MEDIA_SHA[slug][0] && md.postersha === MEDIA_SHA[slug][1], "the " + slug + " video and poster are the reviewed files, byte for byte", sink);
+  });
+  // The recorder blurs before the first paint, and its made-up sign-in goes straight to the Queue.
+  const recSrc = files["scripts/watch/record.js"] || "";
+  const bootAt = recSrc.indexOf("function boot()"), bootEnd = recSrc.indexOf("window.__recRing", bootAt);
+  const styleAt = recSrc.indexOf("root.appendChild(blurStyle)");
+  ok(styleAt > 0 && styleAt < bootAt && recSrc.slice(bootAt, bootEnd).indexOf("css") < 0 && recSrc.indexOf("const root = document.head || document.documentElement;") > 0 && recSrc.indexOf("if (!putStyle())") > 0 && recSrc.indexOf("if (!putStyle())") < bootAt, "the recorder puts the blur in at document start, not after the page loads", sink);
+  ok(/\.observe\(document, \{ childList: true, subtree: true, characterData: true \}\)/.test(recSrc) && recSrc.indexOf(".observe(document.body") < 0, "the recorder blurs new words from document start too", sink);
+  ok(/addInitScript\(pageSetup/.test(recSrc), "the blur script runs before the page's own scripts", sink);
+  ok(/a\.action === "login" && loginAnswer\.value\) return loginAnswer\.value/.test(recSrc) && /workspace: \{ slug: get\("aia_ws"\)/.test(recSrc) && !/BASE \+ "\/desk"/.test(recSrc.slice(recSrc.indexOf('ACTIONS["sign-in"]'))), "the made-up sign-in answer has a desk, so the clip goes straight to the Queue", sink);
   ok(require("crypto").createHash("sha256").update(files["help.html"] || "").digest("hex") === HELP_SHA, "help.html is byte for byte the same as main", sink);
 
   const css = files["theme.css"] || "";
@@ -753,10 +956,13 @@ function rules(files, sink) {
 function realFiles() {
   const files = {};
   Object.keys(PAGES).forEach(function (slug) { files["watch/" + slug + ".html"] = read("watch/" + slug + ".html"); });
-  ["aia-tip.js", "theme.css", "vercel.json", ".vercelignore", "package.json", "help.html"].forEach(function (n) { files[n] = read(n); });
+  ["aia-tip.js", "theme.css", "vercel.json", ".vercelignore", "package.json", "help.html", "create-speak-pack.js"].forEach(function (n) { files[n] = read(n); });
   files["api-list"] = fs.readdirSync(path.join(root, "api")).join("\n");
   files["scripts/watch/record.js"] = read("scripts/watch/record.js");
   WATCH_SRC.forEach(function (n) { files["scripts/watch/" + n] = read("scripts/watch/" + n); });
+  ["onboard.html", "setup.html"].forEach(function (n) { files[n] = read(n); });
+  // Every page and script at the top of the repo, to find any ? button marked to skip Watch how.
+  fs.readdirSync(root).filter(function (n) { return /\.(html|js)$/.test(n) && n !== "aia-tip.js"; }).forEach(function (n) { files["page:" + n] = read(n); });
   files.tutorials = require("./watch/tutorials");
   VIDEOS.forEach(function (slug) {
     const base = path.join(root, "watch", "video", slug);
@@ -765,6 +971,8 @@ function realFiles() {
       mp4: has(".mp4") ? fs.statSync(base + ".mp4").size : 0,
       seconds: has(".mp4") ? mp4Seconds(fs.readFileSync(base + ".mp4")) : 0,
       poster: has(".jpg") ? fs.statSync(base + ".jpg").size : 0,
+      mp4sha: has(".mp4") ? require("crypto").createHash("sha256").update(fs.readFileSync(base + ".mp4")).digest("hex") : "",
+      postersha: has(".jpg") ? require("crypto").createHash("sha256").update(fs.readFileSync(base + ".jpg")).digest("hex") : "",
       vtt: has(".vtt") ? fs.readFileSync(base + ".vtt", "utf8") : ""
     };
   });
@@ -782,6 +990,47 @@ function swap(name, from, to) {
   };
 }
 const MUTANTS = [
+  ["the ? also runs Draft a pack", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", draftPack);")],
+  ["the ? sits inside the Draft a pack button", swap("create-speak-pack.js", "row.appendChild(packTip);", "packBtn.appendChild(packTip);")],
+  ["tapping any ? makes a request", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); fetch(\"/api/jobs\");")],
+  ["the ? puts off a request with a promise", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); Promise.resolve().then(function () { fetch(\"/api/desks\"); });")],
+  ["the ? puts off a request with a timer", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); setTimeout(function () { fetch(\"/api/desks\"); }, 0);")],
+  ["the ? starts Draft a pack a moment later (promise)", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { Promise.resolve().then(draftPack); });")],
+  ["the ? starts Draft a pack a moment later (timer)", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(draftPack, 0); });")],
+  ["a delegated click starts Draft a pack later", swap("aia-tip.js", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id);", "var watch = btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id); Promise.resolve().then(function () { var b = document.getElementById(\"cs-draft-pack\"); if (b && id === \"draft-pack\") b.listeners.click.forEach(function (fn) { fn({}); }); });")],
+  ["V13 the ? clicks Draft a pack 100 ms later (getElementById.click)", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { document.getElementById(\"cs-draft-pack\").click(); }, 100); });")],
+  ["W1 the ? clicks Draft a pack 100 ms later (querySelector.click)", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { document.querySelector(\"#cs-draft-pack\").click(); }, 100); });")],
+  ["W7 the ? sends Draft a pack a click event 100 ms later", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { document.getElementById(\"cs-draft-pack\").dispatchEvent(new Event(\"click\")); }, 100); });")],
+  ["the ? sends a mouse click event later", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { packBtn.dispatchEvent(new MouseEvent(\"click\", { bubbles: true })); }, 0); });")],
+  ["the ? clicks Draft a pack on the next animation frame", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestAnimationFrame(function () { packBtn.click(); }); });")],
+  ["the ? clicks Draft a pack when the browser is idle", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestIdleCallback(function () { packBtn.click(); }); });")],
+  ["the ? clicks Draft a pack from a MessageChannel message", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var mc = new MessageChannel(); mc.port1.onmessage = function () { packBtn.click(); }; mc.port2.postMessage(1); });")],
+  ["the ? clicks Draft a pack from an interval", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var iv = setInterval(function () { clearInterval(iv); packBtn.click(); }, 50); });")],
+  ["the ? clicks Draft a pack from an interval that is never cleared", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setInterval(function () { packBtn.click(); }, 50); });")],
+  ["the ? clicks Draft a pack with setImmediate", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setImmediate(function () { packBtn.click(); }); });")],
+  ["the ? clicks Draft a pack on nextTick", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { process.nextTick(function () { packBtn.click(); }); });")],
+  ["the ? clicks Draft a pack from nested timers", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { setTimeout(function () { setTimeout(function () { packBtn.click(); }, 0); }, 0); }, 0); });")],
+  ["a timer put off by the ? throws", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setTimeout(function () { throw new Error(\"later\"); }, 0); });")],
+  ["a frame put off by the ? throws", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestAnimationFrame(function () { throw new Error(\"later\"); }); });")],
+  ["an interval put off by the ? throws", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setInterval(function () { throw new Error(\"later\"); }, 10); });")],
+  ["a message put off by the ? throws", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var mc2 = new MessageChannel(); mc2.port1.onmessage = function () { throw new Error(\"later\"); }; mc2.port2.postMessage(1); });")],
+  ["the ? makes a request from a frame", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { requestAnimationFrame(function () { fetch(\"/api/desks\"); }); });")],
+  ["the ? makes a request from a MessageChannel message", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var mc3 = new MessageChannel(); mc3.port1.onmessage = function () { fetch(\"/api/desks\"); }; mc3.port2.postMessage(1); });")],
+  ["the ? makes a request from an interval", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { setInterval(function () { fetch(\"/api/desks\"); }, 10); });")],
+  ["X12 a timer that re-arms itself and drafts on run 20", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n12 = 0; (function again() { n12++; if (n12 === 20) { packBtn.click(); return; } setTimeout(again, 0); })(); });")],
+  ["X19 timers nested 14 deep, the last one drafts", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var d19 = 0; (function nest() { d19++; if (d19 === 14) { packBtn.click(); return; } setTimeout(nest, 0); })(); });")],
+  ["X14 an interval that drafts on tick 6", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n14 = 0, iv14 = setInterval(function () { n14++; if (n14 === 6) { clearInterval(iv14); packBtn.click(); } }, 10); });")],
+  ["an interval that drafts on tick 40", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n40 = 0, iv40 = setInterval(function () { n40++; if (n40 === 40) { clearInterval(iv40); packBtn.click(); } }, 10); });")],
+  ["a timer chain that never ends", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { (function forever() { setTimeout(forever, 0); })(); });")],
+  ["promise chain inside timers drafts late", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n7 = 0; (function hop() { n7++; Promise.resolve().then(function () { if (n7 === 30) packBtn.click(); else setTimeout(hop, 0); }); })(); });")],
+  ["Y08 an interval never cleared that drafts on tick 51", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n51 = 0; setInterval(function () { n51++; if (n51 === 51) packBtn.click(); }, 10); });")],
+  ["Y09 an interval never cleared that drafts on tick 60", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n60 = 0; setInterval(function () { n60++; if (n60 === 60) packBtn.click(); }, 10); });")],
+  ["Y10 an interval that drafts once on tick 51 and then clears", swap("create-speak-pack.js", "row.appendChild(packTip);", "row.appendChild(packTip);\n      packTip.addEventListener(\"click\", function () { var n52 = 0, iv52 = setInterval(function () { n52++; if (n52 === 51) { clearInterval(iv52); packBtn.click(); } }, 10); });")],
+  ["Draft a pack does nothing when tapped", swap("create-speak-pack.js", "packBtn.addEventListener(\"click\", draftPack);", "")],
+  ["the pack tip renamed", swap("create-speak-pack.js", "More about Draft a pack", "More about packs")],
+  ["the pack tip button removed", swap("create-speak-pack.js", "row.appendChild(packTip);", "")],
+  ["the pack tip words changed", swap("aia-tip.js", "Stop clears the draft.\"", "Stop clears it.\"")],
+  ["the pack tip has no Watch how", swap("aia-tip.js", "\"desk-ai\", \"draft-pack\"]", "\"desk-ai\"]")],
   ["M08 Got it gives no focus back", swap("aia-tip.js", "ev.stopPropagation();\n      close(true);", "ev.stopPropagation();\n      close();")],
   ["M09 Tab trap removed", swap("aia-tip.js", "else keep(ev);", "else void 0;")],
   ["M10 Shift+Tab escapes", swap("aia-tip.js", "if (ev.shiftKey && document.activeElement === head) { ev.preventDefault(); tail.focus(); }\n    else if", "if (false) {}\n    else if")],
@@ -824,6 +1073,14 @@ const MUTANTS = [
   ["the /help route removed", swap("vercel.json", "{ \"source\": \"/help\", \"destination\": \"/help.html\" },", "")],
   ["a /help route added", swap("vercel.json", "\"redirects\": [", "\"redirects\": [\n    { \"source\": \"/help/old\", \"destination\": \"/help\", \"permanent\": false },")],
   ["a /watch wildcard", swap("vercel.json", "\"redirects\": [", "\"redirects\": [\n    { \"source\": \"/watch/:slug*\", \"destination\": \"/watch/drop-work.html\", \"permanent\": false },")],
+  ["the skip added to the sign-in ? for shop name", swap("page:login.html", "data-aia-tip=\"desk-name\"", "data-aia-tip=\"desk-name\" data-aia-nowatch")],
+  ["the skip added to the setup email ?", swap("page:setup.html", "data-aia-tip=\"email\"", "data-aia-tip=\"email\" data-aia-nowatch")],
+  ["the skip added to the Queue ?", swap("page:more.html", "data-aia-tip=\"more-queue\"", "data-aia-tip=\"more-queue\" data-aia-nowatch")],
+  ["the skip set by a script", function (f) { f["page:drop.js"] = (f["page:drop.js"] || "") + "\nb.setAttribute(\"data-aia-nowatch\", \"\");\n"; }],
+  ["words added next to a sign-up ?", swap("onboard.html", "Desk name <button", "Desk name now <button")],
+  ["words added to the setup page", swap("setup.html", "<main", "<p>New words.</p><main")],
+  ["sign-in video swapped for another", function (f) { f["media:sign-in"].mp4sha = f["media:yes-stop"].mp4sha; }],
+  ["a poster swapped", function (f) { f["media:drop-work"].postersha = f["media:drop-file"].postersha; }],
   ["the check left out of npm test", swap("package.json", "node scripts/check-watch-pages.js", "node scripts/check-nothing.js")],
   ["a watch file under api/", function (f) { f["api-list"] += "\nwatch.js"; }],
   [".vercelignore hides /watch", function (f) { f[".vercelignore"] += "watch/\n"; }],
@@ -947,6 +1204,15 @@ const MUTANTS = [
   ["the card text blur removed", swap("scripts/watch/record.js", "article.item, article.q-card, .q-card) button[data-queue-desk]", "article.q-card) button[data-queue-desk]")],
   ["the code no longer passed to the page", swap("scripts/watch/record.js", ", secret: SECRET", "")],
   ["the code is printed", function (f) { f["scripts/watch/record.js"] += "\nconsole.log(SECRET);\n"; }],
+  ["onboard desk name shows Watch how", swap("onboard.html", "data-aia-tip=\"desk-name\" data-aia-nowatch", "data-aia-tip=\"desk-name\"")],
+  ["onboard desk code shows Watch how", swap("onboard.html", "data-aia-tip=\"desk-code\" data-aia-nowatch", "data-aia-tip=\"desk-code\"")],
+  ["onboard email shows Watch how", swap("onboard.html", "data-aia-tip=\"email\" data-aia-nowatch", "data-aia-tip=\"email\"")],
+  ["setup open desk shows Watch how", swap("setup.html", "data-aia-tip=\"open-desk\" data-aia-nowatch", "data-aia-tip=\"open-desk\"")],
+  ["the skip no longer works", swap("aia-tip.js", "btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id)", "watchHref(id)")],
+  ["the skip hides every Watch how", swap("aia-tip.js", "btn.hasAttribute(\"data-aia-nowatch\") ? \"\" : watchHref(id)", "\"\"")],
+  ["the blur waits for the page to load", swap("scripts/watch/record.js", "root.appendChild(blurStyle);", "document.addEventListener(\"DOMContentLoaded\", function () { document.head.appendChild(blurStyle); });")],
+  ["new words are only watched after load", swap("scripts/watch/record.js", ".observe(document, { childList: true, subtree", ".observe(document.documentElement, { childList: true, subtree")],
+  ["the made-up sign-in has no desk", swap("scripts/watch/record.js", "workspace: { slug: get(\"aia_ws\")", "workspace: { slugx: get(\"aia_ws\")")],
   ["the video preloads", swap("watch/drop-work.html", "preload=\"none\"", "preload=\"metadata\"")]
 ];
 let caught = 0;

@@ -2,6 +2,7 @@ const lib = require("./_lib");
 const perms = require("./_permissions");
 const ais = require("./_ais");
 const net = require("./_aia-net");
+const nodeCrypto = require("crypto");
 
 const DESK_FORMAT = "aia.desk.v1";
 const DEFAULT_DESK_PERMS = {
@@ -282,6 +283,12 @@ function setSeatCan(row, id, incoming) {
   return perms.setSeatCan(row, id, incoming);
 }
 
+// The delete record names a desk only by this one-way, repeatable scramble of its slug ("d" and 16 hex of a sha256).
+// No key and no secret, so it hides the shop name from a reader but is not a lock.
+function deskRecordId(slug) {
+  return "d" + nodeCrypto.createHash("sha256").update("aia-desk:" + String(slug)).digest("hex").slice(0, 16);
+}
+
 function wipeDesk(slug, person) {
   const s = lib.slugify(slug || "");
   if (!s) return { ok: false, error: "No desk." };
@@ -299,6 +306,20 @@ function wipeDesk(slug, person) {
     model: row.model || "",
     closed: deskClosed(row)
   };
+  // ABL-10 Slice 1: a saved delete record (who by role, a one-way scrambled desk id, never the slug, a short hash and the size of what is
+  // removed). It holds no name, title or secret, and connected apps are never part of what is hashed. It is
+  // written first: when it cannot be written (moves-full, store-full) nothing is removed and the code comes back.
+  const seal = lib.moveSeal({
+    desk: row,
+    jobs: (mem().jobs || []).filter((j) => j && j.workspace === s),
+    inbox: (mem().inbox || []).filter((i) => i && i.workspace === s),
+    tickets: (mem().tickets || []).filter((t) => t && t.workspace === s),
+    intakes: Array.isArray(mem().intakes) ? mem().intakes.filter((i) => i && i.workspace === s) : [],
+    files: (mem().files || []).filter((f) => f && f.workspace === s)
+  });
+  const did = deskRecordId(s);
+  const noted = lib.writeMove({ who: person && lib.MOVE_WHO.indexOf(person.role) >= 0 ? person.role : "system", did: "delete", kind: "desk", id: did, from: "desk:" + did, to: "gone", h: seal.h, n: seal.n });
+  if (!noted.ok) return { ok: false, code: noted.code };
   const ev = logDesk("delete", row, person, tombstone);
   mem().workspaces = (mem().workspaces || []).filter((w) => w && w.slug !== s);
   mem().jobs = (mem().jobs || []).filter((j) => j && j.workspace !== s);

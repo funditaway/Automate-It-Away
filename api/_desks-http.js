@@ -386,6 +386,7 @@ module.exports = async function handler(req, res) {
       return res.status(409).json({ ok: false, error: "Type the shop name to delete this desk. Cards on it go with it. The deletion log stays.", need: row.biz || row.slug });
     }
     const wiped = wipeDesk(row.slug, person);
+    if (!wiped.ok) return res.status(409).json(wiped);
     await save();
     return res.status(200).json({ ok: true, deleted: wiped.slug, name: wiped.name, event: wiped.event });
   }
