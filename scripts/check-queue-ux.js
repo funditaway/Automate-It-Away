@@ -76,6 +76,12 @@ function deskContractFaults(src) {
   if (bad.length) fail("desk.html queue contract drifted: " + bad.join("; "));
 })();
 pass("desk.html queue host intact");
+if (!desk.includes('<div class="banner" id="banner">Cards waiting on this desk.</div>') ||
+    (desk.match(/banner\.textContent = "Cards waiting on this desk\.";/g) || []).length !== 2 ||
+    !desk.includes('banner.textContent = "Cards waiting on this desk. Members see your instructions.";')) {
+  fail("desk.html banner wording drifted");
+}
+pass("desk.html banner wording is consistent");
 if (desk.includes("<h3>No?</h3>") || desk.includes(">No</button>") || desk.includes("return \"No\"")) {
   fail("desk.html Stop / Kill confirm still paints No");
 }
