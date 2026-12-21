@@ -69,13 +69,30 @@ async function voiceKeyAction(req, res, body, action) {
     if (!target) return res.status(404).json({ ok: false, error: "No desk with that name." });
     const ws = target.ws;
     lib.ensurePeople(ws);
-    const wantSeat = String(body.personId || body.seat || "").trim() || (target.owns ? "" : String(found.person.id || ""));
+    const people = ws.people || [];
+    const isOpenSeat = (p) => !!p && VOICE_KEY_SEAT_OPEN.indexOf(String(p.status == null ? "" : p.status).trim().toLowerCase()) >= 0;
+    // The signed-in seat only speaks for this desk when the session is on this same desk.
+    const sameDesk = !!(found.workspace && found.workspace.slug === ws.slug);
+    const asked = String(body.personId || body.seat || "").trim();
+    let wantSeat = asked;
+    if (!wantSeat && !target.owns) {
+      // A desk this account only holds a seat on: default to this account's own seat there,
+      // never the signed-in seat id (p_owner on its own home desk) from another desk.
+      const linked = people.find((p) => p && p.accountId && p.accountId === acc.id && isOpenSeat(p))
+        || people.find((p) => p && p.accountId && p.accountId === acc.id) || null;
+      wantSeat = linked ? String(linked.id) : (sameDesk ? String(found.person.id || "") : "");
+    }
     const seat = wantSeat
-      ? (ws.people || []).find((p) => p && p.id === wantSeat) || null
-      : (ws.people || []).find((p) => p && p.id === "p_owner") || (ws.people || []).find((p) => p && isOwner(p)) || null;
-    const seatOpen = seat && VOICE_KEY_SEAT_OPEN.indexOf(String(seat.status == null ? "" : seat.status).trim().toLowerCase()) >= 0;
-    // A desk this account only holds a seat on: the key is for that account's own seat there.
-    const seatMine = seat && (target.owns || (seat.accountId && seat.accountId === acc.id) || seat.id === found.person.id);
+      ? people.find((p) => p && p.id === wantSeat) || null
+      : (target.owns ? people.find((p) => p && p.id === "p_owner") || people.find((p) => p && isOwner(p)) || null : null);
+    const seatOpen = isOpenSeat(seat);
+    // A desk this account only holds a seat on: the key is for that account's own seat there, and
+    // only while this account still holds an open seat there (an inactive helper seat mints nothing).
+    const linkedSeats = people.filter((p) => p && p.accountId && p.accountId === acc.id);
+    const heldOpen = linkedSeats.length
+      ? linkedSeats.some(isOpenSeat)
+      : (sameDesk && isOpenSeat(people.find((p) => p && p.id === found.person.id && (!p.accountId || p.accountId === acc.id))));
+    const seatMine = seat && (target.owns || (heldOpen && ((seat.accountId && seat.accountId === acc.id) || (sameDesk && seat.id === found.person.id))));
     if (!seatOpen || !seatMine) return res.status(404).json({ ok: false, error: "No open seat with that name on this desk." });
     const key = crypto.randomBytes(32).toString("base64url");
     const row = {

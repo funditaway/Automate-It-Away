@@ -648,6 +648,71 @@ async function behavior() {
     const allRaw = [rawKey, helperKey, key2, key3, key4, key5, beaKey, mk6.body && mk6.body.key].filter(Boolean);
     check("makenostore", allRaw.length >= 6 && allRaw.every(function (k) { return finalDisk.indexOf(k) < 0; }), "after every Slice C step no raw key is stored");
     check("makenolog", allRaw.every(function (k) { return logged.every(function (l) { return l.indexOf(k) < 0; }); }), "after every Slice C step no raw key is logged");
+
+    // Probe Slice C fix: a helper on another account's desk can never mint that desk's owner key.
+    // Bob owns adv-bob (seat p_owner there) and holds helper seat p_bob on Ann's adv-ann.
+    {
+      const PWBOB = "bob-voice-pass-5", PWANN2 = "ann2-voice-pass-6";
+      for (const [slug, name, pin, email, pw] of [["adv-ann", "Ann Two", "6161", "ann2@vc.test", PWANN2], ["adv-bob", "Bob", "7171", "bob@vc.test", PWBOB]]) {
+        const r = await authPost({ "x-workspace": slug }, { action: "open", slug: slug, biz: slug, name: name, pin: pin, email: email, password: pw });
+        check("setup", r.statusCode === 201, "cross-desk setup: open desk " + slug + ": " + brief(r).slice(0, 160));
+      }
+      const ann2Ws = wsOf("adv-ann");
+      const ann2Acc = accOfDesk("adv-ann"), bobAcc = accOfDesk("adv-bob");
+      const bobSeat = { id: "p_bob", name: "Bob Helper", role: "helper", kind: "helper", status: "approved", accountId: bobAcc && bobAcc.id };
+      if (ann2Ws && bobAcc) {
+        ensurePeople(ann2Ws);
+        ann2Ws.people.push(bobSeat);
+        bobAcc.memberDesks = Array.isArray(bobAcc.memberDesks) ? bobAcc.memberDesks : [];
+        if (bobAcc.memberDesks.indexOf("adv-ann") < 0) bobAcc.memberDesks.push("adv-ann");
+      }
+      await save();
+      const bobPw = await pwLogin("bob@vc.test", PWBOB);
+      const bobSess = (mem.sessions || []).find(function (x) { return x && bobPw && x.tokenHash === hashPin("session|" + bobPw); });
+      check("setup", !!(ann2Acc && bobAcc && bobPw) && !!bobAcc.password && !!ann2Acc.password && bobAcc.id !== ann2Acc.id && !!bobSess && bobSess.workspace === "adv-bob" && bobSess.personId === "p_owner", "cross-desk setup: Bob signed in with his password on his own desk adv-bob as p_owner, helper p_bob on adv-ann: " + JSON.stringify(bobSess && { workspace: bobSess.workspace, personId: bobSess.personId }));
+      const bobKeys = function () { return keysOf(bobAcc).slice(); };
+      const annOwnerKeys = function () { return bobKeys().filter(function (k) { return k && k.workspace === "adv-ann" && k.personId === "p_owner"; }); };
+      let nOwner0 = 0;
+      const tryMake = async function (extra) { return acctPost(H("adv-bob", bobPw), Object.assign({ action: "voice-key-make", workspace: "adv-ann" }, extra || {})); };
+
+      // Active helper p_bob.
+      bobSeat.status = "approved";
+      let n0 = bobKeys().length; nOwner0 = annOwnerKeys().length;
+      const xOwner = await tryMake({ personId: "p_owner" });
+      check("crossdesk", xOwner.statusCode === 404 && !(xOwner.body && xOwner.body.key) && bobKeys().length === n0 && annOwnerKeys().length === nOwner0, "active helper p_bob on adv-ann, signed in on adv-bob, make { workspace: adv-ann, personId: p_owner }: 404, no key: " + brief(xOwner));
+      const xOwnerSeat = await tryMake({ seat: "p_owner" });
+      check("crossdesk", xOwnerSeat.statusCode === 404 && !(xOwnerSeat.body && xOwnerSeat.body.key) && bobKeys().length === n0 && annOwnerKeys().length === nOwner0, "active helper p_bob, make { workspace: adv-ann, seat: p_owner }: 404, no key: " + brief(xOwnerSeat));
+      nOwner0 = annOwnerKeys().length; n0 = bobKeys().length;
+      const xOwn = await tryMake();
+      const xOwnRow = bobKeys().find(function (k) { return xOwn.body && xOwn.body.voiceKey && k && k.id === xOwn.body.voiceKey.id; });
+      check("crossdeskown", xOwn.statusCode === 200 && xOwn.body.voiceKey && xOwn.body.voiceKey.workspace === "adv-ann" && xOwn.body.voiceKey.personId === "p_bob" && !!xOwnRow && xOwnRow.personId === "p_bob" && xOwnRow.workspace === "adv-ann" && bobKeys().length === n0 + 1 && annOwnerKeys().length === nOwner0, "active helper p_bob, make { workspace: adv-ann } (no personId): a key for p_bob only, never p_owner, in the reply and in stored acc.voiceKeys: " + brief(xOwn) + " stored=" + JSON.stringify(xOwnRow && { workspace: xOwnRow.workspace, personId: xOwnRow.personId }));
+      const xOwnVoice = await voice({ key: xOwn.body && xOwn.body.key, text: "how many" });
+      check("crossdeskown", !!xOwnRow && xOwnVoice.statusCode === 200, "the helper's own cross-desk key works on the voice door: " + brief(xOwnVoice));
+      const xSelf = await tryMake({ personId: "p_bob" });
+      check("crossdeskown", xSelf.statusCode === 200 && xSelf.body.voiceKey && xSelf.body.voiceKey.personId === "p_bob", "active helper p_bob, make { workspace: adv-ann, personId: p_bob }: a key for p_bob: " + brief(xSelf));
+
+      // Inactive helper p_bob.
+      bobSeat.status = "inactive";
+      await save();
+      for (const c of [["no personId", {}], ["personId p_owner", { personId: "p_owner" }], ["personId p_bob", { personId: "p_bob" }]]) {
+        n0 = bobKeys().length; nOwner0 = annOwnerKeys().length;
+        const r = await tryMake(c[1]);
+        check("crossdeskinactive", r.statusCode === 404 && !(r.body && r.body.key) && bobKeys().length === n0 && annOwnerKeys().length === nOwner0, "inactive helper p_bob on adv-ann, signed in on adv-bob, make { workspace: adv-ann, " + c[0] + " }: 404, no key: " + brief(r));
+      }
+      // Inactive helper, with the request naming adv-ann as the signed-in desk (x-workspace).
+      for (const c of [["no personId", {}], ["personId p_owner", { personId: "p_owner" }], ["personId p_bob", { personId: "p_bob" }]]) {
+        n0 = bobKeys().length; nOwner0 = annOwnerKeys().length;
+        const r = await acctPost(H("adv-ann", bobPw), Object.assign({ action: "voice-key-make", workspace: "adv-ann" }, c[1]));
+        check("crossdeskinactive", r.statusCode !== 200 && !(r.body && r.body.key) && bobKeys().length === n0 && annOwnerKeys().length === nOwner0, "inactive helper p_bob on adv-ann, Bob's session with x-workspace adv-ann, make { workspace: adv-ann, " + c[0] + " }: refused, no key: " + brief(r));
+      }
+      bobSeat.status = "approved";
+      await save();
+
+      // The owner of adv-ann still makes her own key there (default p_owner).
+      const ann2Pw = await pwLogin("ann2@vc.test", PWANN2);
+      const annOwn = await acctPost(H("adv-ann", ann2Pw), { action: "voice-key-make" });
+      check("makeseat", annOwn.statusCode === 200 && annOwn.body.voiceKey && annOwn.body.voiceKey.workspace === "adv-ann" && annOwn.body.voiceKey.personId === "p_owner", "owner of adv-ann, make with no personId: her own p_owner key: " + brief(annOwn));
+    }
   }
 
   // ---- Static: door lives in api/auth.js, no new api file, key never read from query ----
@@ -697,10 +762,10 @@ const MUTS = [
   { name: "lastUsedAt bumped on 429 (30/10-min cap)", groups: ["lastused429"], from: "    // Over the cap: 429, and lastUsedAt is not bumped.\n", to: "    // Over the cap: 429, and lastUsedAt is not bumped.\n    row.lastUsedAt = new Date(now).toISOString();\n" },
   { name: "lastUsedAt bumped on 429 (20/day Drop cap)", groups: ["lastused429"], from: "      row.drops = drops;\n      await save();\n      return res.status(429)", to: "      row.drops = drops;\n      row.lastUsedAt = new Date(now).toISOString();\n      await save();\n      return res.status(429)" },
   { name: "money words in a Drop set the card amount", groups: ["dropmoney"], from: "  fields.holdCapturedJob(job);\n  job.amount = null;", to: "  fields.holdCapturedJob(job);\n  { const mm = String(text).match(/\\$\\s*(\\d+)/); if (mm) job.amount = Number(mm[1]); }\n  if (job.amount == null) job.amount = null;" },
-  { name: "voice door missing (route line removed)", groups: ["auth", "count", "desk", "door", "drop", "dropbody", "dropcap", "dropempty", "dropfan", "dropmoney", "dropwait", "dropwho", "empty", "expiry", "lastused", "lastused429", "leak", "logoutall", "logoutkeep", "makeworks", "next", "nopass", "plain", "pwrevoke", "pwrevokeauth", "rate", "refuse", "revoke", "revokecross", "revoked", "revokeproof", "seat", "seatstatus", "sender", "setup", "trim", "unknown", "urlkey"], from: "  if (wantsVoice(req)) return voice(req, res);\n", to: "" },
+  { name: "voice door missing (route line removed)", groups: ["auth", "count", "crossdeskown", "desk", "door", "drop", "dropbody", "dropcap", "dropempty", "dropfan", "dropmoney", "dropwait", "dropwho", "empty", "expiry", "lastused", "lastused429", "leak", "logoutall", "logoutkeep", "makeworks", "next", "nopass", "plain", "pwrevoke", "pwrevokeauth", "rate", "refuse", "revoke", "revokecross", "revoked", "revokeproof", "seat", "seatstatus", "sender", "setup", "trim", "unknown", "urlkey"], from: "  if (wantsVoice(req)) return voice(req, res);\n", to: "" },
   { file: H, name: "make skips the password proof (desk-code session can make a key)", groups: ["makeproof", "revokeproof"], from: "  const refused = require(\"./_account\").writeRefused(req, acc, action, body);\n  if (refused) return res.status(403).json(refused);\n", to: "" },
   { file: H, name: "make allowed on a desk-code-only account (no password)", groups: ["makenopass"], from: "  if (!acc.password) return res.status(403).json(require(\"./_account\").signInAgain());\n", to: "" },
-  { file: H, name: "make stores the raw key instead of its hash", groups: ["expiry", "logoutall", "logoutkeep", "makehash", "makenolog", "makenostore", "makeworks", "pwrevoke", "revokecross", "revokeproof", "setup"], from: "      keyHash: lib.hashPin(\"voice|\" + key),\n", to: "      keyHash: key,\n" },
+  { file: H, name: "make stores the raw key instead of its hash", groups: ["crossdeskown", "expiry", "logoutall", "logoutkeep", "makehash", "makenolog", "makenostore", "makeworks", "pwrevoke", "revokecross", "revokeproof", "setup"], from: "      keyHash: lib.hashPin(\"voice|\" + key),\n", to: "      keyHash: key,\n" },
   { file: H, name: "make stores the raw key beside its hash", groups: ["makehash", "makenolog", "makenostore"], from: "      keyHash: lib.hashPin(\"voice|\" + key),\n", to: "      keyHash: lib.hashPin(\"voice|\" + key),\n      key: key,\n" },
   { file: H, name: "list leaks keyHash", groups: ["list", "listleak", "makenostore", "revokeleak"], from: "    revokedAt: k.revokedAt || \"\"\n  };\n}\n", to: "    revokedAt: k.revokedAt || \"\",\n    keyHash: k.keyHash || \"\"\n  };\n}\n" },
   { file: H, name: "turn off skips the password proof", groups: ["revokeproof"], from: "  const refused = require(\"./_account\").writeRefused(req, acc, action, body);\n  if (refused) return res.status(403).json(refused);\n", to: "  const refused = action !== \"voice-key-revoke\" && require(\"./_account\").writeRefused(req, acc, action, body);\n  if (refused) return res.status(403).json(refused);\n" },
@@ -710,7 +775,11 @@ const MUTS = [
   { file: H, name: "password change on /api/account does not turn off voice keys", groups: ["pwrevoke"], from: "      // Slice C: changing the account password turns off every voice key on it.\n      revokeVoiceKeys(acc);\n", to: "" },
   { file: A, name: "password change on /api/auth does not turn off voice keys", groups: ["pwrevokeauth"], from: "      // Slice C: changing the account password turns off every voice key on it.\n      if (Array.isArray(acc.voiceKeys)) {\n        const offAt = new Date().toISOString();\n        acc.voiceKeys.forEach((k) => { if (k && !k.revokedAt) k.revokedAt = offAt; });\n      }\n", to: "" },
   { file: H, name: "logout-all does not turn off voice keys", groups: ["logoutall"], from: "    // Slice C: signing out everywhere turns off every voice key on this account.\n    revokeVoiceKeys(account);\n", to: "" },
-  { file: H, name: "the voice key routes are missing", groups: ["expiry", "list", "listleak", "logoutall", "logoutkeep", "make", "makehash", "makenolog", "makenopass", "makenostore", "makeproof", "makeseat", "makeworks", "pwrevoke", "pwrevokeauth", "revoke", "revokecross", "revokeline", "revokeproof", "setup"], from: "  if (VOICE_KEY_ACTIONS.indexOf(action) >= 0) return voiceKeyAction(req, res, body, action);\n", to: "" },
+  { file: H, name: "cross-desk: the signed-in seat id counts on another desk (sameDesk always true)", groups: ["crossdesk"], from: "    const sameDesk = !!(found.workspace && found.workspace.slug === ws.slug);\n", to: "    const sameDesk = true;\n" },
+  { file: H, name: "cross-desk: omitted seat defaults to the signed-in seat id from another desk", groups: ["crossdeskown"], from: "      wantSeat = linked ? String(linked.id) : (sameDesk ? String(found.person.id || \"\") : \"\");\n", to: "      wantSeat = String(found.person.id || \"\");\n" },
+  { file: H, name: "cross-desk: seatMine matches the signed-in seat id without the same-desk check", groups: ["crossdesk"], from: "(sameDesk && seat.id === found.person.id))));", to: "(seat.id === found.person.id))));" },
+  { file: H, name: "cross-desk: an inactive helper seat still counts as open", groups: ["crossdeskinactive"], from: "VOICE_KEY_SEAT_OPEN.indexOf(String(p.status == null ? \"\" : p.status).trim().toLowerCase()) >= 0;", to: "VOICE_KEY_SEAT_OPEN.indexOf(String(p.status == null ? \"\" : p.status).trim().toLowerCase()) >= 0 || String(p.status || \"\").trim().toLowerCase() === \"inactive\";" },
+  { file: H, name: "the voice key routes are missing", groups: ["crossdesk", "crossdeskinactive", "crossdeskown", "expiry", "list", "listleak", "logoutall", "logoutkeep", "make", "makehash", "makenolog", "makenopass", "makenostore", "makeproof", "makeseat", "makeworks", "pwrevoke", "pwrevokeauth", "revoke", "revokecross", "revokeline", "revokeproof", "setup"], from: "  if (VOICE_KEY_ACTIONS.indexOf(action) >= 0) return voiceKeyAction(req, res, body, action);\n", to: "" },
 ];
 
 function applyMutant(dir, m) {
