@@ -495,6 +495,11 @@ module.exports = async function handler(req, res) {
       }
       const set = setAccountPassword(acc, body.password || body.next);
       if (!set.ok) return res.status(400).json({ ok: false, error: set.error });
+      // Slice C: changing the account password turns off every voice key on it.
+      if (Array.isArray(acc.voiceKeys)) {
+        const offAt = new Date().toISOString();
+        acc.voiceKeys.forEach((k) => { if (k && !k.revokedAt) k.revokedAt = offAt; });
+      }
       if (body.email && looksLikeEmail(body.email)) {
         const applied = applyAccountDetails(acc, { email: body.email });
         if (applied && applied.ok === false) return res.status(409).json({ ok: false, error: applied.error });

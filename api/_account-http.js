@@ -5,6 +5,105 @@ const {
   switchPlan, looksLikeEmail, passwordMatches, setAccountPassword, applyAccountDetails
 } = require("./_account");
 const aiaAdmin = require("./_aia-admin");
+const crypto = require("crypto");
+
+// ---- Siri / Voice shortcuts, Slice C: voice key make, list and turn off (server) ----
+// Stored only as acc.voiceKeys = [{ id, keyHash, workspace, personId, scope, createdAt, lastUsedAt, revokedAt }],
+// keyHash = hashPin("voice|" + key), the hash the voice door (api/auth.js) checks. The raw key is returned
+// once, in the make reply, and is never stored, logged or listed. Only password accounts, on a session
+// that account's own password sign-in proved (writeRefused). A key has no auto-expiry; it stops when it
+// is turned off, or when the account password changes or the account signs out everywhere.
+const VOICE_KEY_ACTIONS = ["voice-key-make", "voice-key-list", "voice-key-revoke"];
+const VOICE_KEY_OFF = "Voice key turned off.";
+const VOICE_KEY_SEAT_OPEN = ["", "approved", "active"];
+
+// Turn off every voice key on this account that is still on. Returns how many were turned off.
+function revokeVoiceKeys(acc) {
+  if (!acc || !Array.isArray(acc.voiceKeys)) return 0;
+  const at = new Date().toISOString();
+  let n = 0;
+  acc.voiceKeys.forEach((k) => { if (k && !k.revokedAt) { k.revokedAt = at; n += 1; } });
+  return n;
+}
+
+function publicVoiceKey(k) {
+  return {
+    id: String(k.id || ""),
+    workspace: String(k.workspace || ""),
+    personId: String(k.personId || ""),
+    scope: String(k.scope || ""),
+    createdAt: k.createdAt || "",
+    lastUsedAt: k.lastUsedAt || "",
+    revokedAt: k.revokedAt || ""
+  };
+}
+
+// The desk a key is for, only when this account owns it or holds a seat on it.
+function voiceKeyDesk(acc, found, want) {
+  const slug = lib.slugify(String(want || (found && found.workspace && found.workspace.slug) || ""));
+  const ws = slug ? (mem.workspaces || []).find((w) => w && w.slug === slug) : null;
+  if (!ws || !acc) return null;
+  const owns = lib.deskAccountIdOf(ws) === acc.id || (acc.desks || []).indexOf(ws.slug) >= 0;
+  const member = (acc.memberDesks || []).indexOf(ws.slug) >= 0 || (ws.people || []).some((p) => p && p.accountId && p.accountId === acc.id);
+  return owns || member ? { ws, owns } : null;
+}
+
+async function voiceKeyAction(req, res, body, action) {
+  const { found, account } = authAccount(req);
+  if (!found.workspace || !found.person || !account) {
+    return res.status(401).json({ ok: false, error: "Sign in first." });
+  }
+  const acc = account;
+  const rows = () => (Array.isArray(acc.voiceKeys) ? acc.voiceKeys : []);
+  if (action === "voice-key-list") {
+    refreshSession(req, res);
+    return res.status(200).json({ ok: true, voiceKeys: rows().filter(Boolean).map(publicVoiceKey) });
+  }
+  // Make and turn off: the same password proof as every other account change, and a password account.
+  const refused = require("./_account").writeRefused(req, acc, action, body);
+  if (refused) return res.status(403).json(refused);
+  if (!acc.password) return res.status(403).json(require("./_account").signInAgain());
+
+  if (action === "voice-key-make") {
+    const target = voiceKeyDesk(acc, found, body.workspace || body.desk || body.slug);
+    if (!target) return res.status(404).json({ ok: false, error: "No desk with that name." });
+    const ws = target.ws;
+    lib.ensurePeople(ws);
+    const wantSeat = String(body.personId || body.seat || "").trim() || (target.owns ? "" : String(found.person.id || ""));
+    const seat = wantSeat
+      ? (ws.people || []).find((p) => p && p.id === wantSeat) || null
+      : (ws.people || []).find((p) => p && p.id === "p_owner") || (ws.people || []).find((p) => p && isOwner(p)) || null;
+    const seatOpen = seat && VOICE_KEY_SEAT_OPEN.indexOf(String(seat.status == null ? "" : seat.status).trim().toLowerCase()) >= 0;
+    // A desk this account only holds a seat on: the key is for that account's own seat there.
+    const seatMine = seat && (target.owns || (seat.accountId && seat.accountId === acc.id) || seat.id === found.person.id);
+    if (!seatOpen || !seatMine) return res.status(404).json({ ok: false, error: "No open seat with that name on this desk." });
+    const key = crypto.randomBytes(32).toString("base64url");
+    const row = {
+      id: "vk_" + crypto.randomBytes(8).toString("hex"),
+      keyHash: lib.hashPin("voice|" + key),
+      workspace: ws.slug,
+      personId: String(seat.id),
+      scope: "voice",
+      createdAt: new Date().toISOString(),
+      lastUsedAt: "",
+      revokedAt: ""
+    };
+    if (!Array.isArray(acc.voiceKeys)) acc.voiceKeys = [];
+    acc.voiceKeys.push(row);
+    refreshSession(req, res);
+    await save();
+    return res.status(200).json({ ok: true, key: key, voiceKey: publicVoiceKey(row), hint: "Copy this key into your Shortcut now. It won't be shown again." });
+  }
+
+  // voice-key-revoke: only a key on this account. Another account's key id is simply not found.
+  const id = String(body.id || body.keyId || "").trim();
+  const hit = id ? rows().find((k) => k && String(k.id) === id) : null;
+  if (!hit) return res.status(404).json({ ok: false, error: "No voice key with that id." });
+  if (!hit.revokedAt) hit.revokedAt = new Date().toISOString();
+  refreshSession(req, res);
+  await save();
+  return res.status(200).json({ ok: true, message: VOICE_KEY_OFF, voiceKey: publicVoiceKey(hit), voiceKeys: rows().filter(Boolean).map(publicVoiceKey) });
+}
 
 function refreshSession(req, res) {
   if (req && req.__aiaSessionToken && typeof lib.sessionCookie === "function") {
@@ -223,6 +322,7 @@ module.exports = async function handler(req, res) {
   if (action === "mint") {
     if (!require("./_account-settings").accountKindFrom(body.accountKind)) return res.status(400).json({ ok: false, error: "Account kind must be human, ai, or si." });
   }
+  if (VOICE_KEY_ACTIONS.indexOf(action) >= 0) return voiceKeyAction(req, res, body, action);
   if (ACCOUNT_WRITES.indexOf(action) >= 0) {
     const w = authAccount(req);
     const refused = w.found.person ? require("./_account").writeRefused(req, w.account, action, body) : null;
@@ -317,6 +417,8 @@ module.exports = async function handler(req, res) {
       }
       const set = setAccountPassword(acc, body.password || body.next);
       if (!set.ok) return res.status(400).json({ ok: false, error: set.error });
+      // Slice C: changing the account password turns off every voice key on it.
+      revokeVoiceKeys(acc);
       if (body.email && looksLikeEmail(body.email)) {
         const applied = applyAccountDetails(acc, { email: body.email });
         if (applied && applied.ok === false) return res.status(409).json({ ok: false, error: applied.error });
@@ -367,6 +469,8 @@ module.exports = async function handler(req, res) {
       return res.status(401).json({ ok: false, error: "Sign in first." });
     }
     const removed = typeof lib.revokeSession === "function" ? lib.revokeSession("", { accountId: account.id }) : 0;
+    // Slice C: signing out everywhere turns off every voice key on this account.
+    revokeVoiceKeys(account);
     if (typeof lib.clearSessionCookie === "function") res.setHeader("Set-Cookie", lib.clearSessionCookie());
     await save();
     return res.status(200).json({ ok: true, loggedOut: true, all: true, removed });
