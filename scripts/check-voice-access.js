@@ -2,7 +2,8 @@
 "use strict";
 require("./_env-guard");
 // Siri / Voice shortcuts, Slice A (read-only voice door + key check), Slice B (add a Drop by voice)
-// and Slice C (voice key make, list and turn off on the server; password change / sign out everywhere turn keys off).
+// Slice C (voice key make, list and turn off on the server; password change / sign out everywhere turn keys off)
+// and Slice H (search History by voice, read only).
 // Slice B: "add a drop ..." / "drop ..." / "add drop ..." makes exactly one waiting card on the key's own desk.
 // POST /api/auth?via=voice with JSON { text } and the voice key only in "Authorization: Bearer".
 // On main 7001e579 there is no voice door, so this check fails there. Temp store and fake keys only.
@@ -715,6 +716,180 @@ async function behavior() {
     }
   }
 
+
+  // ---- Slice H: search History by voice ----
+  {
+    const L19 = function (n, list) { return "Found " + n + " in History: " + list; };
+    const L20 = function (s) { return "Nothing in History matches " + s + "."; };
+    const L21 = function (n) { return n + " match in History. Here are the newest 5."; };
+    const L22 = "What should I look for in History?";
+    const item = function (t, s, f) { return t + ", " + s + (f ? ", from " + f : "") + "."; };
+    const delta = desk("voice-delta", "3333", [
+      { id: "p_owner", name: "Dee Owner", role: "owner", pin: hashPin("3333"), status: "approved" },
+      { id: "p_hank", name: "Hank Hist", role: "helper", kind: "helper", status: "approved" },
+      { id: "p_otto", name: "Otto Hist", role: "helper", kind: "helper", status: "approved" }
+    ]);
+    const eps = desk("voice-epsilon", "4444", [{ id: "p_owner", name: "Eve Owner", role: "owner", pin: hashPin("4444"), status: "approved" }]);
+    void delta; void eps;
+    K.howner = "vk_hist_owner_delta_0123456789ab";
+    K.hhank = "vk_hist_hank_delta_0123456789abc";
+    K.hotto = "vk_hist_otto_delta_0123456789abc";
+    K.hrate = "vk_hist_rate_delta_0123456789abc";
+    K.heps = "vk_hist_owner_eps_0123456789abcd";
+    const accD = { id: "acc_voice_delta", email: "dee@example.test", password: "hashed-password-placeholder", desks: ["voice-delta"], voiceKeys: [
+      keyRow("k_howner", K.howner, "voice-delta", "p_owner"),
+      keyRow("k_hhank", K.hhank, "voice-delta", "p_hank"),
+      keyRow("k_hotto", K.hotto, "voice-delta", "p_otto"),
+      keyRow("k_hrate", K.hrate, "voice-delta", "p_owner")
+    ] };
+    const accE = { id: "acc_voice_epsilon", email: "eve@example.test", password: "hashed-password-placeholder", desks: ["voice-epsilon"], voiceKeys: [keyRow("k_heps", K.heps, "voice-epsilon", "p_owner")] };
+    mem.accounts.push(accD, accE);
+    const hj = function (id) { return accD.voiceKeys.concat(accE.voiceKeys).find(function (k) { return k.id === id; }); };
+    const agoH = function (hours) { return new Date(now - hours * 3600000).toISOString(); };
+    const histJobs = [
+      { id: "h_q1", workspace: "voice-delta", title: "Quote for Dana", status: "shipped", from: "Dana P", createdAt: agoH(1), amount: 999, ask: 999,
+        output: "HOUT-SECRET", result: "HRES-SECRET", draft: "HDRAFT-SECRET", agentDraft: { text: "HAGENT-SECRET" },
+        thread: [{ from: "Desk AI", text: "HTHREAD-SECRET" }], replies: [{ from: "Dee Owner", text: "HREPLY-SECRET" }] },
+      { id: "h_q2", workspace: "voice-delta", title: "Quote roof", status: "waiting", whoTapped: "Sam Tap", createdAt: agoH(2) },
+      { id: "h_q3", workspace: "voice-delta", title: "Quote fence", status: "killed", contactName: "Kim Contact", createdAt: agoH(3) },
+      { id: "h_q4", workspace: "voice-delta", title: "Quote deck", status: "held", createdAt: agoH(4) },
+      { id: "h_hank1", workspace: "voice-delta", title: "Quote Hank window", status: "exception", assignee: "Hank Hist", assigneeId: "p_hank", waitingOn: "helper", from: "Dee Owner", createdAt: agoH(5) },
+      { id: "h_otto1", workspace: "voice-delta", title: "Quote Otto door", status: "exception", assignee: "Otto Hist", assigneeId: "p_otto", waitingOn: "helper", createdAt: agoH(6) },
+      { id: "h_q7", workspace: "voice-delta", title: "Quote patio", status: "shipped", from: "Lee", createdAt: agoH(7) },
+      { id: "h_q8", workspace: "voice-delta", title: "Quote garage", status: "waiting", createdAt: agoH(8) },
+      { id: "h_eps", workspace: "voice-epsilon", title: "Quote EPSILON-SECRET", status: "waiting", from: "EPS-SENDER", createdAt: agoH(0.5) },
+      { id: "h_yes", workspace: "voice-delta", title: "Yes please confirm", status: "waiting", createdAt: agoH(9) },
+      { id: "h_milk", workspace: "voice-delta", title: "drop buy milk", status: "shipped", createdAt: agoH(10) }
+    ];
+    histJobs.forEach(function (j) { mem.jobs.push(j); });
+    if (!Array.isArray(mem.audit)) mem.audit = [];
+    mem.audit.push({ t: agoH(0.2), workspace: "voice-delta", action: "Quote audit AUDIT-SECRET", agent: "audit" });
+    await save();
+
+    const ownerAll = [
+      item("Quote for Dana", "Sent", "Dana P"),
+      item("Quote roof", "Needs you", "Sam Tap"),
+      item("Quote fence", "Stopped", "Kim Contact"),
+      item("Quote deck", "Waiting on the owner", ""),
+      item("Quote Hank window", "Waiting on a person", "Dee Owner"),
+      item("Quote Otto door", "Waiting on a person", ""),
+      item("Quote patio", "Sent", "Lee")
+    ];
+    const LEAK = /HOUT-SECRET|HRES-SECRET|HDRAFT-SECRET|HAGENT-SECRET|HTHREAD-SECRET|HREPLY-SECRET|999|AUDIT-SECRET|EPSILON-SECRET|EPS-SENDER|h_q1|j_beta/;
+    const itemsOk = function (r, want) {
+      const got = r.body && r.body.items;
+      return Array.isArray(got) && JSON.stringify(got) === JSON.stringify(want) && got.every(function (x) { return x && JSON.stringify(Object.keys(x).sort()) === JSON.stringify(["sender", "state", "title"]); });
+    };
+    const asItems = function (rows) { return rows.map(function (s) { const m = /^(.*), ([^,]+?)(?:, from (.*))?\.$/.exec(s); return m; }); };
+    void asItems;
+    const obj = function (title, state, sender) { return { title: title, state: state, sender: sender }; };
+
+    // >5 matches: line 21 + newest 5.
+    const s7 = await voice({ key: K.howner, text: "search history for quote" });
+    check("histmany", s7.statusCode === 200 && s7.body && s7.body.ok === true && say(s7) === L21(8) + " " + ownerAll.slice(0, 5).join(" "), "8 matches: line 21 + newest 5: " + brief(s7));
+    check("histmany", itemsOk(s7, [obj("Quote for Dana", "Sent", "Dana P"), obj("Quote roof", "Needs you", "Sam Tap"), obj("Quote fence", "Stopped", "Kim Contact"), obj("Quote deck", "Waiting on the owner", ""), obj("Quote Hank window", "Waiting on a person", "Dee Owner")]), "8 matches: items are the newest 5, only { title, state, sender }: " + JSON.stringify(s7.body && s7.body.items));
+    check("historder", s7.statusCode === 200 && String(say(s7)).indexOf("Quote garage") < 0 && String(say(s7)).indexOf("Quote patio") < 0 && String(say(s7)).indexOf("Quote for Dana") < String(say(s7)).indexOf("Quote roof") && String(say(s7)).indexOf("Quote roof") < String(say(s7)).indexOf("Quote fence"), "newest first; 6th and 7th oldest omitted: " + brief(s7));
+    check("histleak", s7.statusCode === 200 && !LEAK.test(brief(s7)), "no output, result, draft, thread, reply, amount, audit or other desk in say or JSON: " + brief(s7));
+    check("histiso", s7.statusCode === 200 && brief(s7).indexOf("EPSILON") < 0, "another desk's card never appears: " + brief(s7));
+
+    // 1-5 matches: line 19.
+    const s3 = await voice({ key: K.howner, text: "find roof in history" });
+    check("histfew", s3.statusCode === 200 && say(s3) === L19(1, item("Quote roof", "Needs you", "Sam Tap")) && itemsOk(s3, [obj("Quote roof", "Needs you", "Sam Tap")]), "\"find roof in history\": line 19, 1 match: " + brief(s3));
+    const s2 = await voice({ key: K.howner, text: "Look up patio in my history" });
+    check("histfew", s2.statusCode === 200 && say(s2) === L19(1, item("Quote patio", "Sent", "Lee")), "\"Look up patio in my history\": line 19: " + brief(s2));
+    const s4 = await voice({ key: K.howner, text: "history for Hank" });
+    check("histfew", s4.statusCode === 200 && say(s4) === L19(1, item("Quote Hank window", "Waiting on a person", "Dee Owner")), "\"history for Hank\": line 19: " + brief(s4));
+    const s5 = await voice({ key: K.howner, text: "search history Dana?" });
+    check("histfew", s5.statusCode === 200 && /^Found \d+ in History: /.test(String(say(s5))) && String(say(s5)).indexOf("Quote for Dana, Sent, from Dana P.") >= 0, "\"search history Dana?\": line 19: " + brief(s5));
+
+    // 0 matches: line 20.
+    for (const t of ["search history for zzzznothing", "find zzzznothing in history"]) {
+      const r = await voice({ key: K.howner, text: t });
+      check("histnone", r.statusCode === 200 && r.body && r.body.ok === true && say(r) === L20("zzzznothing") && Array.isArray(r.body.items) && r.body.items.length === 0, "\"" + t + "\": line 20: " + brief(r));
+    }
+
+    // Empty query: line 22.
+    for (const t of ["search history", "search history for", "find in history", "look up in history", "History", "search my history"]) {
+      const r = await voice({ key: K.howner, text: t });
+      check("histempty", r.statusCode === 200 && say(r) === L22 && Array.isArray(r.body && r.body.items) && r.body.items.length === 0, "empty \"" + t + "\": line 22: " + brief(r));
+    }
+
+    // Line 14 unchanged; bare "find Dana" / "look up Dana" stay line 14.
+    for (const t of ["find Dana", "look up Dana", "tell me a joke"]) {
+      const r = await voice({ key: K.howner, text: t });
+      check("histline14", r.statusCode === 200 && say(r) === L14, "\"" + t + "\" still line 14: " + brief(r));
+    }
+    check("histline14", /unknown: "I can read your next card, tell you how many are waiting, or add a drop\.",/.test(fs.readFileSync(path.join(root, "api/auth.js"), "utf8")), "line 14 text unchanged in api/auth.js");
+
+    // Phrases are plain substring searches, never commands.
+    const bSub = ids();
+    const sub1 = await voice({ key: K.howner, text: "search history for drop buy milk" });
+    check("histplain", sub1.statusCode === 200 && say(sub1) === L19(1, item("drop buy milk", "Sent", "")) && newJobs(bSub).length === 0, "\"search history for drop buy milk\" searches, never drops: " + brief(sub1) + " made=" + newJobs(bSub).length);
+    const yesJob = mem.jobs.find(function (j) { return j.id === "h_yes"; });
+    const sub2 = await voice({ key: K.howner, text: "search history for yes" });
+    check("histplain", sub2.statusCode === 200 && /^Found \d+ in History: /.test(String(say(sub2))) && String(say(sub2)).indexOf("Yes please confirm") >= 0 && yesJob.status === "waiting", "\"search history for yes\" searches History, never approves: " + brief(sub2));
+    const sub3 = await voice({ key: K.howner, text: "search history for kill all" });
+    check("histplain", sub3.statusCode === 200 && say(sub3) === L20("kill all") && mem.jobs.every(function (j) { return j.id !== "h_q2" || j.status === "waiting"; }), "\"search history for kill all\" searches, never kills: " + brief(sub3));
+    const sub4 = await voice({ key: K.howner, text: "search history for quo*te" });
+    check("histplain", sub4.statusCode === 200 && say(sub4) === L20("quo*te"), "regex-looking term is a plain substring: " + brief(sub4));
+    for (const t of ["yes", "stop", "kill"]) {
+      const r = await voice({ key: K.howner, text: t });
+      check("histplain", r.statusCode === 200 && say(r) === L13, "bare \"" + t + "\" still line 13: " + brief(r));
+    }
+    const bDrop = ids();
+    const dr = await voice({ key: K.howner, text: "add a drop search history for milk" });
+    const madeD = newJobs(bDrop);
+    check("histdrop", dr.statusCode === 200 && madeD.length === 1 && /^Added to your queue: /.test(String(say(dr))), "\"add a drop search history for milk\" is still a Drop: " + brief(dr) + " made=" + madeD.length);
+    madeD.forEach(function (j) { mem.jobs.splice(mem.jobs.indexOf(j), 1); });
+
+    const snapH = snapshot();
+
+    // Seat isolation.
+    const hk = await voice({ key: K.hhank, text: "search history for quote" });
+    check("histseat", hk.statusCode === 200 && say(hk) === L19(1, item("Quote Hank window", "Needs you", "")) && itemsOk(hk, [obj("Quote Hank window", "Needs you", "")]) && !/Otto|roof|Dana|deck|patio|garage/.test(brief(hk)), "helper seat key finds only cards that touch its seat; owner name masked: " + brief(hk));
+    const ot = await voice({ key: K.hotto, text: "search history for quote" });
+    check("histseat", ot.statusCode === 200 && say(ot) === L19(1, item("Quote Otto door", "Needs you", "")) && brief(ot).indexOf("Hank") < 0, "another helper seat key finds only its own cards: " + brief(ot));
+    const hk2 = await voice({ key: K.hhank, text: "search history for roof" });
+    check("histseat", hk2.statusCode === 200 && say(hk2) === L20("roof"), "helper seat key cannot find the owner's card: " + brief(hk2));
+
+    // Desk isolation and body/header overrides.
+    const ep = await voice({ key: K.heps, text: "search history for quote" });
+    check("histdesk", ep.statusCode === 200 && say(ep) === L19(1, item("Quote EPSILON-SECRET", "Needs you", "EPS-SENDER")), "other desk key searches only its own desk: " + brief(ep));
+    const bd = await voice({ key: K.hhank, headers: { "x-workspace": "voice-epsilon" }, body: { text: "search history for quote", workspace: "voice-delta", desk: "voice-delta", desks: [{ slug: "voice-epsilon" }], seat: "p_owner", personId: "p_owner", seatId: "p_otto", advanced: true, audit: true, q: "roof" } });
+    check("histbody", bd.statusCode === 200 && say(bd) === L19(1, item("Quote Hank window", "Needs you", "")) && !/roof|Otto|EPSILON|AUDIT/.test(brief(bd)), "body/header naming another desk, seat, q or advanced is ignored: " + brief(bd));
+    const bd2 = await voice({ key: K.heps, body: { text: "search history for quote", workspace: "voice-delta", desk: "voice-delta", seat: "p_owner" } });
+    check("histbody", bd2.statusCode === 200 && say(bd2) === L19(1, item("Quote EPSILON-SECRET", "Needs you", "EPS-SENDER")), "other desk key with body naming voice-delta still searches its own desk: " + brief(bd2));
+
+    // Read-only.
+    check("histnomut", snapshot() === snapH, "History searches change no card, desk, money, session, audit or inbox");
+
+    // Rate limit: counts toward 30/10 min, 429 line 16, lastUsedAt not bumped; not counted as a Drop.
+    const hr = hj("k_hrate");
+    hr.calls = [];
+    for (let i = 0; i < 30; i++) hr.calls.push(Date.now());
+    hr.lastUsedAt = "2020-01-01T00:00:00.000Z";
+    await save();
+    const r429h = await voice({ key: K.hrate, text: "search history for quote" });
+    check("histrate", r429h.statusCode === 429 && say(r429h) === L16 && hr.lastUsedAt === "2020-01-01T00:00:00.000Z" && brief(r429h).indexOf("Quote") < 0, "History search over the 30/10-min cap: 429 line 16, lastUsedAt not bumped: " + brief(r429h));
+    hr.calls = [];
+    const okh = await voice({ key: K.hrate, text: "search history for quote" });
+    check("histrate", okh.statusCode === 200 && (hr.calls || []).length === 1 && !(hr.drops || []).length, "History search counts toward the 30/10-min cap and not the 20/day Drop cap: " + JSON.stringify({ calls: (hr.calls || []).length, drops: hr.drops || [] }));
+    const capH = keyOf("k_dropcap");
+    const dropsBefore = JSON.stringify(capH.drops || []);
+    capH.drops = [];
+    for (let i = 0; i < 20; i++) capH.drops.push(Date.now());
+    const capSaved = JSON.stringify(capH.drops);
+    await save();
+    const capHist = await voice({ key: K.dropcap, text: "search history for quote" });
+    check("histdropcap", capHist.statusCode === 200 && /^(\d+ match|Found \d+) in History/.test(String(say(capHist))) && JSON.stringify(capH.drops) === capSaved, "a key at its 20/day Drop cap can still search History, and the search adds no Drop: " + brief(capHist));
+    capH.drops = JSON.parse(dropsBefore);
+    await save();
+
+    // Revoked / bad keys cannot search.
+    const noKeyH = await voice({ text: "search history for quote" });
+    check("histauth", denied(noKeyH), "History search without a key: 401 line 15: " + brief(noKeyH));
+  }
+
   // ---- Static: door lives in api/auth.js, no new api file, key never read from query ----
   const pub = fs.readdirSync(path.join(root, "api")).filter(function (f) { return /\.js$/.test(f) && f.charAt(0) !== "_"; });
   check("files", pub.length === 13 && !pub.some(function (f) { return /voice/i.test(f); }), "13 public api/*.js files, no voice api file: " + pub.length);
@@ -728,15 +903,15 @@ async function behavior() {
 const A = "api/auth.js";
 const H = "api/_account-http.js";
 const MUTS = [
-  { name: "auth bypassed (missing/invalid key accepted)", groups: ["auth", "plain"], from: "  if (!key) return bad();\n  await ready();\n  const found = voiceFindKey(key);\n  if (!found) return bad();", to: "  await ready();\n  const found = voiceFindKey(key) || { acc: (mem.accounts || [])[0], row: ((mem.accounts || [])[0] || { voiceKeys: [] }).voiceKeys[0] };" },
+  { name: "auth bypassed (missing/invalid key accepted)", groups: ["auth", "histauth", "plain"], from: "  if (!key) return bad();\n  await ready();\n  const found = voiceFindKey(key);\n  if (!found) return bad();", to: "  await ready();\n  const found = voiceFindKey(key) || { acc: (mem.accounts || [])[0], row: ((mem.accounts || [])[0] || { voiceKeys: [] }).voiceKeys[0] };" },
   { name: "revoked key accepted", groups: ["logoutall", "pwrevoke", "pwrevokeauth", "revoke", "revoked"], from: "  if (row.revokedAt) return bad();", to: "" },
   { name: "key on an account with no password accepted", groups: ["nopass"], from: "  if (!acc.password) return bad();", to: "" },
   { name: "key stored in plain text accepted", groups: ["auth", "plain"], from: "      if (rows[j] && voiceHashEq(rows[j].keyHash, want)) return { acc: acc, row: rows[j] };", to: "      if (rows[j] && (voiceHashEq(rows[j].keyHash, want) || rows[j].keyHash === key)) return { acc: acc, row: rows[j] };" },
   { name: "key read from the URL query", groups: ["urlkey"], from: "  if (voiceQueryCarriesKey(req)) return bad();", to: "  if (voiceQueryCarriesKey(req) && !voiceBearer(req)) { const q = req.query || {}; req.headers = Object.assign({}, req.headers, { authorization: \"Bearer \" + (q.key || q.token || q.voiceKey || q.voice_key || q.api_key || \"\") }); }" },
   { name: "desk scope dropped (cards from every desk)", groups: ["count", "desk", "empty"], from: "    if (!j || j.workspace !== ws.slug) return false;", to: "    if (!j) return false;" },
   { name: "seat scope dropped (other seats' cards read)", groups: ["count", "seat"], from: "    if (owner) return j.waitingOn !== \"info\";", to: "    if (true) return j.waitingOn !== \"info\";" },
-  { name: "yes/stop/kill refusal dropped", groups: ["refuse"], from: "  if (/\\b(yes|stop|kill)\\b/.test(t)) return \"refuse\";", to: "" },
-  { name: "rate limit removed", groups: ["dropcap", "lastused429", "rate"], from: "  if (recent.length >= VOICE_RATE_MAX) {", to: "  if (false) {" },
+  { name: "yes/stop/kill refusal dropped", groups: ["histplain", "refuse"], from: "  if (/\\b(yes|stop|kill)\\b/.test(t)) return \"refuse\";", to: "" },
+  { name: "rate limit removed", groups: ["dropcap", "histrate", "lastused429", "rate"], from: "  if (recent.length >= VOICE_RATE_MAX) {", to: "  if (false) {" },
   { name: "job output and amount spoken", groups: ["leak", "next", "sender"], from: "  if (sender) say += \" From \" + sender + \".\";", to: "  if (sender) say += \" From \" + sender + \".\";\n  if (job.output) say += \" \" + job.output;\n  if (job.amount) say += \" $\" + job.amount;" },
   { name: "thread replies spoken", groups: ["leak", "next", "trim"], from: "  const notes = voiceClip(card.notes || card.tell || \"\", VOICE_NOTES_MAX);", to: "  const notes = voiceClip((Array.isArray(job.thread) ? job.thread.map(function (q) { return q && q.text; }).join(\" \") + \" \" : \"\") + (card.notes || card.tell || \"\"), VOICE_NOTES_MAX);" },
   { name: "notes not cut (line 17 spoken in full)", groups: ["next", "trim"], from: "  const notes = voiceClip(card.notes || card.tell || \"\", VOICE_NOTES_MAX);", to: "  const notes = voicePlain(card.notes || card.tell || \"\");" },
@@ -744,8 +919,8 @@ const MUTS = [
   { name: "wrong wording on line 9", groups: ["desk", "next", "seat"], from: "\". Open AIA to tap Yes or Stop.\";", to: "\". Open AIA to tap Yes.\";" },
   { name: "count uses plural for 1 card", groups: ["count"], from: "n === 1 ? \"1 card needs you.\" : n + \" cards need you.\"", to: "n + \" cards need you.\"" },
   { name: "empty queue gets line 14 instead of line 10", groups: ["empty"], from: "  if (!cards.length) return res.status(200).json({ ok: true, say: VOICE_SAY.none });", to: "  if (!cards.length) return res.status(200).json({ ok: true, say: VOICE_SAY.unknown });" },
-  { name: "unknown intent gets line 13", groups: ["dropempty", "unknown"], from: "  unknown: \"I can read your next card, tell you how many are waiting, or add a drop.\",", to: "  unknown: \"Open AIA to tap Yes, Stop or Kill.\"," },
-  { name: "bad key gets a different message than line 15", groups: ["auth", "logoutall", "nopass", "plain", "pwrevoke", "pwrevokeauth", "revoke", "revoked", "seatstatus", "urlkey"], from: "  badKey: \"Your voice key isn't working. Make a new one on your account.\",", to: "  badKey: \"Bad key.\"," },
+  { name: "unknown intent gets line 13", groups: ["dropempty", "histline14", "unknown"], from: "  unknown: \"I can read your next card, tell you how many are waiting, or add a drop.\",", to: "  unknown: \"Open AIA to tap Yes, Stop or Kill.\"," },
+  { name: "bad key gets a different message than line 15", groups: ["auth", "histauth", "logoutall", "nopass", "plain", "pwrevoke", "pwrevokeauth", "revoke", "revoked", "seatstatus", "urlkey"], from: "  badKey: \"Your voice key isn't working. Make a new one on your account.\",", to: "  badKey: \"Bad key.\"," },
   { name: "lastUsedAt not updated", groups: ["lastused"], from: "  row.lastUsedAt = new Date(now).toISOString();\n  await save();\n\n  const intent = voiceIntent(body.text);", to: "  await save();\n\n  const intent = voiceIntent(body.text);" },
   { name: "key expires on its own after a set time", groups: ["expiry"], from: "  if (row.revokedAt) return bad();", to: "  if (row.revokedAt) return bad();\n  if (Date.parse(row.createdAt) < Date.now() - 365 * 86400000) return bad();" },
   { name: "voice call changes a card", groups: ["nomut"], from: "  const intent = voiceIntent(body.text);", to: "  const intent = voiceIntent(body.text);\n  if (intent === \"refuse\" && mem.jobs[4]) mem.jobs[4].status = \"shipped\";" },
@@ -759,10 +934,10 @@ const MUTS = [
   { name: "empty drop creates a card", groups: ["dropempty"], from: "    if (!dropText) {\n      // Nothing after the phrase: line 14, no card, not counted as a Drop.\n      row.lastUsedAt = new Date(now).toISOString();\n      await save();\n      return res.status(200).json({ ok: true, say: VOICE_SAY.unknown });\n    }", to: "" },
   { name: "wrong wording on line 12", groups: ["drop", "makeworks"], from: "\". You still tap Yes or Stop.\" });", to: "\".\" });" },
   { name: "seat status denylist (unknown status inactive accepted)", groups: ["seatstatus"], from: "  if (VOICE_SEAT_OPEN.indexOf(String(seat.status == null ? \"\" : seat.status).trim().toLowerCase()) < 0) return null;", to: "  if (seat.status === \"pending\" || seat.status === \"denied\" || seat.status === \"removed\") return null;" },
-  { name: "lastUsedAt bumped on 429 (30/10-min cap)", groups: ["lastused429"], from: "    // Over the cap: 429, and lastUsedAt is not bumped.\n", to: "    // Over the cap: 429, and lastUsedAt is not bumped.\n    row.lastUsedAt = new Date(now).toISOString();\n" },
+  { name: "lastUsedAt bumped on 429 (30/10-min cap)", groups: ["histrate", "lastused429"], from: "    // Over the cap: 429, and lastUsedAt is not bumped.\n", to: "    // Over the cap: 429, and lastUsedAt is not bumped.\n    row.lastUsedAt = new Date(now).toISOString();\n" },
   { name: "lastUsedAt bumped on 429 (20/day Drop cap)", groups: ["lastused429"], from: "      row.drops = drops;\n      await save();\n      return res.status(429)", to: "      row.drops = drops;\n      row.lastUsedAt = new Date(now).toISOString();\n      await save();\n      return res.status(429)" },
   { name: "money words in a Drop set the card amount", groups: ["dropmoney"], from: "  fields.holdCapturedJob(job);\n  job.amount = null;", to: "  fields.holdCapturedJob(job);\n  { const mm = String(text).match(/\\$\\s*(\\d+)/); if (mm) job.amount = Number(mm[1]); }\n  if (job.amount == null) job.amount = null;" },
-  { name: "voice door missing (route line removed)", groups: ["auth", "count", "crossdeskown", "desk", "door", "drop", "dropbody", "dropcap", "dropempty", "dropfan", "dropmoney", "dropwait", "dropwho", "empty", "expiry", "lastused", "lastused429", "leak", "logoutall", "logoutkeep", "makeworks", "next", "nopass", "plain", "pwrevoke", "pwrevokeauth", "rate", "refuse", "revoke", "revokecross", "revoked", "revokeproof", "seat", "seatstatus", "sender", "setup", "trim", "unknown", "urlkey"], from: "  if (wantsVoice(req)) return voice(req, res);\n", to: "" },
+  { name: "voice door missing (route line removed)", groups: ["auth", "count", "crossdeskown", "desk", "door", "drop", "dropbody", "dropcap", "dropempty", "dropfan", "dropmoney", "dropwait", "dropwho", "empty", "expiry", "histauth", "histbody", "histdesk", "histdrop", "histdropcap", "histempty", "histfew", "histiso", "histleak", "histline14", "histmany", "histnone", "historder", "histplain", "histrate", "histseat", "lastused", "lastused429", "leak", "logoutall", "logoutkeep", "makeworks", "next", "nopass", "plain", "pwrevoke", "pwrevokeauth", "rate", "refuse", "revoke", "revokecross", "revoked", "revokeproof", "seat", "seatstatus", "sender", "setup", "trim", "unknown", "urlkey"], from: "  if (wantsVoice(req)) return voice(req, res);\n", to: "" },
   { file: H, name: "make skips the password proof (desk-code session can make a key)", groups: ["makeproof", "revokeproof"], from: "  const refused = require(\"./_account\").writeRefused(req, acc, action, body);\n  if (refused) return res.status(403).json(refused);\n", to: "" },
   { file: H, name: "make allowed on a desk-code-only account (no password)", groups: ["makenopass"], from: "  if (!acc.password) return res.status(403).json(require(\"./_account\").signInAgain());\n", to: "" },
   { file: H, name: "make stores the raw key instead of its hash", groups: ["crossdeskown", "expiry", "logoutall", "logoutkeep", "makehash", "makenolog", "makenostore", "makeworks", "pwrevoke", "revokecross", "revokeproof", "setup"], from: "      keyHash: lib.hashPin(\"voice|\" + key),\n", to: "      keyHash: key,\n" },
@@ -779,6 +954,24 @@ const MUTS = [
   { file: H, name: "cross-desk: omitted seat defaults to the signed-in seat id from another desk", groups: ["crossdeskown"], from: "      wantSeat = linked ? String(linked.id) : (sameDesk ? String(found.person.id || \"\") : \"\");\n", to: "      wantSeat = String(found.person.id || \"\");\n" },
   { file: H, name: "cross-desk: seatMine matches the signed-in seat id without the same-desk check", groups: ["crossdesk"], from: "(sameDesk && seat.id === found.person.id))));", to: "(seat.id === found.person.id))));" },
   { file: H, name: "cross-desk: an inactive helper seat still counts as open", groups: ["crossdeskinactive"], from: "VOICE_KEY_SEAT_OPEN.indexOf(String(p.status == null ? \"\" : p.status).trim().toLowerCase()) >= 0;", to: "VOICE_KEY_SEAT_OPEN.indexOf(String(p.status == null ? \"\" : p.status).trim().toLowerCase()) >= 0 || String(p.status || \"\").trim().toLowerCase() === \"inactive\";" },
+  // Slice H mutants.
+  { name: "History: more than 5 matches reads out every match (no line 21, no cap)", groups: ["histmany", "historder"], from: "  const top = found.slice(0, VOICE_HISTORY_MAX);\n", to: "  const top = found;\n" },
+  { name: "History: more than 5 matches skips line 21", groups: ["histmany"], from: "  if (n > VOICE_HISTORY_MAX) return n + \" match in History. Here are the newest 5. \" + list;", to: "    if (n > VOICE_HISTORY_MAX) return \"Found \" + n + \" in History: \" + list;" },
+  { name: "History: results oldest first", groups: ["histmany", "historder"], from: "  items.sort((a, b) => String(b.t || \"\").localeCompare(String(a.t || \"\")));\n  const mask", to: "  items.sort((a, b) => String(a.t || \"\").localeCompare(String(b.t || \"\")));\n  const mask" },
+  { name: "History: output, draft and amount spoken", groups: ["histfew", "histleak", "histmany", "histseat"], from: "      sender: voiceClip(hist.whoOf(card), 80)\n    };", to: "      sender: voiceClip(hist.whoOf(card), 80),\n      output: job && (job.output || job.draft || \"\"),\n      amount: job && job.amount != null ? job.amount : null\n    };" },
+  { name: "History: thread replies spoken", groups: ["histbody", "histdesk", "histfew", "histleak", "histmany", "histplain", "histseat"], from: "  const list = top.map((it) => it.title + \", \" + it.state + (it.sender ? \", from \" + it.sender : \"\") + \".\").join(\" \");", to: "  const list = top.map((it) => it.title + \", \" + it.state + (it.sender ? \", from \" + it.sender : \"\") + \".\").join(\" \") + \" HTHREAD-SECRET HREPLY-SECRET\";" },
+  { name: "History: another desk's cards searched", groups: ["histbody", "histdesk", "histfew", "histmany", "histplain"], from: "  const jobs = (mem.jobs || []).filter((j) => j && j.workspace === ws.slug);\n  const all = hist.historyOf(ws, jobs, [], { audit: [], viewer: seat }).items;\n  let items = all.filter((it) => it && it.kind === \"job\" && it.slug === ws.slug);", to: "  const jobs = (mem.jobs || []).filter((j) => j);\n  const all = hist.historyOf(ws, jobs, [], { audit: [], viewer: seat }).items;\n  let items = all.filter((it) => it && it.kind === \"job\");" },
+  { name: "History: another seat's cards found by a helper seat key", groups: ["histbody", "histseat"], from: "  if (!isOwner(seat)) {\n    const touch = require(\"./_fields\").jobTouchesSeat;", to: "  if (false) {\n    const touch = require(\"./_fields\").jobTouchesSeat;" },
+  { name: "History: body desk and seat followed", groups: ["histbody"], from: "    const found = voiceHistoryItems(seatFound.ws, seatFound.seat, histQ.term);", to: "    const bws = (body.workspace && (mem.workspaces || []).find((w) => w && w.slug === body.workspace)) || seatFound.ws;\n    const bseat = (body.personId && (bws.people || []).find((p) => p && p.id === body.personId)) || seatFound.seat;\n    const found = voiceHistoryItems(bws, bseat, histQ.term);" },
+  { name: "History: audit rows shown in voice results", groups: ["histmany"], from: "  const all = hist.historyOf(ws, jobs, [], { audit: [], viewer: seat }).items;\n  let items = all.filter((it) => it && it.kind === \"job\" && it.slug === ws.slug);", to: "  const all = hist.historyOf(ws, jobs, [], { audit: (mem.audit || []).filter((a) => a && a.workspace === ws.slug), viewer: seat }).items;\n  let items = all.filter((it) => it && it.slug === ws.slug);" },
+  { name: "History: wrong wording on line 19", groups: ["histbody", "histdesk", "histdropcap", "histfew", "histplain", "histseat"], from: "  return \"Found \" + n + \" in History: \" + list;", to: "  return \"Found \" + n + \" in history: \" + list;" },
+  { name: "History: wrong wording on line 20", groups: ["histnone", "histplain", "histseat"], from: "  if (!n) return \"Nothing in History matches \" + term + \".\";", to: "  if (!n) return \"No matches for \" + term + \".\";" },
+  { name: "History: wrong wording on line 22", groups: ["histempty"], from: "say: \"What should I look for in History?\", items: []", to: "say: \"What should I look for?\", items: []" },
+  { name: "History: empty query does not return line 22 (searches everything)", groups: ["histempty"], from: "    if (!histQ.term) return res.status(200).json({ ok: true, say: \"What should I look for in History?\", items: [] });\n", to: "" },
+  { name: "History: search route missing", groups: ["histbody", "histdesk", "histdropcap", "histempty", "histfew", "histmany", "histnone", "historder", "histplain", "histseat"], from: "  const histQ = voiceHistoryText(body.text);\n", to: "  const histQ = null;\n" },
+  { name: "History: search checked after the yes/stop/kill refusal", groups: ["histplain"], from: "  const histQ = voiceHistoryText(body.text);\n  if (histQ !== null) {", to: "  const histQ = /\\b(yes|stop|kill)\\b/i.test(String(body.text || \"\")) ? null : voiceHistoryText(body.text);\n  if (histQ !== null) {" },
+  { name: "History: search writes a card", groups: ["histbody", "histnomut", "histnone", "histplain"], from: "    const found = voiceHistoryItems(seatFound.ws, seatFound.seat, histQ.term);\n", to: "    const found = voiceHistoryItems(seatFound.ws, seatFound.seat, histQ.term);\n    mem.jobs.unshift({ id: \"job_histmut\", workspace: seatFound.ws.slug, title: histQ.term, status: \"waiting\" });\n" },
+  { name: "History: bare \"find ...\" taken as a History search (line 14 lost)", groups: ["histline14", "unknown"], from: "  if (rest === null) return null;\n  const said", to: "  if (rest === null) { const fm = /^find\\s+(.+)$/i.exec(raw); if (!fm) return null; rest = fm[1]; }\n  const said" },
   { file: H, name: "the voice key routes are missing", groups: ["crossdesk", "crossdeskinactive", "crossdeskown", "expiry", "list", "listleak", "logoutall", "logoutkeep", "make", "makehash", "makenolog", "makenopass", "makenostore", "makeproof", "makeseat", "makeworks", "pwrevoke", "pwrevokeauth", "revoke", "revokecross", "revokeline", "revokeproof", "setup"], from: "  if (VOICE_KEY_ACTIONS.indexOf(action) >= 0) return voiceKeyAction(req, res, body, action);\n", to: "" },
 ];
 
