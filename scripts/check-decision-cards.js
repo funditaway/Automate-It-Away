@@ -305,6 +305,24 @@ async function behavior() {
     const snap = JSON.stringify(rows());
     R();
     ok(JSON.stringify(rows()) === snap, "recommending changes no record");
+    // Option ids named like Object.prototype members are allowed ids and count like any other id.
+    ["__proto__", "constructor", "hasOwnProperty", "toString", "valueOf"].forEach(function (pid) {
+      mem.decisions = past([pid, pid, pid, "a"]);
+      ok(some(R(), pid, 3, 4), "3 of 4 picked " + pid + ": recommend " + pid + " with line 2");
+      mem.decisions = past([pid, pid, pid]);
+      ok(some(R(), pid, 3, 3), "3 of 3 picked " + pid + ": recommend " + pid + " with line 2");
+      mem.decisions = past([pid, pid, "a", "a"]);
+      ok(none(R()), "2 of 4 picked " + pid + " (exactly half): no recommendation");
+      mem.decisions = past([pid, pid]);
+      ok(none(R()), "2 picked " + pid + ": no recommendation (fewer than 3 records)");
+      const v = call("validateDecisionCard", { q: "Which supplier?", options: [{ id: pid, label: "P" }, { id: "a", label: "A" }], rec: pid, why: "" });
+      ok(v && v.ok === true && v.card && v.card.rec === pid, "the card shape check accepts option id " + pid);
+    });
+    mem.decisions = past(["__proto__", "__proto__", "constructor", "constructor"]);
+    ok(none(R()), "__proto__ and constructor 2 v 2 of 4: no recommendation");
+    mem.decisions = past(["__proto__", "__proto__", "__proto__"], "demo-desk").concat(past(["a", "a", "a"], "other-desk"));
+    ok(some(R(), "__proto__", 3, 3), "__proto__ picks on this desk are recommended");
+    ok(some(R("other-desk"), "a", 3, 3), "another desk that picked a 3 of 3 recommends a, not this desk's __proto__");
   });
 
   await group("words", function (ok) {
@@ -358,6 +376,7 @@ const MUTS = [
   { name: "recommendation recommends with 1 record", groups: ["rec"], from: "  recMin: 3\n", to: "  recMin: 1\n" },
   { name: "recommendation recommends with 2 records", groups: ["rec"], from: "  recMin: 3\n", to: "  recMin: 2\n" },
   { name: "recommendation recommends at exactly 50%", groups: ["rec"], from: "  if (!(n * 2 > of)) return none;", to: "  if (!(n * 2 >= of)) return none;" },
+  { name: "recommendation counts picks in a plain object (prototype-named option ids)", groups: ["rec"], from: "  const counts = new Map();\n  mine.forEach((r) => { const o = String(r.opt); counts.set(o, (counts.get(o) || 0) + 1); });\n  let best = \"\";\n  let n = 0;\n  counts.forEach((c, o) => { if (c > n) { n = c; best = o; } });", to: "  const counts = {};\n  mine.forEach((r) => { const o = String(r.opt); counts[o] = (counts[o] || 0) + 1; });\n  let best = \"\";\n  let n = 0;\n  Object.keys(counts).forEach((o) => { if (counts[o] > n) { n = counts[o]; best = o; } });" },
   { name: "recommendation does not normalize the question", groups: ["rec"], from: "  return String(q == null ? \"\" : q).trim().toLowerCase().replace(/\\s+/g, \" \");\n}", to: "  return String(q == null ? \"\" : q);\n}" }
 ];
 

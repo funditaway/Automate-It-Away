@@ -2047,11 +2047,12 @@ function recommendDecision(desk, q, acct) {
   const mine = decisionRows().filter((r) => r && r.desk === d && (!useAcct || String(r.acct) === String(acct)) && decisionNormQ(r.q) === want);
   const of = mine.length;
   if (of < DECISION_LIMITS.recMin) return none;
-  const counts = {};
-  mine.forEach((r) => { const o = String(r.opt); counts[o] = (counts[o] || 0) + 1; });
+  // A Map, so option ids named like Object.prototype members ("__proto__", "constructor", ...) count like any other id.
+  const counts = new Map();
+  mine.forEach((r) => { const o = String(r.opt); counts.set(o, (counts.get(o) || 0) + 1); });
   let best = "";
   let n = 0;
-  Object.keys(counts).forEach((o) => { if (counts[o] > n) { n = counts[o]; best = o; } });
+  counts.forEach((c, o) => { if (c > n) { n = c; best = o; } });
   if (!(n * 2 > of)) return none;
   return { rec: best, why: "Why: this desk picked it " + n + " of the last " + of + " times.", recFrom: { n: n, of: of } };
 }
