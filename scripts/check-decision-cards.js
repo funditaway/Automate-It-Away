@@ -339,6 +339,309 @@ async function behavior() {
     ok(y && y.why === "Why: this desk picked it 2 of the last 3 times.", "line 2 is word for word");
   });
 
+
+  // ---- Slice D2: "decide-card" and "decide" on /api/jobs ----
+  const auth = require("../api/auth");
+  const jobsH = require("../api/jobs");
+  function mockRes() {
+    return { headers: {}, statusCode: 200, body: null,
+      setHeader(k, v) { this.headers[k] = v; }, getHeader(k) { return this.headers[k]; },
+      status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; },
+      send(b) { this.body = b; return this; }, end(b) { if (b !== undefined && this.body == null) this.body = b; return this; } };
+  }
+  async function post(handler, headers, body) {
+    const res = mockRes();
+    await handler({ method: "POST", headers: headers || {}, body: body || {}, query: {}, url: "/api/jobs" }, res);
+    return { status: res.statusCode, body: res.body || {} };
+  }
+  async function get(headers, query) {
+    const res = mockRes();
+    await jobsH({ method: "GET", headers: headers || {}, body: {}, query: query || {}, url: "/api/jobs" }, res);
+    return { status: res.statusCode, body: res.body || {} };
+  }
+  const wsOf = function (slug) { return (mem.workspaces || []).find(function (w) { return w && w.slug === slug; }); };
+  const pinHdr = function (slug, pin) { return { "x-workspace": slug, "x-pin": pin }; };
+  const desks = {};
+  async function openDesk(slug) {
+    const pin = "4821";
+    const o = await post(auth, { "x-workspace": slug }, { action: "open", slug: slug, biz: "Desk " + slug, name: "Owner", pin: pin });
+    if (o.status !== 201) throw new Error("open " + slug + " got " + o.status + " " + JSON.stringify(o.body));
+    desks[slug] = { owner: pinHdr(slug, pin), acct: String(wsOf(slug).accountId || "") };
+    return desks[slug];
+  }
+  function addSeat(slug, seat, pin) {
+    wsOf(slug).people.push(Object.assign({ pin: lib.hashPin(pin), createdAt: "2026-12-01T00:00:00.000Z" }, seat));
+    return pinHdr(slug, pin);
+  }
+  const OPTS = [{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }];
+  const mkCard = function (h, o) { return post(jobsH, h, Object.assign({ action: "decide-card", q: "Which supplier?", options: OPTS }, o || {})); };
+  const pickOn = function (h, id, opt) { return post(jobsH, h, { action: "decide", id: id, opt: opt }); };
+  const jobOf = function (id) { return (mem.jobs || []).find(function (j) { return j && j.id === id; }) || null; };
+  const decOf = function (id) { const j = jobOf(id); return j && j.custom && j.custom.decide; };
+  const recsFor = function (id) { return rows().filter(function (r) { return r && r.id === id; }); };
+  const trailsFor = function (id) { return (mem.moves || []).filter(function (m) { return m && m.id === id && m.to === "decide"; }); };
+  const decisionBytesOk = function (list) { return bytes(list); };
+  const state = function () { return JSON.stringify({ jobs: mem.jobs, decisions: mem.decisions, moves: mem.moves, money: mem.money, audit: mem.audit }); };
+  const cardId = function (r) { return r && r.body && r.body.job && r.body.job.id; };
+  const LINE5 = function (label) { return "Saved. You picked " + label + "."; };
+  const LINE14 = "This card was already answered.";
+  const pastFor = function (slug, acct, picks, q) {
+    return picks.map(function (o, i) { return { id: "past_" + slug + "_" + acct + "_" + i + "_" + Math.random().toString(36).slice(2, 6), desk: scramble(slug), acct: acct, seat: "p_h1", role: "helper", at: "2026-12-01T00:00:00.000Z", q: q || "Which supplier?", opt: o, optLabel: o.toUpperCase(), rec: "", recLabel: "", match: null, why: "" }; });
+  };
+  async function d2setup() {
+    await openDesk("dec-a");
+    await openDesk("dec-b");
+    const A = desks["dec-a"];
+    A.helper = addSeat("dec-a", { id: "p_help", name: "Helper", role: "helper", kind: "helper", status: "approved" }, "1111");
+    A.staff = addSeat("dec-a", { id: "p_staff", name: "Staff", role: "employee", kind: "staff", status: "approved" }, "2222");
+    A.ai = addSeat("dec-a", { id: "ai_one", name: "Desk AI", role: "agent", kind: "agent", deskAi: true, status: "approved" }, "3333");
+    A.ownerai = addSeat("dec-a", { id: "ai_owner", name: "Owner AI", role: "owner", kind: "agent", deskAi: true, status: "approved" }, "7777");
+    A.waiting = addSeat("dec-a", { id: "p_wait", name: "Waiting", role: "helper", kind: "helper", status: "pending" }, "4444");
+    A.denied = addSeat("dec-a", { id: "p_deny", name: "Denied", role: "helper", kind: "helper", status: "denied" }, "5555");
+    A.stranger = { "x-workspace": "dec-a" };
+    A.wrongpin = pinHdr("dec-a", "0000");
+    desks["dec-b"].helper = addSeat("dec-b", { id: "p_bhelp", name: "B helper", role: "helper", kind: "helper", status: "approved" }, "6666");
+  }
+  async function d2group(name, fn) {
+    if (DROPPED[name]) return;
+    mem.decisions = [];
+    try { await fn(function (cond, msg) { check(name, cond, msg); }); } catch (e) { fail(name + " threw: " + (e && e.stack || e), name); }
+  }
+  await d2setup();
+  const A = desks["dec-a"], B = desks["dec-b"];
+
+  await d2group("card", async function (ok) {
+    const jobsSrc = fs.readFileSync(path.join(root, "api/jobs.js"), "utf8");
+    ok(jobsSrc.indexOf('action === "decide-card"') >= 0 && jobsSrc.indexOf('action === "decide"') >= 0, "api/jobs.js has the decide-card and decide actions");
+    const before = (mem.jobs || []).length;
+    const r = await mkCard(A.owner);
+    const id = cardId(r);
+    const d = id && decOf(id);
+    ok(r.status === 201 && !!d, "the owner makes a decision card (201): " + r.status);
+    ok(!!d && jobOf(id).status === "waiting", "the new decision card is waiting");
+    ok(!!d && d.pick === null, "no auto-pick: a new card has pick null");
+    ok(!!d && d.q === "Which supplier?" && JSON.stringify(d.options) === JSON.stringify(OPTS), "the card stores the question and the options in the owner's order");
+    ok(!!d && d.rec === "" && d.why === LINE3 && d.recFrom === null, "with no past decisions: rec empty, line 3, recFrom null");
+    ok(!!d && d.by === "p_owner" && typeof d.at === "string", "the card records the owner seat that made it");
+    ok(rows().length === 0, "making a card writes no decision record");
+    ok((mem.jobs || []).length === before + 1, "making a card adds exactly one card");
+    const refusedBy = [["a helper seat", A.helper], ["a staff seat", A.staff], ["a Desk AI", A.ai], ["a Desk AI with the owner role", A.ownerai], ["a stranger", A.stranger], ["a wrong code", A.wrongpin], ["a waiting seat", A.waiting], ["a denied seat", A.denied]];
+    for (let i = 0; i < refusedBy.length; i++) {
+      const snap = state();
+      const x = await mkCard(refusedBy[i][1]);
+      ok(x.status >= 400 && x.status < 500 && state() === snap, refusedBy[i][0] + " cannot make a decision card (" + x.status + ") and nothing is written");
+    }
+    const bad = [
+      ["1 option", { options: [{ id: "a", label: "Alpha" }] }],
+      ["7 options", { options: [1, 2, 3, 4, 5, 6, 7].map(function (n) { return { id: "o" + n, label: "O" + n }; }) }],
+      ["an empty question", { q: "   " }],
+      ["a question over 140", { q: "q".repeat(141) }],
+      ["duplicate option ids", { options: [{ id: "a", label: "Alpha" }, { id: "a", label: "Again" }] }],
+      ["a label over 40", { options: [{ id: "a", label: "x".repeat(41) }, { id: "b", label: "Beta" }] }]
+    ];
+    for (let i = 0; i < bad.length; i++) {
+      const snap = state();
+      const x = await mkCard(A.owner, bad[i][1]);
+      ok(x.status === 400 && state() === snap, "decide-card refuses " + bad[i][0] + " (400) and writes nothing");
+    }
+    const nested = await post(jobsH, A.owner, { action: "decide-card", decide: { q: "Nested?", options: OPTS } });
+    ok(nested.status === 201 && !!decOf(cardId(nested)), "decide-card accepts the card under decide");
+  });
+
+  await d2group("rec", async function (ok) {
+    mem.decisions = pastFor("dec-a", A.acct, ["a", "a", "b"]);
+    let r = await mkCard(A.owner);
+    let d = decOf(cardId(r));
+    ok(!!d && d.rec === "a" && d.why === LINE2(2, 3) && d.recFrom && d.recFrom.n === 2 && d.recFrom.of === 3, "2 of 3 past picks of a: the card stores rec a, line 2, recFrom {2,3}");
+    ok(!!d && d.pick === null, "a recommendation never sets pick");
+    const id = cardId(r);
+    mem.decisions = pastFor("dec-a", A.acct, ["b", "b", "b"]);
+    const g = await get(A.owner);
+    const shown = ((g.body && g.body.jobs) || []).find(function (j) { return j && j.id === id; });
+    ok(!!shown && shown.custom && shown.custom.decide && shown.custom.decide.rec === "a", "reading the queue does not recompute the stored recommendation");
+    ok(decOf(id).rec === "a", "the stored recommendation stays as saved");
+    const p = await pickOn(A.helper, id, "b");
+    ok(p.status === 200 && decOf(id).rec === "a" && recsFor(id).length === 1 && recsFor(id)[0].rec === "a", "picking does not recompute the recommendation; the record keeps the saved rec");
+    ok(recsFor(id).length === 1 && recsFor(id)[0].match === false, "match is false when the pick differs from the saved recommendation");
+  });
+
+  await d2group("clientrec", async function (ok) {
+    let r = await mkCard(A.owner, { rec: "b", why: "Owner says so", recFrom: { n: 9, of: 9 } });
+    let d = decOf(cardId(r));
+    ok(r.status === 201 && !!d && d.rec === "" && d.why === LINE3 && d.recFrom === null, "client-supplied rec, why and recFrom are ignored when there is no past majority");
+    r = await mkCard(A.owner, { decide: { q: "Which supplier?", options: OPTS, rec: "b", why: "Typed" } });
+    d = decOf(cardId(r));
+    ok(r.status === 201 && !!d && d.rec === "" && d.why === LINE3, "client-supplied rec and why under decide are ignored");
+    mem.decisions = pastFor("dec-a", A.acct, ["a", "a", "a"]);
+    r = await mkCard(A.owner, { rec: "b", why: "Owner says so" });
+    d = decOf(cardId(r));
+    ok(!!d && d.rec === "a" && d.why === LINE2(3, 3), "the server's own recommendation wins over a client-supplied rec");
+    r = await mkCard(A.owner, { rec: "zz-not-an-option" });
+    ok(r.status === 201, "a client rec outside the options does not refuse the card (it is ignored)");
+  });
+
+  await d2group("acct", async function (ok) {
+    // A desk name reused by another account: the old account's records sit under the same scrambled desk id.
+    mem.decisions = pastFor("dec-a", "acct_old_customer", ["b", "b", "b"]);
+    let r = await mkCard(A.owner);
+    let d = decOf(cardId(r));
+    ok(!!d && d.rec === "" && d.why === LINE3 && d.recFrom === null, "another account's records for the same desk name never count (acct is passed)");
+    mem.decisions = pastFor("dec-a", "acct_old_customer", ["b", "b", "b"]).concat(pastFor("dec-a", A.acct, ["a", "a", "a"]));
+    r = await mkCard(A.owner);
+    d = decOf(cardId(r));
+    ok(!!d && d.rec === "a" && d.recFrom && d.recFrom.of === 3, "only this account's records for this desk count");
+    mem.decisions = pastFor("dec-b", B.acct, ["b", "b", "b"]);
+    r = await mkCard(A.owner);
+    d = decOf(cardId(r));
+    ok(!!d && d.rec === "", "another desk's records never count");
+  });
+
+  await d2group("fallback", async function (ok) {
+    mem.decisions = pastFor("dec-a", A.acct, ["c", "c", "c"]);
+    const r = await mkCard(A.owner);
+    const d = decOf(cardId(r));
+    ok(!!d && d.rec === "" && d.why === LINE3 && d.recFrom === null, "a past winner that is not one of this card's options falls back to no recommendation, line 3, recFrom null");
+    mem.decisions = pastFor("dec-a", A.acct, ["__proto__", "__proto__", "__proto__"]);
+    const r2 = await mkCard(A.owner, { options: [{ id: "__proto__", label: "Proto" }, { id: "a", label: "Alpha" }] });
+    const d2 = decOf(cardId(r2));
+    ok(!!d2 && d2.rec === "__proto__", "a prototype-named past winner that is on the card is recommended");
+    const r3 = await mkCard(A.owner);
+    ok(decOf(cardId(r3)) && decOf(cardId(r3)).rec === "", "a prototype-named past winner not on the card falls back to no recommendation");
+  });
+
+  await d2group("full", async function (ok) {
+    mem.decisions = fill(A.acct, 2000);
+    let snap = state();
+    let r = await mkCard(A.owner);
+    ok(r.status === 409 && r.body.error === LINE15 && state() === snap, "decide-card at the log cap is refused with line 15 and writes nothing");
+    mem.decisions = [];
+    const c = await mkCard(A.owner);
+    const id = cardId(c);
+    mem.decisions = fill(A.acct, 2000);
+    snap = state();
+    r = await pickOn(A.helper, id, "a");
+    ok(r.status === 409 && r.body.error === LINE15 && state() === snap, "decide at the log cap is refused with line 15 and writes nothing");
+    ok(decOf(id) && decOf(id).pick === null, "the card stays unanswered when the log is full");
+    mem.decisions = fill(B.acct, 2000);
+    r = await pickOn(A.helper, id, "a");
+    ok(r.status === 200, "another customer's full log does not block this customer's pick");
+    mem.decisions = [];
+    const cByte = await mkCard(A.owner); const idByte = cardId(cByte);
+    mem.decisions = padTo(fill(A.acct, 400), 1024 * 1024 - 40);
+    ok(decisionBytesOk(mem.decisions) < 1024 * 1024, "byte-cap fixture is just under 1 MB (" + decisionBytesOk(mem.decisions) + ")");
+    snap = state();
+    r = await pickOn(A.helper, idByte, "a");
+    ok(r.status === 409 && r.body.error === LINE15 && state() === snap && decOf(idByte).pick === null, "decide when the next record would pass 1 MB for this customer is refused with line 15 and writes nothing (" + r.status + ")");
+  });
+
+  await d2group("pick", async function (ok) {
+    let c = await mkCard(A.owner);
+    let id = cardId(c);
+    const money0 = JSON.stringify(mem.money || []);
+    let r = await pickOn(A.helper, id, "b");
+    ok(r.status === 200 && r.body.message === LINE5("Beta"), "an open helper seat on the desk picks (200) with line 5: " + r.status + " " + JSON.stringify(r.body.message));
+    const d = decOf(id);
+    ok(!!d && d.pick && d.pick.opt === "b" && d.pick.seat === "p_help" && d.pick.role === "helper", "the card keeps its own pick with the seat id and role");
+    ok(!!d && d.pick && d.pick.match === null, "match is null when there was no recommendation");
+    const rec = recsFor(id);
+    ok(rec.length === 1 && rec[0].desk === scramble("dec-a") && rec[0].acct === A.acct && rec[0].seat === "p_help" && rec[0].role === "helper" && rec[0].opt === "b" && rec[0].optLabel === "Beta", "one decision record is written with the scrambled desk, account, seat, role and option");
+    ok(rec.length === 1 && JSON.stringify(Object.keys(rec[0])) === JSON.stringify(KEYS), "the record has exactly the 13 keys");
+    ok(jobOf(id).status === "waiting", "picking does not change the card status (Yes, Stop and Kill stay human)");
+    ok(JSON.stringify(mem.money || []) === money0 && jobOf(id).charged !== true, "picking writes no money and charges nothing");
+    const tr = trailsFor(id);
+    ok(tr.length === 1 && tr[0].who === "helper" && tr[0].did === "edit" && tr[0].kind === "card" && tr[0].from === "desk:" + scramble("dec-a") && tr[0].to === "decide", "one #639 trail line {who: helper, did: edit, kind: card, from: desk:<scrambled>, to: decide}");
+    ok(JSON.stringify(mem.moves || []).indexOf("dec-a") < 0, "the trail never carries the raw desk name");
+    c = await mkCard(A.owner); id = cardId(c);
+    r = await pickOn(A.owner, id, "a");
+    ok(r.status === 200 && r.body.message === LINE5("Alpha") && trailsFor(id).length === 1 && trailsFor(id)[0].who === "owner", "the owner picks with line 5 and a trail line who owner");
+    c = await mkCard(A.owner); id = cardId(c);
+    r = await pickOn(A.staff, id, "a");
+    ok(r.status === 200 && recsFor(id).length === 1 && trailsFor(id).length === 1, "an open staff seat picks");
+    const refusedBy = [["a Desk AI", A.ai], ["a Desk AI with the owner role", A.ownerai], ["a stranger", A.stranger], ["a wrong code", A.wrongpin], ["a waiting seat", A.waiting], ["a denied seat", A.denied], ["another account's owner", B.owner], ["another account's helper", B.helper]];
+    for (let i = 0; i < refusedBy.length; i++) {
+      c = await mkCard(A.owner); id = cardId(c);
+      const snap = state();
+      r = await pickOn(refusedBy[i][1], id, "a");
+      ok(r.status >= 400 && r.status < 500 && state() === snap && decOf(id).pick === null, refusedBy[i][0] + " cannot pick (" + r.status + ") and nothing is written");
+    }
+    c = await mkCard(A.owner); id = cardId(c);
+    const snap = state();
+    r = await pickOn(A.helper, id, "zz");
+    ok(r.status === 400 && state() === snap, "an option that is not on the card is refused and writes nothing");
+    r = await pickOn(A.helper, id, "");
+    ok(r.status === 400 && state() === snap, "no option is refused and writes nothing");
+    r = await post(jobsH, A.helper, { action: "decide", id: "job_missing", opt: "a" });
+    ok(r.status === 404, "a missing card is 404");
+    mem.jobs.unshift({ id: "job_plain", workspace: "dec-a", title: "Plain", status: "waiting", createdAt: new Date().toISOString() });
+    r = await pickOn(A.helper, "job_plain", "a");
+    ok(r.status === 404 && recsFor("job_plain").length === 0, "a card that is not a decision card is refused");
+  });
+
+  await d2group("once", async function (ok) {
+    let c = await mkCard(A.owner); let id = cardId(c);
+    await pickOn(A.helper, id, "a");
+    let snap = state();
+    let r = await pickOn(A.owner, id, "b");
+    ok(r.status === 409 && r.body.error === LINE14 && state() === snap, "a second tap is 409 with line 14 and writes nothing");
+    ok(decOf(id).pick.opt === "a" && recsFor(id).length === 1, "the first answer stays");
+    for (const st of ["shipped", "killed"]) {
+      c = await mkCard(A.owner); id = cardId(c);
+      jobOf(id).status = st;
+      snap = state();
+      r = await pickOn(A.helper, id, "a");
+      ok(r.status === 409 && r.body.error === LINE14 && state() === snap, "a " + st + " decision card is 409 with line 14 and writes nothing");
+    }
+    c = await mkCard(A.owner); id = cardId(c);
+    mem.decisions.push({ id: id, desk: scramble("dec-a"), acct: A.acct, seat: "p_help", role: "helper", at: "2026-12-01T00:00:00.000Z", q: "Which supplier?", opt: "a", optLabel: "Alpha", rec: "", recLabel: "", match: null, why: "" });
+    snap = state();
+    r = await pickOn(A.helper, id, "b");
+    ok(r.status === 409 && r.body.error === LINE14 && state() === snap, "a card that already has a record is 409 with line 14 and writes nothing");
+    c = await mkCard(A.owner); id = cardId(c);
+    const rs = await Promise.all([pickOn(A.helper, id, "a"), pickOn(A.owner, id, "b"), pickOn(A.staff, id, "a"), pickOn(A.helper, id, "b"), pickOn(A.owner, id, "a")]);
+    const wins = rs.filter(function (x) { return x.status === 200; });
+    const lost = rs.filter(function (x) { return x.status === 409 && x.body.error === LINE14; });
+    ok(wins.length === 1 && lost.length === 4, "5 parallel taps: exactly one 200 and four 409 with line 14 (" + rs.map(function (x) { return x.status; }).join(",") + ")");
+    ok(recsFor(id).length === 1 && trailsFor(id).length === 1, "5 parallel taps write exactly one record and one trail line");
+    ok(wins.length === 1 && decOf(id).pick && recsFor(id)[0] && decOf(id).pick.opt === recsFor(id)[0].opt, "the card pick and the record agree after parallel taps");
+    r = await pickOn(A.helper, id, "a");
+    ok(r.status === 409 && r.body.error === LINE14, "after parallel taps the card stays answered");
+  });
+
+  await d2group("save", async function (ok) {
+    const store = process.env.AIA_STORE_PATH;
+    const blockStore = function () { try { fs.unlinkSync(store); } catch (e) {} fs.mkdirSync(store, { recursive: true }); };
+    const freeStore = function () { try { fs.rmdirSync(store); } catch (e) {} };
+    let c = await mkCard(A.owner); let id = cardId(c);
+    let snap = state();
+    const jobsN = mem.jobs.length;
+    blockStore();
+    let r;
+    try { r = await pickOn(A.helper, id, "b"); } finally { freeStore(); }
+    ok(r.status === 503, "a failed save on decide answers 503 (" + r.status + ")");
+    ok(state() === snap, "a failed save rolls back the pick, the decision record and the trail line");
+    ok(decOf(id) && decOf(id).pick === null && recsFor(id).length === 0 && trailsFor(id).length === 0, "nothing of the failed pick is left in memory");
+    r = await pickOn(A.helper, id, "b");
+    ok(r.status === 200 && recsFor(id).length === 1, "after the failed save the card can still be answered once");
+    snap = state();
+    blockStore();
+    try { r = await mkCard(A.owner, { q: "Rollback card?" }); } finally { freeStore(); }
+    ok(r.status === 503, "a failed save on decide-card answers 503 (" + r.status + ")");
+    ok(state() === snap && mem.jobs.length === jobsN, "a failed save on decide-card takes the new card back out");
+  });
+
+  await d2group("words2", async function (ok) {
+    const c = await mkCard(A.owner, { options: [{ id: "a", label: "Alpha" }, { id: "b", label: "Keep it as is" }] });
+    const id = cardId(c);
+    let r = await pickOn(A.helper, id, "b");
+    ok(r.body && r.body.message === "Saved. You picked Keep it as is.", "line 5 is word for word with the option label");
+    r = await pickOn(A.helper, id, "a");
+    ok(r.body && r.body.error === "This card was already answered.", "line 14 is word for word");
+    mem.decisions = fill(A.acct, 2000);
+    r = await mkCard(A.owner);
+    ok(r.body && r.body.error === "The decision log is full. Nothing was saved.", "line 15 is word for word on decide-card");
+    mem.decisions = [];
+  });
+
   try { fs.unlinkSync(store); } catch (e) { /* none */ }
   if (failed) { console.error("check-decision-cards: " + failed + " failed"); process.exitCode = 1; } else console.log("check-decision-cards: ok");
 }
@@ -347,41 +650,66 @@ const MUTS = [
   { name: "payload omits decisions", groups: ["store"], from: "    decisions: Array.isArray(mem.decisions) ? mem.decisions : [],\n    migrations: mem.migrations", to: "    migrations: mem.migrations" },
   { name: "applyStore drops decisions", groups: ["store"], from: "  mem.decisions = next.decisions;\n", to: "" },
   { name: "shape drops decisions", groups: ["store"], from: "    decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [],\n    migrations: parsed.migrations", to: "    migrations: parsed.migrations" },
-  { name: "raw desk slug stored instead of scrambled desk id", groups: ["desk"], from: "  return \"d\" + crypto.createHash(\"sha256\").update(\"aia-desk:\" + s).digest(\"hex\").slice(0, 16);\n}\n\nfunction decisionRows", to: "  return s;\n}\n\nfunction decisionRows" },
+  { name: "raw desk slug stored instead of scrambled desk id", groups: ["acct", "clientrec", "desk", "fallback", "pick", "rec"], from: "  return \"d\" + crypto.createHash(\"sha256\").update(\"aia-desk:\" + s).digest(\"hex\").slice(0, 16);\n}\n\nfunction decisionRows", to: "  return s;\n}\n\nfunction decisionRows" },
   { name: "write-once disabled (duplicate)", groups: ["cap", "once", "rollback"], from: "  if (old) return { ok: true, row: Object.assign({}, old), wrote: false, existing: true };\n", to: "" },
   { name: "write-once overwrites the first record", groups: ["once", "rollback"], from: "  if (old) return { ok: true, row: Object.assign({}, old), wrote: false, existing: true };", to: "  if (old) { Object.assign(old, row); return { ok: true, row: Object.assign({}, old), wrote: false, existing: true }; }" },
-  { name: "match is inverted", groups: ["record"], from: "match: r ? opt.trim() === r : null,", to: "match: r ? opt.trim() !== r : null," },
+  { name: "match is inverted", groups: ["rec", "record"], from: "match: r ? opt.trim() === r : null,", to: "match: r ? opt.trim() !== r : null," },
   { name: "match is false instead of null with no recommendation", groups: ["record"], from: "match: r ? opt.trim() === r : null,", to: "match: r ? opt.trim() === r : false," },
-  { name: "rollback removes nothing", groups: ["rollback"], from: "  rows.splice(i, 1);\n  return true;\n}\n\nfunction decisionNormQ", to: "  return true;\n}\n\nfunction decisionNormQ" },
+  { name: "rollback removes nothing", groups: ["rollback", "save"], from: "  rows.splice(i, 1);\n  return true;\n}\n\nfunction decisionNormQ", to: "  return true;\n}\n\nfunction decisionNormQ" },
   { name: "rollback also removes a record that already existed", groups: ["rollback"], from: "  if (!written || written.wrote !== true || !written.row) return false;\n  const rows = decisionRows();\n  const i = rows.findIndex", to: "  if (!written || !written.row) return false;\n  const rows = decisionRows();\n  const i = rows.findIndex" },
-  { name: "card shape accepts 1 option", groups: ["shape"], from: "card.options.length < DECISION_LIMITS.optMin", to: "card.options.length < 1" },
-  { name: "card shape accepts 7 options", groups: ["shape"], from: "card.options.length > DECISION_LIMITS.optMax", to: "card.options.length > 7" },
-  { name: "card shape accepts an empty question", groups: ["shape"], from: "  if (!q || q.length > DECISION_LIMITS.qMax) return bad(\"q\");", to: "  if (q.length > DECISION_LIMITS.qMax) return bad(\"q\");" },
+  { name: "card shape accepts 1 option", groups: ["card", "shape"], from: "card.options.length < DECISION_LIMITS.optMin", to: "card.options.length < 1" },
+  { name: "card shape accepts 7 options", groups: ["card", "shape"], from: "card.options.length > DECISION_LIMITS.optMax", to: "card.options.length > 7" },
+  { name: "card shape accepts an empty question", groups: ["card", "shape"], from: "  if (!q || q.length > DECISION_LIMITS.qMax) return bad(\"q\");", to: "  if (q.length > DECISION_LIMITS.qMax) return bad(\"q\");" },
   { name: "card shape accepts a rec outside the options", groups: ["shape"], from: "(rec !== \"\" && ids.indexOf(rec) < 0)", to: "false" },
-  { name: "card shape accepts duplicate option ids", groups: ["shape"], from: " || ids.indexOf(id) >= 0)", to: ")" },
-  { name: "card shape accepts a label over 40", groups: ["shape"], from: "label.length > DECISION_LIMITS.labelMax ||", to: "" },
+  { name: "card shape accepts duplicate option ids", groups: ["card", "shape"], from: " || ids.indexOf(id) >= 0)", to: ")" },
+  { name: "card shape accepts a label over 40", groups: ["card", "shape"], from: "label.length > DECISION_LIMITS.labelMax ||", to: "" },
   { name: "card shape accepts a why over 120", groups: ["shape"], from: "why.length > DECISION_LIMITS.whyMax) return bad(\"why\");", to: "false) return bad(\"why\");" },
-  { name: "cap drops the oldest row", groups: ["cap", "words"], from: "  const cap = decisionCapCheck(row.acct, row);\n  if (!cap.ok) return cap;", to: "  let cap = decisionCapCheck(row.acct, row);\n  if (!cap.ok) { rows.shift(); cap = decisionCapCheck(row.acct, row); if (!cap.ok) return cap; }" },
+  { name: "cap drops the oldest row", groups: ["cap", "full", "words"], from: "  const cap = decisionCapCheck(row.acct, row);\n  if (!cap.ok) return cap;", to: "  let cap = decisionCapCheck(row.acct, row);\n  if (!cap.ok) { rows.shift(); cap = decisionCapCheck(row.acct, row); if (!cap.ok) return cap; }" },
   { name: "cap drops another customer's row", groups: ["cap"], from: "  const cap = decisionCapCheck(row.acct, row);\n  if (!cap.ok) return cap;", to: "  let cap = decisionCapCheck(row.acct, row);\n  if (!cap.ok) { const j = rows.findIndex((r) => r && r.acct !== row.acct); if (j >= 0) rows.splice(j, 1); cap = decisionCapCheck(row.acct, row); if (!cap.ok) return cap; }" },
-  { name: "cap raised: per-customer count", groups: ["api", "cap", "words"], from: "  acctMax: 2000,\n", to: "  acctMax: 2001,\n" },
-  { name: "cap raised: per-customer bytes", groups: ["api", "cap"], from: "  acctBytes: 1024 * 1024,\n", to: "  acctBytes: 1024 * 1024 + 4096,\n" },
+  { name: "cap raised: per-customer count", groups: ["api", "cap", "full", "words", "words2"], from: "  acctMax: 2000,\n", to: "  acctMax: 2001,\n" },
+  { name: "cap raised: per-customer bytes", groups: ["api", "cap", "full"], from: "  acctBytes: 1024 * 1024,\n", to: "  acctBytes: 1024 * 1024 + 4096,\n" },
   { name: "cap raised: total 4 MB", groups: ["api", "cap"], from: "  totalBytes: 4 * 1024 * 1024,\n", to: "  totalBytes: 4 * 1024 * 1024 + 4096,\n" },
-  { name: "per-customer byte cap not applied", groups: ["cap"], from: "  if (over(decisionBytes(mine.concat(add)), DECISION_LIMITS.acctBytes)) return full;\n", to: "" },
+  { name: "per-customer byte cap not applied", groups: ["cap", "full"], from: "  if (over(decisionBytes(mine.concat(add)), DECISION_LIMITS.acctBytes)) return full;\n", to: "" },
   { name: "total 4 MB cap not applied", groups: ["cap"], from: "  if (over(decisionBytes(rows.concat(add)), DECISION_LIMITS.totalBytes)) return full;\n", to: "" },
   { name: "wrong line 15 wording", groups: ["cap", "words"], from: "const DECISION_FULL_LINE = \"The decision log is full. Nothing was saved.\";", to: "const DECISION_FULL_LINE = \"The decision log is full.\";" },
-  { name: "wrong line 2 wording", groups: ["rec", "words"], from: "why: \"Why: this desk picked it \" + n + \" of the last \" + of + \" times.\"", to: "why: \"Why: this desk picked it \" + n + \" of \" + of + \" times.\"" },
+  { name: "wrong line 2 wording", groups: ["clientrec", "rec", "words"], from: "why: \"Why: this desk picked it \" + n + \" of the last \" + of + \" times.\"", to: "why: \"Why: this desk picked it \" + n + \" of \" + of + \" times.\"" },
   { name: "wrong line 3 wording", groups: ["rec", "words"], from: "const DECISION_WHY_NONE = \"No recommendation yet.\";", to: "const DECISION_WHY_NONE = \"No recommendation.\";" },
   { name: "recommendation counts other desks", groups: ["rec"], from: "r.desk === d && (!useAcct", to: "(!useAcct" },
-  { name: "recommendation counts other accounts", groups: ["rec"], from: "(!useAcct || String(r.acct) === String(acct))", to: "true" },
+  { name: "recommendation counts other accounts", groups: ["acct", "rec"], from: "(!useAcct || String(r.acct) === String(acct))", to: "true" },
   { name: "recommendation recommends with 1 record", groups: ["rec"], from: "  recMin: 3\n", to: "  recMin: 1\n" },
   { name: "recommendation recommends with 2 records", groups: ["rec"], from: "  recMin: 3\n", to: "  recMin: 2\n" },
   { name: "recommendation recommends at exactly 50%", groups: ["rec"], from: "  if (!(n * 2 > of)) return none;", to: "  if (!(n * 2 >= of)) return none;" },
-  { name: "recommendation counts picks in a plain object (prototype-named option ids)", groups: ["rec"], from: "  const counts = new Map();\n  mine.forEach((r) => { const o = String(r.opt); counts.set(o, (counts.get(o) || 0) + 1); });\n  let best = \"\";\n  let n = 0;\n  counts.forEach((c, o) => { if (c > n) { n = c; best = o; } });", to: "  const counts = {};\n  mine.forEach((r) => { const o = String(r.opt); counts[o] = (counts[o] || 0) + 1; });\n  let best = \"\";\n  let n = 0;\n  Object.keys(counts).forEach((o) => { if (counts[o] > n) { n = counts[o]; best = o; } });" },
-  { name: "recommendation does not normalize the question", groups: ["rec"], from: "  return String(q == null ? \"\" : q).trim().toLowerCase().replace(/\\s+/g, \" \");\n}", to: "  return String(q == null ? \"\" : q);\n}" }
+  { name: "recommendation counts picks in a plain object (prototype-named option ids)", groups: ["fallback", "rec"], from: "  const counts = new Map();\n  mine.forEach((r) => { const o = String(r.opt); counts.set(o, (counts.get(o) || 0) + 1); });\n  let best = \"\";\n  let n = 0;\n  counts.forEach((c, o) => { if (c > n) { n = c; best = o; } });", to: "  const counts = {};\n  mine.forEach((r) => { const o = String(r.opt); counts[o] = (counts[o] || 0) + 1; });\n  let best = \"\";\n  let n = 0;\n  Object.keys(counts).forEach((o) => { if (counts[o] > n) { n = counts[o]; best = o; } });" },
+  { name: "recommendation does not normalize the question", groups: ["rec"], from: "  return String(q == null ? \"\" : q).trim().toLowerCase().replace(/\\s+/g, \" \");\n}", to: "  return String(q == null ? \"\" : q);\n}" },
+  // ---- Slice D2 route mutants (api/jobs.js) ----
+  { name: "D2 decide-card rollback leaves the audit line", file: "api/jobs.js", groups: ["save"], from: "    mem.audit = auditBefore;\n", to: "" },
+  { name: "D2 Desk AI allowed to make a decision card", file: "api/jobs.js", groups: ["card"], from: "  if (actorBlocked(person)) return res.status(403).json({ ok: false, error: \"Desk AIs never make decision cards. The owner writes them.\" });\n", to: "" },
+  { name: "D2 non-owner seat allowed to make a decision card", file: "api/jobs.js", groups: ["card"], from: "  if (!isOwner(person)) return res.status(403).json({ ok: false, error: \"Only the owner can make a decision card.\" });\n", to: "" },
+  { name: "D2 pick set from rec on save", file: "api/jobs.js", groups: ["pick", "rec"], from: "    by: actorId(person),\n    at: now,\n    pick: null\n", to: "    by: actorId(person),\n    at: now,\n    pick: kept ? { opt: guess.rec } : null\n" },
+  { name: "D2 client-supplied rec trusted", file: "api/jobs.js", groups: ["clientrec"], from: "  const shape = validateDecisionCard({ q: src.q, options: src.options, rec: \"\", why: \"\" });", to: "  const shape = validateDecisionCard({ q: src.q, options: src.options, rec: \"\", why: \"\" });\n  if (typeof src.rec === \"string\" && shape.ok && shape.card.options.some((o) => o.id === src.rec)) { guess = { rec: src.rec, why: typeof src.why === \"string\" ? src.why : \"\", recFrom: null }; }" },
+  { name: "D2 acct omitted in recommendDecision (slug reuse bleeds)", file: "api/jobs.js", groups: ["acct"], from: "  const guess = recommendDecision(workspace, shape.card.q, acct);", to: "  const guess = recommendDecision(workspace, shape.card.q);" },
+  { name: "D2 removed-option fallback omitted", file: "api/jobs.js", groups: ["fallback"], from: "  const kept = !!(guess && guess.rec && opts.some((o) => o.id === guess.rec));", to: "  const kept = !!(guess && guess.rec);" },
+  { name: "D2 decide-card skips the log cap", file: "api/jobs.js", groups: ["full", "words2"], from: "  const room = decisionCardRoom(acct);\n  if (!room.ok) return res.status(409).json({ ok: false, error: DECISION_FULL_LINE });\n", to: "" },
+  { name: "D2 decide saves the pick even when the record is refused as full", file: "api/jobs.js", groups: ["full"], from: "    if (!wrote.ok || wrote.wrote !== true) {\n      undo();", to: "    if ((!wrote.ok && wrote.code !== \"decisions-full\") || (wrote.ok && wrote.wrote !== true)) {\n      undo();" },
+  { name: "D2 Desk AI allowed to pick", file: "api/jobs.js", groups: ["pick"], from: "  if (actorBlocked(person)) return res.status(403).json({ ok: false, error: \"Desk AIs never pick. A person picks.\" });\n", to: "" },
+  { name: "D2 pick auto-ships (sets status shipped)", file: "api/jobs.js", groups: ["pick"], from: "    job.updatedAt = at;\n    const wrote = recordDecision({", to: "    job.updatedAt = at;\n    job.status = \"shipped\";\n    const wrote = recordDecision({" },
+  { name: "D2 pick writes a money row", file: "api/jobs.js", groups: ["full", "pick", "save"], from: "    job.updatedAt = at;\n    const wrote = recordDecision({", to: "    job.updatedAt = at;\n    mem.money.unshift({ workspace: workspace, amount: 1 });\n    const wrote = recordDecision({" },
+  { name: "D2 trail line omitted", file: "api/jobs.js", groups: ["once", "pick"], from: "    const trail = writeMove({ who: role, did: \"edit\", kind: \"card\", id: job.id, from: \"desk:\" + decisionDeskId(workspace), to: \"decide\" });", to: "    const trail = { ok: true };" },
+  { name: "D2 raw desk name in the trail line", file: "api/jobs.js", groups: ["pick"], from: "from: \"desk:\" + decisionDeskId(workspace), to: \"decide\"", to: "from: \"desk:\" + workspace, to: \"decide\"" },
+  { name: "D2 second tap overwrites and returns 200", file: "api/jobs.js", groups: ["once"], from: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();\n", to: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n" },
+  { name: "D2 settled card accepts a pick", file: "api/jobs.js", groups: ["once"], from: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();", to: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || decisionHasRecord(job.id)) return answered();" },
+  { name: "D2 no guard against parallel taps", file: "api/jobs.js", groups: ["once"], from: "  if (decisionPicking.has(key)) return answered();\n", to: "" },
+  { name: "D2 second tap answers 200 instead of 409", file: "api/jobs.js", groups: ["once"], from: "  const answered = () => res.status(409).json({ ok: false, error: DECISION_ANSWERED_LINE });", to: "  const answered = () => res.status(200).json({ ok: false, error: DECISION_ANSWERED_LINE });" },
+  { name: "D2 wrong line 14 wording", file: "api/jobs.js", groups: ["once", "words2"], from: "const DECISION_ANSWERED_LINE = \"This card was already answered.\";", to: "const DECISION_ANSWERED_LINE = \"Already answered.\";" },
+  { name: "D2 wrong line 5 wording", file: "api/jobs.js", groups: ["pick", "words2"], from: "message: \"Saved. You picked \" + chosen.label + \".\"", to: "message: \"Saved \" + chosen.label" },
+  { name: "D2 rollback on save failure leaves partial state", file: "api/jobs.js", groups: ["save"], from: "    if (!(await save())) {\n      undo();\n      return res.status(503)", to: "    if (!(await save())) {\n      return res.status(503)" },
+  { name: "D2 rollback forgets the trail line", file: "api/jobs.js", groups: ["save"], from: "      dropDecision(wrote);\n      mem.moves = movesBefore;\n", to: "      dropDecision(wrote);\n" },
+  { name: "D2 rollback forgets the decision record", file: "api/jobs.js", groups: ["save"], from: "      dropDecision(wrote);\n      mem.moves = movesBefore;\n", to: "      mem.moves = movesBefore;\n" },
+  { name: "D2 decide-card rollback on save failure omitted", file: "api/jobs.js", groups: ["save"], from: "    const i = mem.jobs.indexOf(job);\n    if (i >= 0) mem.jobs.splice(i, 1);\n", to: "" },
 ];
 
 function applyMutant(dir, m) {
-  const full = path.join(dir, J);
+  const full = path.join(dir, m.file || J);
   const src = fs.readFileSync(full, "utf8");
   if (src.indexOf(m.from) < 0) return "anchor missing: " + m.name;
   if (src.indexOf(m.from) !== src.lastIndexOf(m.from)) return "anchor not unique: " + m.name;
@@ -403,7 +731,8 @@ async function mutants() {
   fs.cpSync(path.join(root, "api"), path.join(dir, "api"), { recursive: true });
   ["_env-guard.js", "check-decision-cards.js"].forEach(function (f) { fs.copyFileSync(path.join(root, "scripts", f), path.join(dir, "scripts", f)); });
   const snap = fs.readFileSync(path.join(dir, J), "utf8");
-  const restore = function () { fs.writeFileSync(path.join(dir, J), snap); };
+  const snapJobs = fs.readFileSync(path.join(dir, "api/jobs.js"), "utf8");
+  const restore = function () { fs.writeFileSync(path.join(dir, J), snap); fs.writeFileSync(path.join(dir, "api/jobs.js"), snapJobs); };
   let caught = 0, exact = 0, drops = 0;
   try {
     const control = runCopy(dir, []);

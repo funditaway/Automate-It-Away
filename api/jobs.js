@@ -2,7 +2,7 @@ const { dropCannedSeeds, hasCannedSeeds } = require("./_drop-seed");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { cors, mem, log, save, ready, readyRead, slugify, queueSession, PROVIDERS, readBody, deskSeat, isOwner, ensureRules, defaultRules, ensureNouns, defaultNouns, widgetCount, moneyWaitOf, moneyNeedsOwner, ensurePeople, publicPerson, ruleWantsOwner, ruleWantsStop, ruleWhy, pipeWroteBack, hookUrl } = require("./_lib");
+const { cors, mem, log, save, ready, readyRead, slugify, queueSession, PROVIDERS, readBody, deskSeat, isOwner, validateDecisionCard, decisionCardRoom, decisionCapCheck, recordDecision, dropDecision, recommendDecision, decisionDeskId, writeMove, MOVE_WHO, ensureRules, defaultRules, ensureNouns, defaultNouns, widgetCount, moneyWaitOf, moneyNeedsOwner, ensurePeople, publicPerson, ruleWantsOwner, ruleWantsStop, ruleWhy, pipeWroteBack, hookUrl } = require("./_lib");
 const { pickFields, mergeFields, slugField, ensureFields, addTalk, makeCapturedJob, makeFanOutJobs, holdCapturedJob, applyImplement } = require("./_fields");
 const { qualifyJob, recommend, icsOf, runWorkspace, markFlow, applyRules, thenAfterYes } = require("./_engine");
 const { grokRecommend, normalizeCites } = require("./_grok");
@@ -565,6 +565,150 @@ async function readFace(req, res, workspace) {
   return faceSend(res, 200, { ok: true, html: copy, h: h, run: false }, !!want);
 }
 
+// ---- Decision cards (ABL-14 Slice D2) ----
+// "decide-card": the desk owner writes a question and 2-6 options; the server works out the recommendation once,
+// on save, from this desk's own past decisions in this account. "decide": any open person seat on that desk picks one
+// option, once. A pick only saves the answer: it never ships, kills, sends or touches money. Yes, Stop and Kill stay human.
+const DECISION_ANSWERED_LINE = "This card was already answered.";
+const DECISION_FULL_LINE = "The decision log is full. Nothing was saved.";
+const DECISION_NO_REC_LINE = "No recommendation yet.";
+const decisionPicking = new Set();
+function decisionAcctOf(shop) {
+  return shop && shop.accountId ? String(shop.accountId) : "";
+}
+function decisionSeatRole(person) {
+  const role = String((person && person.role) || "").toLowerCase();
+  if (MOVE_WHO.indexOf(role) >= 0) return role;
+  const kind = String((person && person.kind) || "").toLowerCase();
+  if (MOVE_WHO.indexOf(kind) >= 0) return kind;
+  return role || kind || "staff";
+}
+function decisionCardOf(job) {
+  const d = job && job.custom && job.custom.decide;
+  return d && typeof d === "object" && !Array.isArray(d) ? d : null;
+}
+function decisionHasRecord(id) {
+  return (Array.isArray(mem.decisions) ? mem.decisions : []).some((r) => r && String(r.id) === String(id));
+}
+async function decideCardCreate(req, res, workspace, shop, person, body) {
+  if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never make decision cards. The owner writes them." });
+  if (!isOwner(person)) return res.status(403).json({ ok: false, error: "Only the owner can make a decision card." });
+  const acct = decisionAcctOf(shop);
+  if (!acct) return res.status(409).json({ ok: false, error: "This desk has no account yet. Nothing was saved." });
+  const src = body.decide && typeof body.decide === "object" && !Array.isArray(body.decide) ? body.decide : body;
+  // The owner writes the question and options only. rec, why and recFrom from the request are never read.
+  const shape = validateDecisionCard({ q: src.q, options: src.options, rec: "", why: "" });
+  if (!shape.ok) return res.status(400).json({ ok: false, error: "A decision card needs a question (up to 140 characters) and 2 to 6 options.", field: shape.field });
+  const room = decisionCardRoom(acct);
+  if (!room.ok) return res.status(409).json({ ok: false, error: DECISION_FULL_LINE });
+  const opts = shape.card.options;
+  const guess = recommendDecision(workspace, shape.card.q, acct);
+  const kept = !!(guess && guess.rec && opts.some((o) => o.id === guess.rec));
+  const now = new Date().toISOString();
+  const decide = {
+    q: shape.card.q,
+    options: opts.map((o) => ({ id: o.id, label: o.label })),
+    rec: kept ? guess.rec : "",
+    why: kept ? guess.why : DECISION_NO_REC_LINE,
+    recFrom: kept && guess.recFrom ? { n: guess.recFrom.n, of: guess.recFrom.of } : null,
+    by: actorId(person),
+    at: now,
+    pick: null
+  };
+  const job = {
+    id: "job_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    workspace: workspace,
+    title: shape.card.q,
+    why: "",
+    status: "waiting",
+    waitingOn: "person",
+    charged: false,
+    amount: null,
+    from: "decision",
+    kind: "decision",
+    createdAt: now,
+    updatedAt: now,
+    custom: { decide: decide },
+    thread: [],
+    whoTapped: actorName(person, {}),
+    whoTappedId: actorId(person)
+  };
+  const auditBefore = Array.isArray(mem.audit) ? mem.audit.slice() : mem.audit;
+  mem.jobs.unshift(job);
+  log("Decision", "Decision card", "Waiting", workspace);
+  if (!(await save())) {
+    const i = mem.jobs.indexOf(job);
+    if (i >= 0) mem.jobs.splice(i, 1);
+    mem.audit = auditBefore;
+    return res.status(503).json({ ok: false, error: "The desk can't save right now. Try again in a moment.", saved: false });
+  }
+  return res.status(201).json({ ok: true, job: job });
+}
+async function decidePick(res, workspace, shop, person, job, body) {
+  const answered = () => res.status(409).json({ ok: false, error: DECISION_ANSWERED_LINE });
+  if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never pick. A person picks." });
+  const d = decisionCardOf(job);
+  if (!d) return res.status(404).json({ ok: false, error: "Job not found" });
+  if (d.pick || job.status === "shipped" || job.status === "killed" || decisionHasRecord(job.id)) return answered();
+  const acct = decisionAcctOf(shop);
+  if (!acct) return res.status(409).json({ ok: false, error: "This desk has no account yet. Nothing was saved." });
+  const want = typeof body.opt === "string" ? body.opt.trim() : "";
+  const options = Array.isArray(d.options) ? d.options : [];
+  const chosen = options.filter((o) => o && o.id === want)[0];
+  if (!want || !chosen) return res.status(400).json({ ok: false, error: "Pick one of the options on this card." });
+  const key = workspace + "\u0000" + job.id;
+  if (decisionPicking.has(key)) return answered();
+  decisionPicking.add(key);
+  try {
+    const hadPick = Object.prototype.hasOwnProperty.call(d, "pick");
+    const oldPick = d.pick;
+    const hadUpdated = Object.prototype.hasOwnProperty.call(job, "updatedAt");
+    const oldUpdated = job.updatedAt;
+    const movesBefore = mem.moves;
+    const hadStatus = Object.prototype.hasOwnProperty.call(job, "status");
+    const oldStatus = job.status;
+    // Let any tap already in flight finish before writing.
+    await new Promise((resolve) => setImmediate(resolve));
+    const room = decisionCapCheck(acct, null);
+    if (!room.ok) return res.status(409).json({ ok: false, error: DECISION_FULL_LINE });
+    const rec = typeof d.rec === "string" ? d.rec : "";
+    const recOpt = rec ? options.filter((o) => o && o.id === rec)[0] : null;
+    const at = new Date().toISOString();
+    const role = decisionSeatRole(person);
+    d.pick = { opt: chosen.id, seat: actorId(person), role: role, at: at, match: rec ? chosen.id === rec : null };
+    job.updatedAt = at;
+    const wrote = recordDecision({
+      id: job.id, desk: workspace, acct: acct, seat: actorId(person), role: role, at: at,
+      q: d.q, opt: chosen.id, optLabel: chosen.label, rec: recOpt ? rec : "", recLabel: recOpt ? recOpt.label : "", why: typeof d.why === "string" ? d.why : ""
+    });
+    const undo = function () {
+      if (hadPick) d.pick = oldPick; else delete d.pick;
+      if (hadUpdated) job.updatedAt = oldUpdated; else delete job.updatedAt;
+      if (hadStatus) job.status = oldStatus; else delete job.status;
+      dropDecision(wrote);
+      mem.moves = movesBefore;
+    };
+    if (!wrote.ok || wrote.wrote !== true) {
+      undo();
+      if (wrote.code === "decisions-full") return res.status(409).json({ ok: false, error: DECISION_FULL_LINE });
+      if (wrote.existing) return answered();
+      return res.status(400).json({ ok: false, error: "That pick can't be saved." });
+    }
+    const trail = writeMove({ who: role, did: "edit", kind: "card", id: job.id, from: "desk:" + decisionDeskId(workspace), to: "decide" });
+    if (!trail.ok) {
+      undo();
+      return res.status(503).json({ ok: false, error: "The desk can't save right now. Try again in a moment.", saved: false });
+    }
+    if (!(await save())) {
+      undo();
+      return res.status(503).json({ ok: false, error: "The desk can't save right now. Try again in a moment.", saved: false });
+    }
+    return res.status(200).json({ ok: true, message: "Saved. You picked " + chosen.label + ".", job: job });
+  } finally {
+    decisionPicking.delete(key);
+  }
+}
+
 module.exports = async function handler(req, res) {
   cors(res);
   if (req.method === "OPTIONS") return res.status(204).end();
@@ -951,6 +1095,10 @@ module.exports = async function handler(req, res) {
     // Capture above stays open for the public drop.
     // A shared name with no seat already answered 409 above, and only when that name is actually shared.
     // A stranger who names one seat, or names nobody, still gets the missing-desk reply here (reply included).
+    if (action === "decide-card") {
+      if (!shop || shop.slug !== workspace || !person) return refuseJobRead(res, found);
+      return decideCardCreate(req, res, workspace, shop, person, body);
+    }
     if (!shop || !person) return refuseJobRead(res, found);
     const actor = seatActor(person, shop, body);
     if (refuseActor(res, body, actor)) return;
@@ -958,6 +1106,10 @@ module.exports = async function handler(req, res) {
     if (!job) return res.status(404).json({ error: "Job not found" });
     const face = FACE_MERGE[action] ? faceAsk(body, person, job, workspace) : { none: true };
     if (face.error) return faceRefuse(res, face.error[0], face.error[1]);
+    if (action === "decide") {
+      if (shop.slug !== workspace) return refuseJobRead(res, found);
+      return decidePick(res, workspace, shop, person, job, body);
+    }
     if (action === "kill") {
       if (actorBlocked(person)) return res.status(403).json({ ok: false, error: "Desk AIs never Stop. A person taps Kill.", never: ais.NEVER.slice(), job });
       if (shop && !isOwner(person)) return res.status(403).json({ ok: false, error: "Only the owner can Stop a live job.", job });
