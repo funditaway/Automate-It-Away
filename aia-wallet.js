@@ -1,12 +1,12 @@
 /* Connect existing wallet — MetaMask / WalletConnect. User's keys stay in their wallet.
-   Address bind only. No Wallet.AIA. No hosted keys. No deposit. Collect HOLD. No silent send. */
+   Address bind only. No Wallet.AIA. No hosted keys. No deposit. Payments off for now. No silent send. */
 (function () {
   var ADDR_KEY = "aia_wallet_address";
   var CHAIN_KEY = "aia_wallet_chain";
-  var HELP = "Your wallet. AIA does not hold keys. Collect and pack pay stay HOLD until Yes + real pipe. .aia Register when Bridge unlocks.";
-  var DENY = "Not Wallet.AIA — not compute credits or a creator payout ledger. No AIA token or gas currency.";
+  var HELP = "Your wallet. AIA does not hold keys. Payments are off for now. Optional. Used to show who you are only.";
+  var DENY = "AIA does not host a wallet. No tokens. No gas.";
   var MISSING_MM = "No MetaMask on this phone. Install MetaMask or open this page in its browser. AIA does not hold keys.";
-  var MISSING_WC = "No WalletConnect wallet on this phone. Open this page in your WalletConnect app’s browser. AIA does not host Wallet.AIA or keys.";
+  var MISSING_WC = "No WalletConnect wallet on this phone. Open this page in your WalletConnect app’s browser. AIA does not host a wallet or keys.";
   var MISSING = "No MetaMask or WalletConnect on this phone. Use your wallet’s browser. AIA does not hold keys.";
   var announced = [];
 
@@ -26,7 +26,7 @@
   }
   function esc(s) {
     return String(s || "").replace(/[&<>"']/g, function (c) {
-      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+      return ({ "&": "&", "<": "<", ">": ">", '"': """, "'": "&#39;" })[c];
     });
   }
   function shortAddress(addr) {
@@ -162,8 +162,7 @@
     } else if (connected) {
       body = "<p><strong id=\"aia-wallet-short\">" + esc(short) + "</strong></p>" +
         "<p class=\"meta\" id=\"aia-wallet-chain\">" + esc(chain || "Chain unknown") +
-        " · your wallet · AIA does not hold keys" +
-        (Number(wallet.chainId) === 1 ? "" : " · Ethereum mainnet preferred for Decentraweb") + "</p>" +
+        " · your wallet · AIA does not hold keys</p>" +
         "<p class=\"row\"><button type=\"button\" class=\"edit\" id=\"aia-wallet-off\">Disconnect</button></p>";
     } else {
       body = "<p class=\"row\">" +
