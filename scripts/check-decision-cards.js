@@ -702,14 +702,22 @@ async function behavior() {
     // Account A: desks dec-a and dec-a2 (same account). Account B: dec-b. Fake names only.
     await openDesk("dec-a2");
     wsOf("dec-a2").accountId = A.acct;
+    const a2own = (wsOf("dec-a2").people || []).find(function (p) { return p && p.id === "p_owner"; });
+    if (a2own) a2own.name = "Owner Two";
     d3.a2owner = desks["dec-a2"].owner;
+    await openDesk("dec-b2");
+    wsOf("dec-b2").accountId = B.acct;
     d3.legacy = addSeat("dec-a", { id: "p_legacy", name: "Legacy Person", role: "employee", status: "approved" }, "8989");
     d3.member = addSeat("dec-a", { id: "p_member", name: "Member Person", role: "member", kind: "member", status: "approved" }, "1212");
     d3.removed = addSeat("dec-a", { id: "p_gone", name: "Removed Person", role: "helper", kind: "helper", status: "removed" }, "1313");
     d3.a2helper = addSeat("dec-a2", { id: "p_a2help", name: "Second Helper", role: "helper", kind: "helper", status: "approved" }, "1414");
+    d3.ann = addSeat("dec-a", { id: "p_same", name: "Helper Ann", role: "helper", kind: "helper", status: "approved" }, "5151");
+    d3.bob = addSeat("dec-a2", { id: "p_same", name: "Helper Bob", role: "helper", kind: "helper", status: "approved" }, "5252");
+    d3.b1same = addSeat("dec-b", { id: "p_bsame", name: "B Helper One", role: "helper", kind: "helper", status: "approved" }, "6161");
+    d3.b2same = addSeat("dec-b2", { id: "p_bsame", name: "B Helper Two", role: "helper", kind: "helper", status: "approved" }, "6262");
     B.owner2 = B.owner;
     // Records: A/dec-a by helper, staff, legacy, member, owner; A/dec-a2 by its helper; A deleted desk; B/dec-b by owner and helper.
-    const mk = function (id, slug, acct, seat, role, at, extra) {
+    const mk = d3.mk = function (id, slug, acct, seat, role, at, extra) {
       return Object.assign({ id: id, desk: scramble(slug), acct: acct, seat: seat, role: role, at: at, q: "Which supplier?", opt: "b", optLabel: "Beta", rec: "a", recLabel: "Alpha", match: false, why: LINE2(2, 3) }, extra || {});
     };
     d3.deletedSlug = "dec-a-closed-shop";
@@ -743,11 +751,12 @@ async function behavior() {
     ok(ids(r) === d3.A_ALL, "owner A sees every team record of account A, deleted desk included: " + ids(r));
     ok(r.body.count === 7 && r.body.scope === "team", "owner A count is 7 and scope is team: " + r.body.count + " " + r.body.scope);
     const items = r.body.items || [];
-    ok(items.length > 0 && items.every(function (x) { return typeof x.seatName === "string"; }), "owner A rows carry seatName");
+    const liveItems = items.filter(function (x) { return x.id !== "d3_deleted"; });
+    ok(liveItems.length === 6 && liveItems.every(function (x) { return typeof x.seatName === "string" && x.seatName.length > 0; }), "owner A live-desk rows carry non-empty seatName");
     const help = items.find(function (x) { return x.id === "d3_help"; }) || {};
     ok(help.seatName === "Helper" && help.deskName === "Desk dec-a", "owner A sees the seat display name and the live desk label: " + JSON.stringify([help.seatName, help.deskName]));
     const gone = items.find(function (x) { return x.id === "d3_deleted"; }) || {};
-    ok(gone.desk === scramble(d3.deletedSlug) && gone.deskName === undefined, "a deleted desk's record stays under its scrambled desk id with no desk label");
+    ok(gone.desk === scramble(d3.deletedSlug) && gone.deskName === undefined && gone.seatName === undefined, "a deleted desk's record stays under its scrambled desk id with no desk label or seatName");
     ok(text(r).indexOf(d3.deletedSlug) < 0 && text(r).indexOf(d3.deletedName) < 0, "no deleted desk slug or shop name is in the owner response");
     ok(items.length > 1 && String(items[0].at) >= String(items[items.length - 1].at), "rows are newest first");
     const seat = await hist({}, { slug: "dec-a", pin: "4821", seat: "p_staff" });
@@ -871,6 +880,41 @@ async function behavior() {
     ok(on.status === 200 && on.body.decisions === true && ids(on) === d3.A_ALL, "decisions: \"1\" reads the decision list");
   });
 
+  await d3group("d3multi", async function (ok) {
+    mem.decisions = [
+      d3.mk("m_ann", "dec-a", A.acct, "p_same", "helper", "2026-12-11T01:00:00.000Z"),
+      d3.mk("m_bob", "dec-a2", A.acct, "p_same", "helper", "2026-12-11T02:00:00.000Z"),
+      d3.mk("m_own1", "dec-a", A.acct, "p_owner", "owner", "2026-12-11T03:00:00.000Z"),
+      d3.mk("m_own2", "dec-a2", A.acct, "p_owner", "owner", "2026-12-11T04:00:00.000Z"),
+      d3.mk("m_del_own", d3.deletedSlug, A.acct, "p_owner", "owner", "2026-12-11T05:00:00.000Z"),
+      d3.mk("m_del_same", d3.deletedSlug, A.acct, "p_same", "helper", "2026-12-11T06:00:00.000Z"),
+      d3.mk("m_b1", "dec-b", B.acct, "p_bsame", "helper", "2026-12-11T07:00:00.000Z"),
+      d3.mk("m_b2", "dec-b2", B.acct, "p_bsame", "helper", "2026-12-11T08:00:00.000Z")
+    ];
+    // 1. Same-account colliding staff seat ids across two desks
+    const ann = await hist({}, { slug: "dec-a", pin: "5151" });
+    ok(ann.status === 200 && ids(ann) === "m_ann" && ann.body.scope === "mine" && ann.body.notice === LINE6, "Helper Ann (dec-a, p_same) sees only m_ann, never Helper Bob (dec-a2, p_same) or deleted desk: " + ids(ann));
+    const bob = await hist({}, { slug: "dec-a2", pin: "5252" });
+    ok(bob.status === 200 && ids(bob) === "m_bob" && bob.body.scope === "mine" && bob.body.notice === LINE6, "Helper Bob (dec-a2, p_same) sees only m_bob, never Helper Ann (dec-a, p_same) or deleted desk: " + ids(bob));
+    // 2. Mixed-role request with colliding seat id across desks (scope: "mixed")
+    const mixed = await hist({}, { desks: [{ slug: "dec-a", pin: "4821" }, { slug: "dec-b", pin: "6161" }] });
+    ok(mixed.status === 200 && mixed.body.scope === "mixed" && mixed.body.notice === LINE6, "mixed-role request (owner on A + helper on B/dec-b) returns scope mixed + line 6: " + mixed.body.scope);
+    ok(ids(mixed) === "m_ann,m_b1,m_bob,m_del_own,m_del_same,m_own1,m_own2", "mixed-role request includes A team + own m_b1 on dec-b, never colliding m_b2 on dec-b2: " + ids(mixed));
+    const mb1 = (mixed.body.items || []).find(function (x) { return x.id === "m_b1"; }) || {};
+    ok(mb1.seatName === undefined && mb1.deskName === undefined, "staff row inside mixed-role response carries no seatName or deskName");
+    // 3. Multi-desk owner seatName attribution (p_owner + colliding p_same) and deleted-desk omission
+    const own = await hist({}, { slug: "dec-a", pin: "4821" });
+    ok(own.status === 200 && ids(own) === "m_ann,m_bob,m_del_own,m_del_same,m_own1,m_own2", "owner A sees all 6 account A rows: " + ids(own));
+    const byId = {};
+    (own.body.items || []).forEach(function (x) { byId[x.id] = x; });
+    ok(byId.m_ann && byId.m_ann.seatName === "Helper Ann" && byId.m_ann.deskName === "Desk dec-a", "m_ann resolves Helper Ann on Desk dec-a: " + JSON.stringify(byId.m_ann && [byId.m_ann.seatName, byId.m_ann.deskName]));
+    ok(byId.m_bob && byId.m_bob.seatName === "Helper Bob" && byId.m_bob.deskName === "Desk dec-a2", "m_bob resolves Helper Bob on Desk dec-a2: " + JSON.stringify(byId.m_bob && [byId.m_bob.seatName, byId.m_bob.deskName]));
+    ok(byId.m_own1 && byId.m_own1.seatName === "Owner" && byId.m_own1.deskName === "Desk dec-a", "m_own1 resolves Owner on Desk dec-a: " + JSON.stringify(byId.m_own1 && [byId.m_own1.seatName, byId.m_own1.deskName]));
+    ok(byId.m_own2 && byId.m_own2.seatName === "Owner Two" && byId.m_own2.deskName === "Desk dec-a2", "m_own2 resolves Owner Two on Desk dec-a2: " + JSON.stringify(byId.m_own2 && [byId.m_own2.seatName, byId.m_own2.deskName]));
+    ok(byId.m_del_own && byId.m_del_own.seatName === undefined && byId.m_del_own.deskName === undefined, "deleted desk p_owner record omits seatName and deskName even when live desks have p_owner: " + JSON.stringify(byId.m_del_own && [byId.m_del_own.seatName, byId.m_del_own.deskName]));
+    ok(byId.m_del_same && byId.m_del_same.seatName === undefined && byId.m_del_same.deskName === undefined, "deleted desk p_same record omits seatName and deskName even when live desks have p_same: " + JSON.stringify(byId.m_del_same && [byId.m_del_same.seatName, byId.m_del_same.deskName]));
+  });
+
   try { fs.unlinkSync(store); } catch (e) { /* none */ }
   if (failed) { console.error("check-decision-cards: " + failed + " failed"); process.exitCode = 1; } else console.log("check-decision-cards: ok");
 }
@@ -879,7 +923,7 @@ const MUTS = [
   { name: "payload omits decisions", groups: ["store"], from: "    decisions: Array.isArray(mem.decisions) ? mem.decisions : [],\n    migrations: mem.migrations", to: "    migrations: mem.migrations" },
   { name: "applyStore drops decisions", groups: ["store"], from: "  mem.decisions = next.decisions;\n", to: "" },
   { name: "shape drops decisions", groups: ["store"], from: "    decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [],\n    migrations: parsed.migrations", to: "    migrations: parsed.migrations" },
-  { name: "raw desk slug stored instead of scrambled desk id", groups: ["acct", "clientrec", "d3owner", "desk", "fallback", "pick", "rec"], from: "  return \"d\" + crypto.createHash(\"sha256\").update(\"aia-desk:\" + s).digest(\"hex\").slice(0, 16);\n}\n\nfunction decisionRows", to: "  return s;\n}\n\nfunction decisionRows" },
+  { name: "raw desk slug stored instead of scrambled desk id", groups: ["acct", "clientrec", "d3multi", "d3owner", "d3staff", "desk", "fallback", "pick", "rec"], from: "  return \"d\" + crypto.createHash(\"sha256\").update(\"aia-desk:\" + s).digest(\"hex\").slice(0, 16);\n}\n\nfunction decisionRows", to: "  return s;\n}\n\nfunction decisionRows" },
   { name: "write-once disabled (duplicate)", groups: ["cap", "once", "rollback"], from: "  if (old) return { ok: true, row: Object.assign({}, old), wrote: false, existing: true };\n", to: "" },
   { name: "write-once overwrites the first record", groups: ["once", "rollback"], from: "  if (old) return { ok: true, row: Object.assign({}, old), wrote: false, existing: true };", to: "  if (old) { Object.assign(old, row); return { ok: true, row: Object.assign({}, old), wrote: false, existing: true }; }" },
   { name: "match is inverted", groups: ["rec", "record"], from: "match: r ? opt.trim() === r : null,", to: "match: r ? opt.trim() !== r : null," },
@@ -938,23 +982,26 @@ const MUTS = [
   { name: "D2 r2 legacy seat trails an unrecognized role (employee)", file: "api/jobs.js", groups: ["pick"], from: "  return \"staff\";\n}\nfunction decisionCardOf", to: "  return role || kind || \"staff\";\n}\nfunction decisionCardOf" },
   { name: "D2 r2 no settled re-check after the wait (decide + kill race)", file: "api/jobs.js", groups: ["once"], from: "    if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();\n    const room = decisionCapCheck(acct, null);\n", to: "    const room = decisionCapCheck(acct, null);\n" },
   // ---- Slice D3 history read mutants (api/_desks-http.js) ----
-  { name: "D3 decisions flag ignored (falls through to normal history)", file: "api/_desks-http.js", groups: ["d3acct", "d3notice", "d3owner", "d3plain", "d3read", "d3refuse", "d3staff"], from: "    return decisionHistory(req, res, body);\n", to: "" },
-  { name: "D3 acct check dropped (owner sees every account)", file: "api/_desks-http.js", groups: ["d3acct", "d3owner", "d3plain"], from: "    const owner = ownerAccts.has(acct);\n", to: "    const owner = ownerAccts.size > 0;\n" },
-  { name: "D3 staff sees the team", file: "api/_desks-http.js", groups: ["d3notice", "d3read", "d3staff"], from: "    if (!owner && !staffKeys.has(acct + \"\\u0000\" + seat)) return;\n", to: "    if (!owner && ![...staffKeys].some((k) => k.indexOf(acct + \"\\u0000\") === 0)) return;\n" },
-  { name: "D3 staff seat filter taken from the request", file: "api/_desks-http.js", groups: ["d3staff"], from: "    if (!owner && !staffKeys.has(acct + \"\\u0000\" + seat)) return;\n", to: "    if (!owner && !staffKeys.has(acct + \"\\u0000\" + seat) && !(body.seat && [...staffKeys].some((k) => k.indexOf(acct + \"\\u0000\") === 0))) return;\n" },
+  { name: "D3 decisions flag ignored (falls through to normal history)", file: "api/_desks-http.js", groups: ["d3acct", "d3multi", "d3notice", "d3owner", "d3plain", "d3read", "d3refuse", "d3staff"], from: "    return decisionHistory(req, res, body);\n", to: "" },
+  { name: "D3 acct check dropped (owner sees every account)", file: "api/_desks-http.js", groups: ["d3acct", "d3multi", "d3owner", "d3plain"], from: "    const owner = ownerAccts.has(acct);\n", to: "    const owner = ownerAccts.size > 0;\n" },
+  { name: "D3 staff sees the team", file: "api/_desks-http.js", groups: ["d3multi", "d3notice", "d3read", "d3staff"], from: "    if (!owner && !staffKeys.has(acct + \"\\u0000\" + desk + \"\\u0000\" + seat)) return;\n", to: "    if (!owner && ![...staffKeys].some((k) => k.indexOf(acct + \"\\u0000\") === 0)) return;\n" },
+  { name: "D3 staff seat filter taken from the request", file: "api/_desks-http.js", groups: ["d3staff"], from: "    if (!owner && !staffKeys.has(acct + \"\\u0000\" + desk + \"\\u0000\" + seat)) return;\n", to: "    if (!owner && !staffKeys.has(acct + \"\\u0000\" + desk + \"\\u0000\" + seat) && !(body.seat && [...staffKeys].some((k) => k.indexOf(acct + \"\\u0000\") === 0))) return;\n" },
   { name: "D3 legacy seat or staff treated as owner", file: "api/_desks-http.js", groups: ["d3notice", "d3staff"], from: "    if (isOwner(o.person)) ownerAccts.add(acct);\n", to: "    if (isOwner(o.person) || o.person.role === \"employee\") ownerAccts.add(acct);\n" },
-  { name: "D3 staff notice dropped", file: "api/_desks-http.js", groups: ["d3notice"], from: "  if (staff) out.notice = DECISION_NOTICE_LINE;\n", to: "" },
-  { name: "D3 staff notice altered", file: "api/_desks-http.js", groups: ["d3notice"], from: "The desk owner can see them.\";\nconst DECISION_EMPTY_LINE", to: "The desk owner can see them\";\nconst DECISION_EMPTY_LINE" },
+  { name: "D3 staff notice dropped", file: "api/_desks-http.js", groups: ["d3multi", "d3notice"], from: "  if (staff) out.notice = DECISION_NOTICE_LINE;\n", to: "" },
+  { name: "D3 staff notice altered", file: "api/_desks-http.js", groups: ["d3multi", "d3notice"], from: "The desk owner can see them.\";\nconst DECISION_EMPTY_LINE", to: "The desk owner can see them\";\nconst DECISION_EMPTY_LINE" },
   { name: "D3 empty label dropped", file: "api/_desks-http.js", groups: ["d3notice"], from: "  if (!items.length) out.empty = DECISION_EMPTY_LINE;\n", to: "" },
-  { name: "D3 seat names shown to staff", file: "api/_desks-http.js", groups: ["d3staff"], from: "    if (x.owner) {\n      out.seatName", to: "    if (true) {\n      out.seatName" },
+  { name: "D3 seat names shown to staff", file: "api/_desks-http.js", groups: ["d3multi", "d3staff"], from: "    if (x.owner) {\n      const sname = nameOf", to: "    if (true) {\n      const sname = nameOf" },
   { name: "D3 whole stored row returned (extra customer/amount/notes fields leak)", file: "api/_desks-http.js", groups: ["d3read"], from: "    DECISION_ROW_KEYS.forEach((k) => { if (x.r[k] !== undefined) out[k] = x.r[k]; });\n", to: "    Object.assign(out, x.r);\n" },
-  { name: "D3 returned row is the stored row (not a copy)", file: "api/_desks-http.js", groups: ["d3owner", "d3read", "d3staff"], from: "    DECISION_ROW_KEYS.forEach((k) => { if (x.r[k] !== undefined) out[k] = x.r[k]; });\n", to: "    return x.r;\n" },
+  { name: "D3 returned row is the stored row (not a copy)", file: "api/_desks-http.js", groups: ["d3multi", "d3owner", "d3read", "d3staff"], from: "    DECISION_ROW_KEYS.forEach((k) => { if (x.r[k] !== undefined) out[k] = x.r[k]; });\n", to: "    return x.r;\n" },
   { name: "D3 read writes to mem.decisions", file: "api/_desks-http.js", groups: ["d3read"], from: "  const all = Array.isArray(mem.decisions) ? mem.decisions : [];\n  const ownerAccts", to: "  const all = Array.isArray(mem.decisions) ? mem.decisions : [];\n  all.push({ id: \"d3_read_wrote\" });\n  const ownerAccts" },
   { name: "D3 Desk AI allowed to read decisions", file: "api/_desks-http.js", groups: ["d3refuse"], from: "    if (require(\"./_ais\").actorIsDeskAi(person)) { sawAi = true; return; }\n", to: "" },
   { name: "D3 unopened foreign desk listed", file: "api/_desks-http.js", groups: ["d3acct", "d3staff"], from: "    if (!row || !person) return;\n    if (require(\"./_ais\").actorIsDeskAi(person))", to: "    if (!row || !person) { desks.push({ slug: slug, ok: false, error: \"Desk name or code does not match.\" }); return; }\n    if (require(\"./_ais\").actorIsDeskAi(person))" },
   { name: "D3 desk with no account reads records with no account", file: "api/_desks-http.js", groups: ["d3acct"], from: "    if (!acct) return; // a desk with no account reads nothing\n", to: "", also: ["    if (!acct) return;\n    const seat", "    const seat"] },
-  { name: "D3 deleted desk record dropped for the owner", file: "api/_desks-http.js", groups: ["d3acct", "d3owner", "d3plain"], from: "    picked.push({ r: r, owner: owner });\n", to: "    if (!(mem.workspaces || []).some((w) => w && lib.decisionDeskId(w.slug) === String(r.desk))) return;\n    picked.push({ r: r, owner: owner });\n" },
+  { name: "D3 deleted desk record dropped for the owner", file: "api/_desks-http.js", groups: ["d3acct", "d3multi", "d3owner", "d3plain"], from: "    picked.push({ r: r, owner: owner });\n", to: "    if (!(mem.workspaces || []).some((w) => w && lib.decisionDeskId(w.slug) === String(r.desk))) return;\n    picked.push({ r: r, owner: owner });\n" },
   { name: "D3 decisions: false also reads decisions", file: "api/_desks-http.js", groups: ["d3plain"], from: "(body.decisions === true || body.decisions === \"1\" || body.decisions === \"true\")", to: "(body.decisions != null)" },
+  { name: "D3 staff scope ignores desk (colliding seat id leaks across desks)", file: "api/_desks-http.js", groups: ["d3multi"], from: "      if (deskId && seatId) staffKeys.add(acct + \"\\u0000\" + deskId + \"\\u0000\" + seatId);", to: "      if (seatId) staffKeys.add(acct + \"\\u0000\" + seatId);", also: ["!staffKeys.has(acct + \"\\u0000\" + desk + \"\\u0000\" + seat)", "!staffKeys.has(acct + \"\\u0000\" + seat)"] },
+  { name: "D3 owner seatName ignores desk (misattributes across desks)", file: "api/_desks-http.js", groups: ["d3multi", "d3staff"], from: "  const nameOf = function (acct, desk, seat) {\n    const live = (mem.workspaces || []).find((w) => w && String(w.accountId || \"\") === acct && lib.decisionDeskId(w.slug) === desk);\n    if (!live) return \"\";\n    const p = (live.people || []).find((x) => x && String(x.id) === seat);\n    return p && p.name ? String(p.name).slice(0, 40) : \"\";\n  };", to: "  const nameOf = function (acct, desk, seat) {\n    const live = (mem.workspaces || []).filter((w) => w && String(w.accountId || \"\") === acct);\n    for (let i = 0; i < live.length; i++) {\n      const p = (live[i].people || []).find((x) => x && String(x.id) === seat);\n      if (p && p.name) return String(p.name).slice(0, 40);\n    }\n    return \"\";\n  };" },
+  { name: "D3 deleted desk record sets empty seatName instead of omitting", file: "api/_desks-http.js", groups: ["d3multi", "d3owner"], from: "      const sname = nameOf(String(x.r.acct), String(x.r.desk || \"\"), String(x.r.seat || \"\"));\n      if (sname) out.seatName = sname;", to: "      out.seatName = nameOf(String(x.r.acct), String(x.r.desk || \"\"), String(x.r.seat || \"\"));" },
 ];
 
 function applyMutant(dir, m) {

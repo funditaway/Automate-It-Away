@@ -93,7 +93,12 @@ function decisionHistory(req, res, body) {
     const acct = o.row.accountId ? String(o.row.accountId) : "";
     if (!acct) return; // a desk with no account reads nothing
     if (isOwner(o.person)) ownerAccts.add(acct);
-    else { staff = true; staffKeys.add(acct + "\u0000" + String(o.person.id || "")); }
+    else {
+      staff = true;
+      const deskId = lib.decisionDeskId(o.row.slug);
+      const seatId = o.person.id ? String(o.person.id) : "";
+      if (deskId && seatId) staffKeys.add(acct + "\u0000" + deskId + "\u0000" + seatId);
+    }
   });
   // Owner narrowing: seat=<id> keeps one seat's records; desk=<slug> keeps one opened desk of this account.
   const seatWant = String(body.seat || body.seatId || "").trim();
@@ -107,8 +112,9 @@ function decisionHistory(req, res, body) {
     const acct = String(r.acct == null ? "" : r.acct);
     if (!acct) return;
     const seat = String(r.seat == null ? "" : r.seat);
+    const desk = String(r.desk == null ? "" : r.desk);
     const owner = ownerAccts.has(acct);
-    if (!owner && !staffKeys.has(acct + "\u0000" + seat)) return;
+    if (!owner && !staffKeys.has(acct + "\u0000" + desk + "\u0000" + seat)) return;
     if (owner && seatWant && seat !== seatWant) return;
     if (owner && deskWant && String(r.desk) !== deskWant) return;
     const key = acct + "\u0000" + String(r.id);
@@ -117,13 +123,11 @@ function decisionHistory(req, res, body) {
     picked.push({ r: r, owner: owner });
   });
   picked.sort((a, b) => String(b.r.at || "").localeCompare(String(a.r.at || "")));
-  const nameOf = function (acct, seat) {
-    const live = (mem.workspaces || []).filter((w) => w && String(w.accountId || "") === acct);
-    for (let i = 0; i < live.length; i++) {
-      const p = (live[i].people || []).find((x) => x && String(x.id) === seat);
-      if (p && p.name) return String(p.name).slice(0, 40);
-    }
-    return "";
+  const nameOf = function (acct, desk, seat) {
+    const live = (mem.workspaces || []).find((w) => w && String(w.accountId || "") === acct && lib.decisionDeskId(w.slug) === desk);
+    if (!live) return "";
+    const p = (live.people || []).find((x) => x && String(x.id) === seat);
+    return p && p.name ? String(p.name).slice(0, 40) : "";
   };
   const labelOf = function (acct, desk) {
     const live = (mem.workspaces || []).find((w) => w && String(w.accountId || "") === acct && lib.decisionDeskId(w.slug) === desk);
@@ -133,7 +137,8 @@ function decisionHistory(req, res, body) {
     const out = {};
     DECISION_ROW_KEYS.forEach((k) => { if (x.r[k] !== undefined) out[k] = x.r[k]; });
     if (x.owner) {
-      out.seatName = nameOf(String(x.r.acct), String(x.r.seat || ""));
+      const sname = nameOf(String(x.r.acct), String(x.r.desk || ""), String(x.r.seat || ""));
+      if (sname) out.seatName = sname;
       const label = labelOf(String(x.r.acct), String(x.r.desk || ""));
       if (label) out.deskName = label;
     }
