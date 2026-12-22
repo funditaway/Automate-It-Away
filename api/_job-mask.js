@@ -181,6 +181,11 @@ function scrubSelected(node, names) {
       return typeof line === "string" ? replaceNames(line, names) : line;
     });
   }
+  // desk.name is the shop label. When that label is a person's name, a
+  // non-owner read must not carry it. The stored desk row is not written.
+  if (node.desk && typeof node.desk === "object" && !Array.isArray(node.desk) && typeof node.desk.name === "string") {
+    node.desk.name = replaceNames(node.desk.name, names);
+  }
   Object.keys(node).forEach(function (k) {
     if (k === "log" || k === "thread" || k === "replies" || k === "you" || k === "people" || k === "draft" || k === "agentDraft") return;
     const v = node[k];

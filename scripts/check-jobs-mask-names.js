@@ -115,6 +115,7 @@ async function main() {
   if (opened.statusCode !== 201) fail("could not open a desk, got " + opened.statusCode + " " + JSON.stringify(opened.body));
   const shop = (lib.mem.workspaces || []).find(function (w) { return w && w.slug === slug; });
   if (!shop) fail("desk missing after open");
+  shop.biz = "Nia Quill";
   shop.people.push({
     id: "p_helper_mask",
     name: "Sam Phelps",
@@ -284,6 +285,8 @@ async function main() {
   if (!helperNeed || String(helperNeed.label || "").indexOf("Riley Moss") >= 0) fail("helper still sees the name in the needs label");
   const helperTwo = String(helperCard.next || "") + "\n" + String(helperCard.needLine || "");
   if (helperTwo.indexOf("Dana") >= 0 || helperTwo.indexOf("Lee") >= 0) fail("helper still sees a name in the two-name field");
+  if (!helper.body.desk || String(helper.body.desk.name || "").indexOf("Nia Quill") >= 0) fail("helper desk.name still has a person name");
+  if (helperCard.crew && String(helperCard.crew.label || "").indexOf("Riley Moss") >= 0) fail("helper still sees crew.label");
   pass("helper GET hides names and keeps kind tags");
 
   if (family.statusCode !== 200) fail("family GET " + family.statusCode);
@@ -304,6 +307,8 @@ async function main() {
   const familyTwo = String(familyCard.next || "") + "\n" + String(familyCard.needLine || "");
   if (familyTwo.indexOf("Dana") >= 0 || familyTwo.indexOf("Lee") >= 0) fail("family still sees a name in the two-name field");
   if (familyCard.email || JSON.stringify(familyCard).indexOf("casey.brook@example.com") >= 0) fail("family still sees email");
+  if (!family.body.desk || String(family.body.desk.name || "").indexOf("Nia Quill") >= 0) fail("family desk.name still has a person name");
+  if (familyCard.crew && String(familyCard.crew.label || "").indexOf("Riley Moss") >= 0) fail("family still sees crew.label");
   pass("family GET hides names and keeps kind tags");
 
   if (owner.statusCode !== 200) fail("owner GET " + owner.statusCode);
@@ -325,6 +330,8 @@ async function main() {
     if (!ownerPeople.some(function (p) { return p && p.name === name; })) fail("owner seat list lost " + name);
   });
   if (!owner.body.you || owner.body.you.name !== "Nia Quill") fail("owner you.name changed");
+  if (!owner.body.desk || owner.body.desk.name !== "Nia Quill") fail("owner lost desk.name");
+  if (!ownerCard.crew || ownerCard.crew.label !== "Riley Moss") fail("owner lost crew.label");
   pass("owner GET still sees names");
 
   assertMasked(helperIn.body, "helper inbox");
