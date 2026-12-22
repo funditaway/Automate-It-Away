@@ -45,7 +45,7 @@ const PIN = {
   "api/hook.js": "c2a9c9848e21ad81fc1b9c620f6ddb78f5aee48a",
   "api/intake.js": "3089bfb02ad7978072e39884a75e0ce9496768a6",
   "api/_grok.js": "23e22bb6ba7c6c76a10e0bae4013e848f7be4cf9",
-  "api/_lib.js": "56f6308de88ffda70f71dd49b55037d49ac3bf2f",
+  "api/_lib.js": "13d256d1da12e90c3ee137fa5adc5282b1f59f9a",
   "api/_desk.js": "f4f09898ed35002617d04a5ab6ab67d2b2c2108a",
   "api/_desks-http.js": "c11f0f27c4921cc1c753a956366a86d6cc3e9a6e",
   "api/health.js": "6a343fa31f56bfb4a413176f05ea880027632993",

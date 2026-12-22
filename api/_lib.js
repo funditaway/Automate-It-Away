@@ -17,6 +17,7 @@ const EMPTY = {
   connections: [], jobs: [], audit: [], money: [], workspaces: [], inbox: [], files: [], tickets: [], packs: [], mail: [],
   installHistory: [],
   moves: [], trash: [],
+  decisions: [],
   migrations: {}
 };
 const SESSION_DAYS = 14;
@@ -78,6 +79,7 @@ function shape(parsed) {
     installHistory: Array.isArray(parsed.installHistory) ? parsed.installHistory : [],
     moves: Array.isArray(parsed.moves) ? parsed.moves : [],
     trash: Array.isArray(parsed.trash) ? parsed.trash : [],
+    decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [],
     migrations: parsed.migrations && typeof parsed.migrations === "object" && !Array.isArray(parsed.migrations) ? parsed.migrations : {}
   };
 }
@@ -102,6 +104,7 @@ function payload() {
     installHistory: Array.isArray(mem.installHistory) ? mem.installHistory : [],
     moves: Array.isArray(mem.moves) ? mem.moves : [],
     trash: Array.isArray(mem.trash) ? mem.trash : [],
+    decisions: Array.isArray(mem.decisions) ? mem.decisions : [],
     migrations: mem.migrations && typeof mem.migrations === "object" ? mem.migrations : {}
   };
 }
@@ -1318,6 +1321,7 @@ function applyStore(parsed) {
   mem.installHistory = next.installHistory;
   mem.moves = next.moves;
   mem.trash = next.trash;
+  mem.decisions = next.decisions;
   mem.migrations = next.migrations;
   return mem;
 }
@@ -1883,6 +1887,174 @@ function emptyTrash(opts) {
   }
   mem.trash = rows.filter((r) => hit.indexOf(r) < 0);
   return { ok: true, count: hit.length, removed: hit };
+}
+
+// ---- Decision cards (ABL-14 Slice D1): store, record, caps and recommendation. No route yet. ----
+// One record per answered decision card, written once, kept in mem.decisions inside the existing store file.
+// Plan: decision-cards/plan.md sections 2-4. Full detail, never folded, never dropped: when a cap is reached the
+// new card or record is refused (line 15) and every record already written stays byte for byte.
+const DECISION_LIMITS = {
+  acctMax: 2000,
+  acctBytes: 1024 * 1024,
+  totalBytes: 4 * 1024 * 1024,
+  qMax: 140,
+  optMin: 2,
+  optMax: 6,
+  labelMax: 40,
+  whyMax: 120,
+  recMin: 3
+};
+const DECISION_KEYS = ["id", "desk", "acct", "seat", "role", "at", "q", "opt", "optLabel", "rec", "recLabel", "match", "why"];
+const DECISION_FULL_LINE = "The decision log is full. Nothing was saved.";
+const DECISION_WHY_NONE = "No recommendation yet.";
+const DECISION_SCRAMBLED = /^d[0-9a-f]{16}$/;
+
+// The scrambled desk id from #639: "d" and 16 hex of sha256("aia-desk:" + slug). A value that is already one stays as it is.
+function decisionDeskId(slug) {
+  const s = String(slug == null ? "" : slug);
+  if (!s) return "";
+  if (DECISION_SCRAMBLED.test(s)) return s;
+  return "d" + crypto.createHash("sha256").update("aia-desk:" + s).digest("hex").slice(0, 16);
+}
+
+function decisionRows() {
+  if (!Array.isArray(mem.decisions)) mem.decisions = [];
+  return mem.decisions;
+}
+
+function decisionBytes(rows) {
+  return Buffer.byteLength(JSON.stringify(rows), "utf8");
+}
+
+function decisionText(v) {
+  return typeof v === "string" ? v : (v == null ? "" : null);
+}
+
+// Card shape (plan section 2): q non-empty up to 140 chars, 2-6 options with unique non-empty ids and labels up to
+// 40 chars, rec empty or one of the option ids, why up to 120 chars. Returns { ok: true, card } with the cleaned
+// card, or { ok: false, code: "bad", field }.
+function validateDecisionCard(card) {
+  const bad = (field) => ({ ok: false, code: "bad", field: field });
+  if (!card || typeof card !== "object" || Array.isArray(card)) return bad("card");
+  if (typeof card.q !== "string") return bad("q");
+  const q = card.q.trim();
+  if (!q || q.length > DECISION_LIMITS.qMax) return bad("q");
+  if (!Array.isArray(card.options) || card.options.length < DECISION_LIMITS.optMin || card.options.length > DECISION_LIMITS.optMax) return bad("options");
+  const ids = [];
+  const options = [];
+  for (let i = 0; i < card.options.length; i++) {
+    const o = card.options[i];
+    if (!o || typeof o !== "object" || Array.isArray(o)) return bad("options");
+    if (typeof o.id !== "string" || !o.id.trim() || typeof o.label !== "string" || !o.label.trim()) return bad("options");
+    const id = o.id.trim();
+    const label = o.label.trim();
+    if (label.length > DECISION_LIMITS.labelMax || ids.indexOf(id) >= 0) return bad("options");
+    ids.push(id);
+    options.push({ id: id, label: label });
+  }
+  const rec = card.rec == null ? "" : card.rec;
+  if (typeof rec !== "string" || (rec !== "" && ids.indexOf(rec) < 0)) return bad("rec");
+  const why = card.why == null ? "" : card.why;
+  if (typeof why !== "string" || why.length > DECISION_LIMITS.whyMax) return bad("why");
+  return { ok: true, card: { q: q, options: options, rec: rec, why: why } };
+}
+
+// Retention caps for one customer (acct): 2,000 records or 1 MB, and 4 MB for all customers together.
+// extra is a record about to be added (optional). Returns { ok: true } or
+// { ok: false, code: "decisions-full", status: 409, error: line 15 }.
+function decisionCapCheck(acct, extra) {
+  const rows = decisionRows();
+  const a = String(acct == null ? "" : acct);
+  const mine = rows.filter((r) => r && String(r.acct == null ? "" : r.acct) === a);
+  const add = extra ? [extra] : [];
+  const full = { ok: false, code: "decisions-full", status: 409, error: DECISION_FULL_LINE };
+  // A record is refused when it would pass a cap; a new card is refused once a cap is reached (the next record could not fit).
+  const over = extra ? (a, b) => a > b : (a, b) => a >= b;
+  if (over(mine.length + add.length, DECISION_LIMITS.acctMax)) return full;
+  if (over(decisionBytes(mine.concat(add)), DECISION_LIMITS.acctBytes)) return full;
+  if (over(decisionBytes(rows.concat(add)), DECISION_LIMITS.totalBytes)) return full;
+  return { ok: true };
+}
+
+// A new decision card is refused once the customer's log (or the total) is full.
+function decisionCardRoom(acct) {
+  return decisionCapCheck(acct, null);
+}
+
+function decisionRow(rec) {
+  rec = rec && typeof rec === "object" ? rec : {};
+  const id = decisionText(rec.id);
+  const desk = decisionDeskId(rec.desk != null ? rec.desk : rec.slug);
+  const acct = decisionText(rec.acct);
+  const seat = decisionText(rec.seat);
+  const role = decisionText(rec.role);
+  const q = decisionText(rec.q);
+  const opt = decisionText(rec.opt);
+  const optLabel = decisionText(rec.optLabel);
+  const r = rec.rec == null ? "" : decisionText(rec.rec);
+  const recLabel = rec.recLabel == null ? "" : decisionText(rec.recLabel);
+  const why = rec.why == null ? "" : decisionText(rec.why);
+  if (!id || !id.trim() || !desk || acct === null || !acct || seat === null || role === null || q === null || !q.trim()) return null;
+  if (!opt || !opt.trim() || optLabel === null || r === null || recLabel === null || why === null) return null;
+  if (q.trim().length > DECISION_LIMITS.qMax || optLabel.length > DECISION_LIMITS.labelMax || recLabel.length > DECISION_LIMITS.labelMax || why.length > DECISION_LIMITS.whyMax) return null;
+  let at = new Date().toISOString();
+  if (rec.at != null && typeof rec.at === "string" && isFinite(Date.parse(rec.at))) at = rec.at;
+  return {
+    id: id.trim(), desk: desk, acct: acct, seat: seat, role: role, at: at, q: q.trim(), opt: opt.trim(), optLabel: optLabel,
+    rec: r, recLabel: r ? recLabel : "", match: r ? opt.trim() === r : null, why: why
+  };
+}
+
+// Write one decision record, once per card id. { ok: true, row, wrote: true } when written,
+// { ok: true, row, wrote: false, existing: true } when that card already has a record (nothing changes),
+// { ok: false, code: "bad" } or { ok: false, code: "decisions-full", error: line 15 } when refused (nothing changes).
+function recordDecision(rec) {
+  const row = decisionRow(rec);
+  if (!row) return { ok: false, code: "bad" };
+  const rows = decisionRows();
+  const old = rows.filter((r) => r && String(r.id) === row.id)[0];
+  if (old) return { ok: true, row: Object.assign({}, old), wrote: false, existing: true };
+  const cap = decisionCapCheck(row.acct, row);
+  if (!cap.ok) return cap;
+  rows.push(row);
+  return { ok: true, row: Object.assign({}, row), wrote: true };
+}
+
+// Rollback after a failed save: take out only the row that this write added. Pass the recordDecision result.
+function dropDecision(written) {
+  if (!written || written.wrote !== true || !written.row) return false;
+  const rows = decisionRows();
+  const i = rows.findIndex((r) => r && String(r.id) === String(written.row.id) && r.at === written.row.at);
+  if (i < 0) return false;
+  rows.splice(i, 1);
+  return true;
+}
+
+function decisionNormQ(q) {
+  return String(q == null ? "" : q).trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+// Recommendation from this desk's own past records with the same question (trimmed, lower case, spaces squeezed).
+// desk is the slug or the scrambled id; acct, when given, must match too. At least 3 records and one option picked
+// in strictly more than half of them gives that option and line 2; otherwise no recommendation and line 3.
+// Reads only; never changes mem.decisions.
+function recommendDecision(desk, q, acct) {
+  const none = { rec: "", why: DECISION_WHY_NONE, recFrom: null };
+  const d = decisionDeskId(desk);
+  const want = decisionNormQ(q);
+  if (!d || !want) return none;
+  const useAcct = acct != null && String(acct) !== "";
+  const mine = decisionRows().filter((r) => r && r.desk === d && (!useAcct || String(r.acct) === String(acct)) && decisionNormQ(r.q) === want);
+  const of = mine.length;
+  if (of < DECISION_LIMITS.recMin) return none;
+  // A Map, so option ids named like Object.prototype members ("__proto__", "constructor", ...) count like any other id.
+  const counts = new Map();
+  mine.forEach((r) => { const o = String(r.opt); counts.set(o, (counts.get(o) || 0) + 1); });
+  let best = "";
+  let n = 0;
+  counts.forEach((c, o) => { if (c > n) { n = c; best = o; } });
+  if (!(n * 2 > of)) return none;
+  return { rec: best, why: "Why: this desk picked it " + n + " of the last " + of + " times.", recFrom: { n: n, of: of } };
 }
 
 function slugify(s) {
@@ -3276,6 +3448,7 @@ module.exports = {
   RULE_TEXT_MAX, RULE_MAX, RULE_FORBID_MSG, publicRule, defaultRules, ensureRules,
   addWorkspaceRule, updateWorkspaceRule, removeWorkspaceRule, forbiddenRule, moneyWaitOf, moneyNeedsOwner, scrubLog,
   noteMove, writeMove, movesOf, putInTrash, takeFromTrash, emptyTrash, squashMoves, moveSeal, MOVE_DID, MOVE_KIND, MOVE_WHO, MOVE_LIMITS,
+  decisionDeskId, validateDecisionCard, decisionCapCheck, decisionCardRoom, recordDecision, dropDecision, recommendDecision, decisionNormQ, DECISION_LIMITS, DECISION_KEYS,
   matchingRules, ruleWantsOwner, ruleWantsStop, ruleWhy, whenMatches, ifMatches,
   normalizeWhen, normalizeThen, flattenWorkflows, publicWorkflow, applyRuleBody,
   jobOlderHours, jobTagsOf, isPipeJob, isInboundAia, parseDelayHours,
