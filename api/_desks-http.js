@@ -56,6 +56,95 @@ function gate(req, slug) {
 }
 function deny(res, msg) { return res.status(403).json({ ok: false, error: msg || "Not allowed on this desk." }); }
 
+// Approved wording (plan section 10): line 6 and line 13.
+const DECISION_NOTICE_LINE = "Your decisions on this desk are saved, with what was recommended. The desk owner can see them.";
+const DECISION_EMPTY_LINE = "No decisions yet.";
+const DECISION_ROW_KEYS = ["id", "desk", "acct", "seat", "role", "at", "q", "opt", "optLabel", "rec", "recLabel", "match", "why"];
+
+function decisionHistory(req, res, body) {
+  const incoming = Array.isArray(body.desks) ? body.desks : [];
+  const one = slugify(body.slug || body.workspace || "");
+  const asked = incoming.length ? incoming : (one ? [{ slug: one, pin: body.pin || (req.headers && req.headers["x-pin"]) }] : []);
+  const desks = [];
+  const opened = [];
+  let sawAi = false;
+  asked.slice(0, 32).forEach((item) => {
+    const slug = slugify((item && (item.slug || item.biz || item.name)) || "");
+    const pin = item && item.pin != null ? String(item.pin) : "";
+    if (!slug || (!pin && !lib.sessionTokenOf(req)) || (pin && pin.length < 4)) return;
+    const { workspace: row, person } = personOf(authReq(req, slug, pin), slug);
+    // A desk the caller did not open (another customer's, a wrong code, a waiting, denied or removed seat) is
+    // left out entirely: never listed, counted or named.
+    if (!row || !person) return;
+    if (require("./_ais").actorIsDeskAi(person)) { sawAi = true; return; }
+    // Only the slug and name of a desk this seat opened: no seat list, so no other seat names.
+    desks.push({ ok: true, slug: row.slug, name: row.biz || row.name || row.slug });
+    opened.push({ row: row, person: person });
+  });
+  if (!opened.length) {
+    if (sawAi) return deny(res, "Desk AIs never read decisions.");
+    return res.status(401).json({ ok: false, error: "Desk code required." });
+  }
+  const all = Array.isArray(mem.decisions) ? mem.decisions : [];
+  const ownerAccts = new Set();
+  const staffKeys = new Set();
+  let staff = false;
+  opened.forEach((o) => {
+    const acct = o.row.accountId ? String(o.row.accountId) : "";
+    if (!acct) return; // a desk with no account reads nothing
+    if (isOwner(o.person)) ownerAccts.add(acct);
+    else { staff = true; staffKeys.add(acct + "\u0000" + String(o.person.id || "")); }
+  });
+  // Owner narrowing: seat=<id> keeps one seat's records; desk=<slug> keeps one opened desk of this account.
+  const seatWant = String(body.seat || body.seatId || "").trim();
+  const deskWantSlug = slugify(body.desk || body.seatDesk || "");
+  const deskWantRow = deskWantSlug ? opened.find((o) => o.row.slug === deskWantSlug) : null;
+  const deskWant = deskWantRow ? lib.decisionDeskId(deskWantRow.row.slug) : "";
+  const picked = [];
+  const seen = new Set();
+  all.forEach((r) => {
+    if (!r || typeof r !== "object") return;
+    const acct = String(r.acct == null ? "" : r.acct);
+    if (!acct) return;
+    const seat = String(r.seat == null ? "" : r.seat);
+    const owner = ownerAccts.has(acct);
+    if (!owner && !staffKeys.has(acct + "\u0000" + seat)) return;
+    if (owner && seatWant && seat !== seatWant) return;
+    if (owner && deskWant && String(r.desk) !== deskWant) return;
+    const key = acct + "\u0000" + String(r.id);
+    if (seen.has(key)) return;
+    seen.add(key);
+    picked.push({ r: r, owner: owner });
+  });
+  picked.sort((a, b) => String(b.r.at || "").localeCompare(String(a.r.at || "")));
+  const nameOf = function (acct, seat) {
+    const live = (mem.workspaces || []).filter((w) => w && String(w.accountId || "") === acct);
+    for (let i = 0; i < live.length; i++) {
+      const p = (live[i].people || []).find((x) => x && String(x.id) === seat);
+      if (p && p.name) return String(p.name).slice(0, 40);
+    }
+    return "";
+  };
+  const labelOf = function (acct, desk) {
+    const live = (mem.workspaces || []).find((w) => w && String(w.accountId || "") === acct && lib.decisionDeskId(w.slug) === desk);
+    return live ? String(live.biz || live.name || live.slug) : "";
+  };
+  const items = picked.map((x) => {
+    const out = {};
+    DECISION_ROW_KEYS.forEach((k) => { if (x.r[k] !== undefined) out[k] = x.r[k]; });
+    if (x.owner) {
+      out.seatName = nameOf(String(x.r.acct), String(x.r.seat || ""));
+      const label = labelOf(String(x.r.acct), String(x.r.desk || ""));
+      if (label) out.deskName = label;
+    }
+    return out;
+  });
+  const out = { ok: true, format: "aia.desk.v1", decisions: true, scope: ownerAccts.size && !staff ? "team" : (staff && !ownerAccts.size ? "mine" : "mixed"), desks: desks, count: items.length, items: items };
+  if (staff) out.notice = DECISION_NOTICE_LINE;
+  if (!items.length) out.empty = DECISION_EMPTY_LINE;
+  return res.status(200).json(out);
+}
+
 module.exports = async function handler(req, res) {
   cors(res);
   if (req.method === "OPTIONS") return res.status(204).end();
@@ -133,6 +222,15 @@ module.exports = async function handler(req, res) {
       mx: mail.statusOf(),
       note: mail.HOLD_NOTE
     });
+  }
+
+  // ABL-14 Slice D3: action "history" with decisions: true reads the decision log (mem.decisions) for History.
+  // The account comes from each desk the caller's own seat opened (row.accountId), never from the request.
+  // Owner seat: every record of that account, deleted desks included (under the scrambled desk id, no shop name),
+  // with seat display names. Staff (every other open seat): only records with seat === their own seat id, plus line 6.
+  // Desk AIs are refused. Read-only: copies rows, never changes mem.decisions or a job.
+  if (action === "history" && (body.decisions === true || body.decisions === "1" || body.decisions === "true")) {
+    return decisionHistory(req, res, body);
   }
 
   if (action === "history" || action === "timeline") {
