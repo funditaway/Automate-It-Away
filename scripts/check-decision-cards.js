@@ -642,6 +642,48 @@ async function behavior() {
     mem.decisions = [];
   });
 
+
+  await d2group("pick", async function (ok) {
+    const legacy = addSeat("dec-a", { id: "p_legacy_emp", name: "Legacy Emp", role: "employee", status: "approved" }, "8888");
+    const c = await mkCard(A.owner);
+    const id = cardId(c);
+    const r = await pickOn(legacy, id, "b");
+    ok(r.status === 200 && r.body.message === LINE5("Beta"), "a legacy open employee seat { role: employee } with no kind picks (200) with line 5: " + r.status + " " + JSON.stringify(r.body.error || r.body.message));
+    const d = decOf(id);
+    ok(!!d && !!d.pick && d.pick.opt === "b" && d.pick.seat === "p_legacy_emp", "the legacy seat's pick is kept on the card");
+    const rec = recsFor(id);
+    ok(rec.length === 1 && rec[0].seat === "p_legacy_emp" && rec[0].role === "staff", "the legacy seat writes one decision record with role staff");
+    const tr = trailsFor(id);
+    ok(tr.length === 1 && tr[0].who === "staff" && tr[0].did === "edit" && tr[0].kind === "card" && tr[0].to === "decide", "the legacy seat writes one #639 trail line with who staff");
+    ok(!!jobOf(id) && jobOf(id).status === "waiting", "the legacy seat's pick does not change the card status");
+  });
+
+  await d2group("once", async function (ok) {
+    const settle = {
+      kill: function (id) { return post(jobsH, A.owner, { action: "kill", id: id, confirm: true }); },
+      ship: function (id) { return post(jobsH, A.owner, { action: "ship", id: id }); }
+    };
+    const settledAs = { kill: "killed", ship: "shipped" };
+    for (const act of ["kill"]) {
+      for (const order of ["decide first", act + " first"]) {
+        const c = await mkCard(A.owner);
+        const id = cardId(c);
+        let dp, sp;
+        if (order === "decide first") { dp = pickOn(A.helper, id, "b"); sp = settle[act](id); }
+        else { sp = settle[act](id); dp = pickOn(A.helper, id, "b"); }
+        const both = await Promise.all([dp, sp]);
+        const r = both[0], s = both[1];
+        const j = jobOf(id), d = decOf(id);
+        const tag = "concurrent decide + " + act + " (" + order + "): ";
+        ok(!!s && s.status === 200 && !!j && j.status === settledAs[act], tag + "the card ends " + settledAs[act] + " (" + (s && s.status) + ", " + (j && j.status) + ")");
+        ok(!!r && r.status === 409 && r.body.error === LINE14, tag + "decide is 409 with line 14 (" + (r && r.status) + " " + JSON.stringify(r && (r.body.error || r.body.message)) + ")");
+        ok(!!d && !d.pick, tag + "no pick is written on the settled card");
+        ok(recsFor(id).length === 0, tag + "no decision record is written (" + recsFor(id).length + ")");
+        ok(trailsFor(id).length === 0, tag + "no decide trail line is written (" + trailsFor(id).length + ")");
+      }
+    }
+  });
+
   try { fs.unlinkSync(store); } catch (e) { /* none */ }
   if (failed) { console.error("check-decision-cards: " + failed + " failed"); process.exitCode = 1; } else console.log("check-decision-cards: ok");
 }
@@ -696,9 +738,9 @@ const MUTS = [
   { name: "D2 pick writes a money row", file: "api/jobs.js", groups: ["full", "pick", "save"], from: "    job.updatedAt = at;\n    const wrote = recordDecision({", to: "    job.updatedAt = at;\n    mem.money.unshift({ workspace: workspace, amount: 1 });\n    const wrote = recordDecision({" },
   { name: "D2 trail line omitted", file: "api/jobs.js", groups: ["once", "pick"], from: "    const trail = writeMove({ who: role, did: \"edit\", kind: \"card\", id: job.id, from: \"desk:\" + decisionDeskId(workspace), to: \"decide\" });", to: "    const trail = { ok: true };" },
   { name: "D2 raw desk name in the trail line", file: "api/jobs.js", groups: ["pick"], from: "from: \"desk:\" + decisionDeskId(workspace), to: \"decide\"", to: "from: \"desk:\" + workspace, to: \"decide\"" },
-  { name: "D2 second tap overwrites and returns 200", file: "api/jobs.js", groups: ["once"], from: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();\n", to: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n" },
-  { name: "D2 settled card accepts a pick", file: "api/jobs.js", groups: ["once"], from: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();", to: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || decisionHasRecord(job.id)) return answered();" },
-  { name: "D2 no guard against parallel taps", file: "api/jobs.js", groups: ["once"], from: "  if (decisionPicking.has(key)) return answered();\n", to: "" },
+  { name: "D2 second tap overwrites and returns 200", file: "api/jobs.js", groups: ["once"], from: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();\n", to: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n", also: ["    // A kill, ship or other tap may have settled or answered this card while this tap waited.\n    if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();\n", ""] },
+  { name: "D2 settled card accepts a pick", file: "api/jobs.js", groups: ["once"], from: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();", to: "  if (!d) return res.status(404).json({ ok: false, error: \"Job not found\" });\n  if (d.pick || decisionHasRecord(job.id)) return answered();", also: ["    // A kill, ship or other tap may have settled or answered this card while this tap waited.\n    if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();\n", "    // A kill, ship or other tap may have settled or answered this card while this tap waited.\n    if (d.pick || decisionHasRecord(job.id)) return answered();\n"] },
+  { name: "D2 no guard against parallel taps", file: "api/jobs.js", groups: ["once"], from: "  if (decisionPicking.has(key)) return answered();\n", to: "", also: ["    // A kill, ship or other tap may have settled or answered this card while this tap waited.\n    if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();\n", ""] },
   { name: "D2 second tap answers 200 instead of 409", file: "api/jobs.js", groups: ["once"], from: "  const answered = () => res.status(409).json({ ok: false, error: DECISION_ANSWERED_LINE });", to: "  const answered = () => res.status(200).json({ ok: false, error: DECISION_ANSWERED_LINE });" },
   { name: "D2 wrong line 14 wording", file: "api/jobs.js", groups: ["once", "words2"], from: "const DECISION_ANSWERED_LINE = \"This card was already answered.\";", to: "const DECISION_ANSWERED_LINE = \"Already answered.\";" },
   { name: "D2 wrong line 5 wording", file: "api/jobs.js", groups: ["pick", "words2"], from: "message: \"Saved. You picked \" + chosen.label + \".\"", to: "message: \"Saved \" + chosen.label" },
@@ -706,15 +748,23 @@ const MUTS = [
   { name: "D2 rollback forgets the trail line", file: "api/jobs.js", groups: ["save"], from: "      dropDecision(wrote);\n      mem.moves = movesBefore;\n", to: "      dropDecision(wrote);\n" },
   { name: "D2 rollback forgets the decision record", file: "api/jobs.js", groups: ["save"], from: "      dropDecision(wrote);\n      mem.moves = movesBefore;\n", to: "      mem.moves = movesBefore;\n" },
   { name: "D2 decide-card rollback on save failure omitted", file: "api/jobs.js", groups: ["save"], from: "    const i = mem.jobs.indexOf(job);\n    if (i >= 0) mem.jobs.splice(i, 1);\n", to: "" },
+  { name: "D2 r2 legacy seat trails an unrecognized role (employee)", file: "api/jobs.js", groups: ["pick"], from: "  return \"staff\";\n}\nfunction decisionCardOf", to: "  return role || kind || \"staff\";\n}\nfunction decisionCardOf" },
+  { name: "D2 r2 no settled re-check after the wait (decide + kill race)", file: "api/jobs.js", groups: ["once"], from: "    if (d.pick || job.status === \"shipped\" || job.status === \"killed\" || decisionHasRecord(job.id)) return answered();\n    const room = decisionCapCheck(acct, null);\n", to: "    const room = decisionCapCheck(acct, null);\n" },
 ];
 
 function applyMutant(dir, m) {
   const full = path.join(dir, m.file || J);
-  const src = fs.readFileSync(full, "utf8");
+  let src = fs.readFileSync(full, "utf8");
   if (src.indexOf(m.from) < 0) return "anchor missing: " + m.name;
   if (src.indexOf(m.from) !== src.lastIndexOf(m.from)) return "anchor not unique: " + m.name;
   if (m.from === m.to) return "mutant changes nothing: " + m.name;
-  fs.writeFileSync(full, src.split(m.from).join(m.to));
+  src = src.split(m.from).join(m.to);
+  if (m.also) {
+    if (src.indexOf(m.also[0]) < 0) return "second anchor missing: " + m.name;
+    if (src.indexOf(m.also[0]) !== src.lastIndexOf(m.also[0])) return "second anchor not unique: " + m.name;
+    src = src.split(m.also[0]).join(m.also[1]);
+  }
+  fs.writeFileSync(full, src);
   return "";
 }
 function runCopy(dir, args) {

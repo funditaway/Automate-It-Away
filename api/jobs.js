@@ -581,7 +581,8 @@ function decisionSeatRole(person) {
   if (MOVE_WHO.indexOf(role) >= 0) return role;
   const kind = String((person && person.kind) || "").toLowerCase();
   if (MOVE_WHO.indexOf(kind) >= 0) return kind;
-  return role || kind || "staff";
+  // A legacy seat (for example { role: "employee" } with no kind) is a person on the desk: trail it as staff.
+  return "staff";
 }
 function decisionCardOf(job) {
   const d = job && job.custom && job.custom.decide;
@@ -669,6 +670,8 @@ async function decidePick(res, workspace, shop, person, job, body) {
     const oldStatus = job.status;
     // Let any tap already in flight finish before writing.
     await new Promise((resolve) => setImmediate(resolve));
+    // A kill, ship or other tap may have settled or answered this card while this tap waited.
+    if (d.pick || job.status === "shipped" || job.status === "killed" || decisionHasRecord(job.id)) return answered();
     const room = decisionCapCheck(acct, null);
     if (!room.ok) return res.status(409).json({ ok: false, error: DECISION_FULL_LINE });
     const rec = typeof d.rec === "string" ? d.rec : "";
