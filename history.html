@@ -24,6 +24,8 @@ h1{font-size:1.4rem;margin:0 0 8px}p{color:var(--muted);margin:0 0 12px}
 .chips{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
 .chips button,.chips a{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:8px 12px;font:700 13px inherit;min-height:40px}
 .chips button.on{background:var(--orange);color:#0c1116;border-color:transparent}
+.dec-list{margin:8px 0}.dec-list h2{font-size:1.05rem;margin:0 0 8px;color:#0F4C4C}.dec-row{border-left:4px solid #0F4C4C}.dec-row p{margin:0 0 4px}.dec-badge{display:inline-block;border-radius:999px;padding:2px 10px;font:700 12px inherit;background:#F99D1C;color:#0c1116}.dec-who{font-size:13px}
+html.dark .dec-list h2{color:#7fd1d1}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:8px 0}
 .card h2{font-size:1rem;margin:0 0 4px}.meta{font-size:13px;color:var(--muted)}
 .lane{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;margin-right:6px}
@@ -170,6 +172,7 @@ select,input[type=search]{min-height:44px;border:1px solid var(--line);border-ra
 <button type="button" data-lane="ext">Off desk</button>
 <button type="button" data-lane="done">Done</button>
 <button type="button" data-lane="stopped">Stopped</button>
+<button type="button" id="decisions-tab">Decisions</button>
 </div>
 <div class="adv" id="adv-box" hidden>
 <p class="meta">Filters stack. A card has to match every one you turn on.</p>
@@ -485,7 +488,7 @@ function paint(){
  adv.textContent=advanced?(n?"Hide filters · "+n:"Hide filters"):(n?"More filters · "+n:"More filters");
  adv.classList.toggle("filter-on",!!n);
  document.querySelectorAll("#flags [data-flag]").forEach(function(b){b.classList.toggle("on",!!flags[b.getAttribute("data-flag")]);});
- document.querySelectorAll("#lanes button").forEach(function(b){b.classList.toggle("on",b.getAttribute("data-lane")===lane);});
+ document.querySelectorAll("#lanes button").forEach(function(b){b.classList.toggle("on",b.id==="decisions-tab"?decisionsOn:(!decisionsOn&&b.getAttribute("data-lane")===lane));});
  document.querySelectorAll("#whens button").forEach(function(b){b.classList.toggle("on",b.getAttribute("data-when")===when);});
  document.getElementById("who-chip").hidden=!who;
  document.getElementById("who-label").textContent=who?("Person · "+who):"Person";
@@ -616,6 +619,7 @@ function paintCards(){
  list.innerHTML=last.map(cardHtml).join("");
 }
 async function load(){
+ if(decisionsOn){saveView();paint();await loadDecisions();return;}
  saveView();paint();
  var rows=phone(),asked=historyAsk(rows);
  var banner=document.getElementById("banner"),list=document.getElementById("list");
@@ -646,7 +650,39 @@ async function load(){
   paintCards();
  }catch(e){paintRoad({});banner.textContent="Could not reach history.";}
 }
-document.getElementById("lanes").onclick=function(e){var b=e.target.closest("[data-lane]");if(!b)return;lane=b.getAttribute("data-lane");load();};
+var decisionsOn=false;
+function decisionRowHtml(it){
+ it=it||{};
+ var rec=it.rec?("<p class=\"meta\">Recommended "+esc(it.recLabel||it.rec)+"</p>"):"<p class=\"meta\">No recommendation yet.</p>";
+ var badge=it.match===true?"<p><span class=\"dec-badge\">Same as recommended</span></p>":(it.match===false?"<p><span class=\"dec-badge\">Different from recommended</span></p>":"");
+ var stamp=String(it.at||"").replace("T"," ").slice(0,16);
+ var who=[it.seatName,it.deskName].filter(function(x){return typeof x==="string"&&x;}).map(esc).join(" · ");
+ return "<article class=\"card dec-row\"><h2>"+esc(it.q||"")+"</h2><p class=\"meta\">Picked "+esc(it.optLabel||it.opt||"")+"</p>"+rec+badge+(stamp?"<p class=\"meta\">"+esc(stamp)+"</p>":"")+(who?"<p class=\"meta dec-who\">"+who+"</p>":"")+"</article>";
+}
+function paintDecisions(data){
+ var list=document.getElementById("list");
+ var items=Array.isArray(data.items)?data.items:[];
+ var head=data.scope==="mine"?"My decisions":"Team decisions";
+ var html="<section class=\"dec-list\" id=\"decisions-list\"><h2>"+head+"</h2>";
+ if(typeof data.notice==="string"&&data.notice)html+="<p class=\"meta dec-notice\">"+esc(data.notice)+"</p>";
+ if(!items.length)html+="<div class=\"empty\"><p>No decisions yet.</p></div>";
+ else html+=items.map(decisionRowHtml).join("");
+ list.innerHTML=html+"</section>";
+}
+async function loadDecisions(){
+ var rows=phone(),asked=historyAsk(rows);
+ var list=document.getElementById("list");
+ var tab=document.getElementById("decisions-tab");if(tab)tab.classList.add("on");
+ if(!asked.length){list.innerHTML="<div class=\"empty\"><p>Sign in to see History.</p><div class=\"acts\"><a href=\"/login\">" + "Sign in</a></div></div>";return;}
+ var body=Object.assign({},historyBody(asked),{decisions:true});
+ try{
+  var r=await fetch("/api/desks",{method:"POST",headers:packHdr(),body:JSON.stringify(body)});
+  var data=await r.json().catch(function(){return {};});
+  if(!decisionsOn)return;
+  paintDecisions(data&&typeof data==="object"?data:{});
+ }catch(e){list.innerHTML="<div class=\"empty\"><p>Could not reach history.</p></div>";}
+}
+document.getElementById("lanes").onclick=function(e){var t=e.target.closest("#decisions-tab");if(t){decisionsOn=true;load();return;}var b=e.target.closest("[data-lane]");if(!b)return;decisionsOn=false;var dt=document.getElementById("decisions-tab");if(dt)dt.classList.remove("on");lane=b.getAttribute("data-lane");load();};
 document.getElementById("whens").onclick=function(e){var b=e.target.closest("[data-when]");if(!b)return;when=b.getAttribute("data-when");load();};
 document.getElementById("flags").onclick=function(e){var b=e.target.closest("[data-flag]");if(!b)return;flags[b.getAttribute("data-flag")]=!flags[b.getAttribute("data-flag")];load();};
 document.getElementById("examples").onclick=function(e){var b=e.target.closest("[data-ex]");if(!b)return;applyEx(b.getAttribute("data-ex"));load();};

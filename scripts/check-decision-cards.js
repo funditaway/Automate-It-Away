@@ -915,8 +915,453 @@ async function behavior() {
     ok(byId.m_del_same && byId.m_del_same.seatName === undefined && byId.m_del_same.deskName === undefined, "deleted desk p_same record omits seatName and deskName even when live desks have p_same: " + JSON.stringify(byId.m_del_same && [byId.m_del_same.seatName, byId.m_del_same.deskName]));
   });
 
+  await uiScreens();
   try { fs.unlinkSync(store); } catch (e) { /* none */ }
   if (failed) { console.error("check-decision-cards: " + failed + " failed"); process.exitCode = 1; } else console.log("check-decision-cards: ok");
+}
+
+
+// ---- Decision cards Slice D4: screens (Queue decision cards in queue-login.js, History Decisions view in history.html) ----
+// Node only, no jsdom. Both screens run as-is in a vm sandbox with a small DOM stub and a stub fetch.
+//   uiwords   approved lines 1-6 and 9-15 word for word; no invented words on the decision block or the Decisions view
+//   uiorder   options strictly in the owner's order, never reordered, never pre-selected, never auto-picked
+//   uirec     "Recommended" marks the server's rec option; the server's why line (line 2 or 3) is shown
+//   uinotice  line 6 for a seat that does not own the desk, before it answers (Queue); whenever the server returns notice (History)
+//   uitap     a tap posts { action: "decide", id, opt }; line 5 or the 409 line 14 / 15 is shown; answered cards lock; Yes/Stop/Kill unchanged
+//   uihist    the Decisions tab posts { action: "history", decisions: true }; Team/My decisions; row fields; owner-only names; empty line 13
+//   uixss     question, option labels, why, reply lines, seat and desk names are plain text, never markup
+const vm = require("vm");
+const UI_L = {
+  l1: "Recommended",
+  l3: "No recommendation yet.",
+  l4: "Pick one. Your pick is saved. Nothing is sent.",
+  l6: "Your decisions on this desk are saved, with what was recommended. The desk owner can see them.",
+  l9: "Decisions",
+  picked: "Picked",
+  same: "Same as recommended",
+  diff: "Different from recommended",
+  mine: "My decisions",
+  team: "Team decisions",
+  l13: "No decisions yet.",
+  l14: "This card was already answered.",
+  l15: "The decision log is full. Nothing was saved."
+};
+const XSS = "<img src=x onerror=alert(1)>";
+
+function uiEl(tag) {
+  const el = { tagName: String(tag || "div").toUpperCase(), className: "", hidden: false, value: "", type: "", text: "", href: "", attrs: {}, children: [], parentNode: null, style: {}, listeners: {}, disabled: false, onclick: null };
+  Object.defineProperty(el, "id", { get() { return el.attrs.id || ""; }, set(v) { el.attrs.id = String(v); } });
+  el.classList = {
+    contains(n) { return String(el.className || "").split(/\s+/).indexOf(n) >= 0; },
+    toggle(n, on) { const has = el.classList.contains(n); const next = on === undefined ? !has : !!on; const parts = String(el.className || "").split(/\s+/).filter(Boolean).filter((p) => p !== n); if (next) parts.push(n); el.className = parts.join(" "); return next; },
+    add(n) { el.classList.toggle(n, true); },
+    remove(n) { el.classList.toggle(n, false); }
+  };
+  el.setAttribute = (k, v) => { el.attrs[k] = String(v); if (k === "class") el.className = String(v); if (k === "id") el.attrs.id = String(v); };
+  el.getAttribute = (k) => (Object.prototype.hasOwnProperty.call(el.attrs, k) ? el.attrs[k] : null);
+  el.removeAttribute = (k) => { delete el.attrs[k]; };
+  el.hasAttribute = (k) => Object.prototype.hasOwnProperty.call(el.attrs, k);
+  const detach = (c) => { if (c && c.parentNode && c.parentNode.children) { const j = c.parentNode.children.indexOf(c); if (j >= 0) c.parentNode.children.splice(j, 1); } };
+  el.appendChild = (c) => { if (typeof c === "string") { const t = uiEl("#text"); t.text = c; c = t; } detach(c); c.parentNode = el; el.children.push(c); return c; };
+  el.insertBefore = (c, ref) => { detach(c); c.parentNode = el; const i = ref ? el.children.indexOf(ref) : -1; if (i < 0) el.children.push(c); else el.children.splice(i, 0, c); return c; };
+  el.removeChild = (c) => { const i = el.children.indexOf(c); if (i >= 0) el.children.splice(i, 1); if (c) c.parentNode = null; return c; };
+  el.replaceChildren = (...nodes) => { el.children.slice().forEach((c) => { c.parentNode = null; }); el.children.splice(0, el.children.length); el.text = ""; nodes.forEach((n) => el.appendChild(n)); };
+  Object.defineProperty(el, "firstChild", { get: () => el.children[0] || null });
+  Object.defineProperty(el, "nextSibling", { get() { if (!el.parentNode) return null; const i = el.parentNode.children.indexOf(el); return i >= 0 ? el.parentNode.children[i + 1] || null : null; } });
+  Object.defineProperty(el, "textContent", {
+    get() { return el.children.length ? el.children.map((c) => c.textContent || "").join("") : el.text; },
+    set(v) { el.children.slice().forEach((c) => { c.parentNode = null; }); el.children.splice(0, el.children.length); el.text = v == null ? "" : String(v); }
+  });
+  let html = "";
+  Object.defineProperty(el, "innerHTML", {
+    get() { return html; },
+    set(v) { html = String(v == null ? "" : v); el.children.slice().forEach((c) => { c.parentNode = null; }); el.children.splice(0, el.children.length); el.text = ""; uiParse(html, el); }
+  });
+  el.closest = (sel) => { for (let n = el; n && n.tagName; n = n.parentNode) { if (uiMatch(n, sel)) return n; } return null; };
+  el.addEventListener = (ev, fn) => { (el.listeners[ev] = el.listeners[ev] || []).push(fn); };
+  el.removeEventListener = () => {};
+  el.focus = () => {};
+  el.querySelector = (sel) => { let f = null; uiWalk(el, (n) => { if (!f && n !== el && uiMatch(n, sel)) f = n; }); return f; };
+  el.querySelectorAll = (sel) => { const out = []; uiWalk(el, (n) => { if (n !== el && uiMatch(n, sel)) out.push(n); }); return out; };
+  return el;
+}
+function uiMatch(el, sel) {
+  sel = String(sel || "").trim();
+  if (!el || !el.tagName || el.tagName === "#TEXT") return false;
+  if (sel.indexOf(",") >= 0) return sel.split(",").some((s) => uiMatch(el, s));
+  const desc = sel.split(/\s+/);
+  if (desc.length === 2) return uiMatch(el, desc[1]) && (function () { for (let p = el.parentNode; p && p.tagName; p = p.parentNode) if (uiMatch(p, desc[0])) return true; return false; })();
+  let m;
+  if ((m = sel.match(/^\[([a-zA-Z0-9_-]+)(?:=["']?([^"'\]]*)["']?)?\]$/))) return el.getAttribute(m[1]) !== null && (m[2] === undefined || el.getAttribute(m[1]) === m[2]);
+  if ((m = sel.match(/^#([a-zA-Z0-9_-]+)$/))) return el.id === m[1];
+  if ((m = sel.match(/^\.([a-zA-Z0-9_-]+)$/))) return el.classList.contains(m[1]);
+  if ((m = sel.match(/^([a-zA-Z0-9]+)((?:[.#\[][^\s]*?)*)((?:\[[^\]]*\])*)$/))) {
+    if (el.tagName !== m[1].toUpperCase()) return false;
+    const rest = sel.slice(m[1].length);
+    const parts = rest.match(/[.#][a-zA-Z0-9_-]+|\[[^\]]*\]/g) || [];
+    return parts.every((p) => uiMatch(el, p));
+  }
+  return false;
+}
+function uiWalk(el, fn) { if (!el || !el.tagName) return; fn(el); (el.children || []).forEach((c) => uiWalk(c, fn)); }
+function uiDecode(s) { return String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&"); }
+// Tiny HTML parser for innerHTML writes: elements, attributes, text. Enough to see whether data became markup.
+function uiParse(html, root) {
+  const re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g;
+  const stack = [root];
+  let m;
+  while ((m = re.exec(html))) {
+    const top = stack[stack.length - 1];
+    if (m[5] !== undefined) { const t = uiEl("#text"); t.text = uiDecode(m[5]); t.parentNode = top; top.children.push(t); continue; }
+    if (m[1]) { for (let k = stack.length - 1; k > 0; k--) { if (stack[k].tagName === m[1].toUpperCase()) { stack.length = k; break; } } continue; }
+    if (m[2]) {
+      const el = uiEl(m[2]);
+      const ar = /([^\s=>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+      let a;
+      while ((a = ar.exec(m[3] || ""))) { const v = a[2] !== undefined ? a[2] : a[3] !== undefined ? a[3] : a[4] !== undefined ? a[4] : ""; el.setAttribute(a[1], uiDecode(v)); }
+      el.parentNode = top; top.children.push(el);
+      if (!m[4] && !/^(br|img|input|hr|meta|link)$/i.test(m[2])) stack.push(el);
+    }
+  }
+}
+function uiStore(seed) { const m = Object.assign({}, seed || {}); return { getItem: (k) => (Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; } }; }
+const uiTick = () => new Promise((r) => setImmediate(r));
+async function uiSettle(n) { for (let i = 0; i < (n || 40); i++) await uiTick(); }
+function uiTexts(el) { const out = []; uiWalk(el, (n) => { if (n.tagName === "#TEXT") { if (n.text) out.push(n.text); } else if (!n.children.length && n.text) out.push(n.text); }); return out; }
+function uiFind(el, pred) { const out = []; uiWalk(el, (n) => { if (pred(n)) out.push(n); }); return out; }
+
+function uiQueueDoc() {
+  const documentElement = uiEl("html"), head = uiEl("head"), body = uiEl("body"), main = uiEl("main"), h1 = uiEl("h1");
+  h1.className = "page-title"; h1.textContent = "Queue";
+  const banner = uiEl("div"); banner.id = "banner";
+  const queue = uiEl("div"); queue.id = "queue";
+  const sheet = uiEl("div"); sheet.id = "sheet";
+  const sheetCard = uiEl("div"); sheetCard.id = "sheet-card";
+  sheet.appendChild(sheetCard);
+  main.appendChild(h1); main.appendChild(banner); main.appendChild(queue);
+  body.appendChild(main); body.appendChild(sheet); documentElement.appendChild(head); documentElement.appendChild(body);
+  const listeners = {};
+  const document = {
+    documentElement, head, body, readyState: "loading", listeners, hidden: false, visibilityState: "visible", activeElement: documentElement,
+    createElement: uiEl,
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    removeEventListener() {},
+    getElementById(id) { let f = null; uiWalk(documentElement, (el) => { if (!f && el.id === id) f = el; }); return f; },
+    querySelector(sel) { let f = null; uiWalk(documentElement, (el) => { if (!f && uiMatch(el, sel)) f = el; }); return f; },
+    querySelectorAll(sel) { const out = []; uiWalk(documentElement, (el) => { if (uiMatch(el, sel)) out.push(el); }); return out; }
+  };
+  return document;
+}
+
+// opts: { own: bool, jobs: [], onPost: (body) => ({status, body}) }
+async function uiQueuePage(opts) {
+  const document = uiQueueDoc();
+  const calls = [];
+  let tid = 0;
+  const timers = [];
+  function MutationObserver(fn) { this._fn = fn; }
+  MutationObserver.prototype.observe = function () {};
+  MutationObserver.prototype.disconnect = function () {};
+  const deskRow = { slug: "dec-a", name: "Desk dec-a", yours: opts.own ? "own" : "member", role: opts.own ? "owner" : "helper", status: "approved" };
+  const sandbox = {
+    URL, URLSearchParams, JSON, Object, Array, String, Number, Promise, Error, TypeError, Math, Date, encodeURIComponent, decodeURIComponent, console, AbortController,
+    setTimeout: (fn, ms) => { const id = ++tid; timers.push({ id, fn, ms }); return id; }, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    document, location: { href: "http://127.0.0.1/desk.html", pathname: "/desk.html", search: "", hash: "" }, history: { pushState() {} },
+    localStorage: uiStore({ aia_session: "sess-test", aia_ws: "dec-a", aia_name: "Ann" }), sessionStorage: uiStore({}), MutationObserver,
+    scrollX: 0, scrollY: 0, scrollTo() {}, addEventListener() {}, removeEventListener() {},
+    fetch(url, init) {
+      const call = { url: String(url), method: String((init && init.method) || "GET").toUpperCase(), body: init && init.body ? String(init.body) : "", headers: (init && init.headers) || {} };
+      calls.push(call);
+      let r;
+      if (call.method === "POST" && call.url.indexOf("/api/jobs") >= 0) r = opts.onPost ? opts.onPost(JSON.parse(call.body || "{}")) : { status: 200, body: {} };
+      else if (call.url.indexOf("/api/desks") >= 0) r = { status: 200, body: { ok: true, desks: [deskRow], owned: opts.own ? [deskRow] : [], member: opts.own ? [] : [deskRow] } };
+      else if (call.url.indexOf("/api/jobs") >= 0) r = { status: 200, body: { ok: true, jobs: typeof opts.jobs === "function" ? opts.jobs() : opts.jobs } };
+      else r = { status: 200, body: { ok: true } };
+      return Promise.resolve({ ok: r.status >= 200 && r.status < 300, status: r.status, json: () => Promise.resolve(r.body) });
+    },
+    AIADesks: { slugify: (s) => String(s || "").toLowerCase(), list: () => [Object.assign({ pin: "4821" }, deskRow)], add() {}, open() {} }
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(root, "queue-login.js"), "utf8"), sandbox, { filename: "queue-login.js", timeout: 5000 });
+  (document.listeners.DOMContentLoaded || []).forEach((fn) => { Promise.resolve().then(fn).catch(() => {}); });
+  await uiSettle(80);
+  const box = () => document.getElementById("queue-all-cards");
+  return {
+    calls, document,
+    card: (id) => uiFind(box() || document.body, (el) => el.tagName === "ARTICLE" && el.getAttribute("data-queue-card") === id + "@dec-a")[0] || null,
+    click(el) { const b = box(); (b && b.listeners.click || []).forEach((fn) => fn({ target: el })); }
+  };
+}
+function uiDecJob(id, decide, extra) {
+  return Object.assign({
+    id, workspace: "dec-a", slug: "dec-a", title: decide.q, status: "waiting", decide: true, needs: [{ id: "yes" }, { id: "stop" }, { id: "kill" }],
+    needLine: "Ready. Yes / Stop / Kill stay human.", custom: { decide }, createdAt: "2026-12-22T13:00:00.000Z"
+  }, extra || {});
+}
+function uiDecBlock(card) {
+  if (!card) return null;
+  return (card.children || []).filter((c) => c && typeof c.decisionSig === "string")[0] || null;
+}
+function uiOptButtons(block) { return block ? uiFind(block, (n) => n.tagName === "BUTTON" && typeof n.decisionOpt === "string") : []; }
+function uiTapNames(card) {
+  const out = [];
+  uiWalk(card, (n) => { if (n.tagName !== "BUTTON") return; if (n.getAttribute("data-queue-yes") !== null) out.push("Yes"); else if (n.getAttribute("data-queue-stop") !== null) out.push("Stop"); else if (n.getAttribute("data-queue-kill") !== null) out.push("Kill"); });
+  return out.join(",");
+}
+
+function uiHistoryScripts(html) {
+  const out = [];
+  const re = /<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g;
+  let m;
+  while ((m = re.exec(html))) out.push(m[1]);
+  return out;
+}
+function uiHistoryDoc(html) {
+  const documentElement = uiEl("html");
+  uiParse(html.replace(/<script[\s\S]*?<\/script>/g, ""), documentElement);
+  const listeners = {};
+  const document = {
+    documentElement, readyState: "complete", listeners, hidden: false,
+    get head() { return uiFind(documentElement, (n) => n.tagName === "HEAD")[0] || null; },
+    get body() { return uiFind(documentElement, (n) => n.tagName === "BODY")[0] || null; },
+    createElement: uiEl,
+    createTextNode(t) { const n = uiEl("#text"); n.text = String(t); return n; },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    removeEventListener() {},
+    getElementById(id) { let f = null; uiWalk(documentElement, (el) => { if (!f && el.id === id) f = el; }); return f; },
+    querySelector(sel) { let f = null; uiWalk(documentElement, (el) => { if (!f && uiMatch(el, sel)) f = el; }); return f; },
+    querySelectorAll(sel) { const out = []; uiWalk(documentElement, (el) => { if (uiMatch(el, sel)) out.push(el); }); return out; }
+  };
+  return document;
+}
+// opts: { reply: (body) => ({status, body}), phone: [] }
+async function uiHistoryPage(opts) {
+  const html = fs.readFileSync(path.join(root, "history.html"), "utf8");
+  const document = uiHistoryDoc(html);
+  const calls = [];
+  const sandbox = {
+    URL, URLSearchParams, JSON, Object, Array, String, Number, Promise, Error, TypeError, Math, Date, encodeURIComponent, decodeURIComponent, console, AbortController,
+    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    document, location: { href: "http://127.0.0.1/history.html", pathname: "/history.html", search: "", hash: "" }, history: { pushState() {}, replaceState() {} },
+    localStorage: uiStore({ aia_ws: "dec-a", aia_pin: "4821" }), sessionStorage: uiStore({}), navigator: {},
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {}, removeEventListener() {}, scrollTo() {},
+    fetch(url, init) {
+      const call = { url: String(url), method: String((init && init.method) || "GET").toUpperCase(), body: init && init.body ? String(init.body) : "" };
+      calls.push(call);
+      let b = {};
+      try { b = JSON.parse(call.body || "{}"); } catch (e) { b = {}; }
+      let r = { status: 200, body: { ok: true } };
+      if (call.url.indexOf("/api/desks") >= 0 && b.action === "history") r = opts.reply(b);
+      return Promise.resolve({ ok: r.status >= 200 && r.status < 300, status: r.status, json: () => Promise.resolve(r.body) });
+    },
+    AIADesks: { list: () => opts.phone || [{ slug: "dec-a", name: "Desk dec-a", pin: "4821" }], current: () => ({ slug: "dec-a", pin: "4821" }), switchTo() {} }
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  let threw = "";
+  uiHistoryScripts(html).forEach((s, i) => { if (i === 0) return; try { vm.runInContext(s, sandbox, { filename: "history.html", timeout: 5000 }); } catch (e) { threw = threw || String(e && e.message || e); } });
+  await uiSettle(60);
+  return {
+    calls, document, threw,
+    tab: () => document.getElementById("decisions-tab"),
+    list: () => document.getElementById("list"),
+    async openDecisions() { const t = document.getElementById("decisions-tab"); const lanes = document.getElementById("lanes"); if (t && lanes && lanes.onclick) lanes.onclick({ target: t }); await uiSettle(60); },
+    async clickLane(lane) { const lanes = document.getElementById("lanes"); const b = uiFind(lanes, (n) => n.getAttribute && n.getAttribute("data-lane") === lane)[0]; if (b && lanes.onclick) lanes.onclick({ target: b }); await uiSettle(60); }
+  };
+}
+function uiHistReply(scope, items, extra) {
+  const body = Object.assign({ ok: true, format: "aia.desk.v1", decisions: true, scope, desks: [{ ok: true, slug: "dec-a", name: "Desk dec-a" }], count: items.length, items }, extra || {});
+  if (!items.length) body.empty = UI_L.l13;
+  return { status: 200, body };
+}
+
+async function uiScreens() {
+  const OPTS = [{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }, { id: "c", label: "Gamma" }];
+  const WHY2 = "Why: this desk picked it 3 of the last 4 times.";
+  const base = (o) => Object.assign({ q: "Which supplier?", options: OPTS, rec: "", why: UI_L.l3, recFrom: null, by: "p_owner", at: "2026-12-22T13:00:00.000Z", pick: null }, o || {});
+  async function g(name, fn) {
+    if (DROPPED[name]) return;
+    try { await fn(function (cond, msg) { check(name, cond, msg); }); } catch (e) { fail(name + " threw: " + (e && e.stack || e), name); }
+  }
+
+  await g("uiorder", async function (ok) {
+    const p = await uiQueuePage({ own: true, jobs: [uiDecJob("job_o1", base({ rec: "c", why: WHY2 }))] });
+    const card = p.card("job_o1");
+    const block = uiDecBlock(card);
+    ok(!!block, "Queue: a card with custom.decide shows a decision block");
+    const btns = uiOptButtons(block);
+    ok(btns.map((b) => b.decisionOpt).join(",") === "a,b,c", "options stay in the owner's order even when the recommendation is last: " + btns.map((b) => b.decisionOpt).join(","));
+    ok(btns.map((b) => b.textContent).join(",") === "Alpha,Beta,Gamma", "option buttons read the owner's labels in order: " + btns.map((b) => b.textContent).join(","));
+    ok(!!block && uiTexts(block).indexOf(UI_L.l4) >= 0, "Queue: line 4 helper is shown before a pick");
+    ok(btns.every((b) => !b.disabled && b.getAttribute("aria-pressed") !== "true" && b.getAttribute("aria-checked") !== "true" && !b.classList.contains("on")), "no option is pre-selected or disabled before a tap");
+    const posts = p.calls.filter((c) => c.method === "POST" && c.url.indexOf("/api/jobs") >= 0);
+    ok(posts.length === 0, "loading a decision card posts nothing (never auto-picked): " + posts.length);
+    const p2 = await uiQueuePage({ own: true, jobs: [uiDecJob("job_o2", base({ rec: "a", why: WHY2, options: [OPTS[2], OPTS[0], OPTS[1]] }))] });
+    const b2 = uiOptButtons(uiDecBlock(p2.card("job_o2")));
+    ok(b2.map((b) => b.decisionOpt).join(",") === "c,a,b", "a different owner order is kept as given: " + b2.map((b) => b.decisionOpt).join(","));
+    const six = [1, 2, 3, 4, 5, 6].map((n) => ({ id: "o" + n, label: "Opt " + n }));
+    const p3 = await uiQueuePage({ own: true, jobs: [uiDecJob("job_o3", base({ options: six, rec: "o6" }))] });
+    ok(uiOptButtons(uiDecBlock(p3.card("job_o3"))).map((b) => b.decisionOpt).join(",") === "o1,o2,o3,o4,o5,o6", "six options keep the owner's order");
+    const plain = await uiQueuePage({ own: true, jobs: [{ id: "job_p", workspace: "dec-a", slug: "dec-a", title: "Plain", status: "waiting", decide: true, needs: [{ id: "yes" }] }] });
+    ok(!!plain.card("job_p") && !uiDecBlock(plain.card("job_p")), "a plain card shows no decision block");
+  });
+
+  await g("uirec", async function (ok) {
+    const p = await uiQueuePage({ own: true, jobs: [uiDecJob("job_r1", base({ rec: "b", why: WHY2 }))] });
+    const block = uiDecBlock(p.card("job_r1"));
+    const row = block ? uiFind(block, (n) => n.tagName === "DIV" && n.classList.contains("queue-controls"))[0] : null;
+    const kids = row ? row.children : [];
+    const marks = block ? uiFind(block, (n) => n.tagName !== "#TEXT" && n.textContent === UI_L.l1) : [];
+    ok(marks.length === 1, "exactly one Recommended mark: " + marks.length);
+    const bi = kids.findIndex((k) => k.decisionOpt === "b");
+    ok(bi >= 0 && kids[bi + 1] === marks[0], "the Recommended mark sits right after the recommended option (Beta)");
+    ok(!!block && uiTexts(block).indexOf(WHY2) >= 0, "the server's why line (line 2) is shown");
+    const p2 = await uiQueuePage({ own: true, jobs: [uiDecJob("job_r2", base())] });
+    const bl2 = uiDecBlock(p2.card("job_r2"));
+    ok(!!bl2 && uiFind(bl2, (n) => n.tagName !== "#TEXT" && n.textContent === UI_L.l1).length === 0, "no Recommended mark when the server has no recommendation");
+    ok(!!bl2 && uiTexts(bl2).indexOf(UI_L.l3) >= 0, "line 3 \"No recommendation yet.\" is shown when there is no recommendation");
+  });
+
+  await g("uinotice", async function (ok) {
+    const staff = await uiQueuePage({ own: false, jobs: [uiDecJob("job_n1", base())] });
+    const sb = uiDecBlock(staff.card("job_n1"));
+    ok(!!sb && uiTexts(sb).indexOf(UI_L.l6) >= 0, "Queue: a seat that does not own the desk sees line 6 before answering");
+    ok(!!sb && sb.children[0] && sb.children[0].textContent === UI_L.l6, "Queue: line 6 is the first line of the decision block");
+    const owner = await uiQueuePage({ own: true, jobs: [uiDecJob("job_n2", base())] });
+    const ob = uiDecBlock(owner.card("job_n2"));
+    ok(!!ob && uiTexts(ob).indexOf(UI_L.l6) < 0, "Queue: the desk owner does not see the staff notice");
+    const answered = await uiQueuePage({ own: false, jobs: [uiDecJob("job_n3", base({ pick: { opt: "a" } }))] });
+    ok(!!uiDecBlock(answered.card("job_n3")), "Queue: an answered decision card still shows its block");
+    for (const scope of ["mine", "mixed"]) {
+      const h = await uiHistoryPage({ reply: (b) => (b.decisions ? uiHistReply(scope, [], { notice: UI_L.l6 }) : { status: 200, body: { ok: true, items: [] } }) });
+      await h.openDecisions();
+      const lt = h.list() ? h.list().textContent : "";
+      ok(lt.indexOf(UI_L.l6) >= 0, "History: scope " + scope + " shows the notice the server returned");
+    }
+    const ho = await uiHistoryPage({ reply: (b) => (b.decisions ? uiHistReply("team", []) : { status: 200, body: { ok: true, items: [] } }) });
+    await ho.openDecisions();
+    ok((ho.list() ? ho.list().textContent : "").indexOf(UI_L.l6) < 0, "History: no notice when the server returns none");
+  });
+
+  await g("uitap", async function (ok) {
+    let state = base({ rec: "b", why: WHY2 });
+    let reply = { status: 200, body: { ok: true, message: "Saved. You picked Beta." } };
+    const p = await uiQueuePage({ own: true, jobs: () => [uiDecJob("job_t1", state)], onPost: (b) => { if (b.action === "decide" && reply.status === 200) state = base({ rec: "b", why: WHY2, pick: { opt: b.opt } }); return reply; } });
+    const card = p.card("job_t1");
+    const before = uiTapNames(card);
+    ok(before === "Yes,Stop,Kill", "Yes, Stop and Kill are on the decision card before a pick: " + before);
+    const kidsBefore = card ? card.children.map((c) => (c.getAttribute && c.getAttribute("data-queue-controls") !== null ? "taps" : typeof c.decisionSig === "string" ? "decision" : c.tagName)).join(",") : "";
+    ok(kidsBefore.indexOf("taps") >= 0 && kidsBefore.indexOf("taps") < kidsBefore.indexOf("decision"), "the decision block sits after the Yes / Stop / Kill row: " + kidsBefore);
+    const btns = uiOptButtons(uiDecBlock(card));
+    p.click(btns[1]);
+    await uiSettle(120);
+    const posts = p.calls.filter((c) => c.method === "POST" && c.url.indexOf("/api/jobs") >= 0).map((c) => JSON.parse(c.body || "{}"));
+    ok(posts.length === 1 && posts[0].action === "decide" && posts[0].id === "job_t1" && posts[0].opt === "b" && Object.keys(posts[0]).sort().join(",") === "action,id,opt", "one tap posts { action: \"decide\", id, opt }: " + JSON.stringify(posts));
+    const c2 = p.card("job_t1");
+    const b2 = uiDecBlock(c2);
+    ok(!!b2 && uiTexts(b2).indexOf("Saved. You picked Beta.") >= 0, "the server's line 5 confirmation is shown");
+    const locked = uiOptButtons(b2);
+    ok(locked.length === 3 && locked.every((b) => b.disabled), "after the answer every option is locked");
+    ok(uiTapNames(c2) === "Yes,Stop,Kill", "Yes, Stop and Kill stay on the card after a pick: " + uiTapNames(c2));
+    p.click(locked[0]);
+    await uiSettle(80);
+    ok(p.calls.filter((c) => c.method === "POST" && c.url.indexOf("/api/jobs") >= 0).length === 1, "a locked option posts nothing more");
+    for (const [code, line] of [[409, UI_L.l14], [409, UI_L.l15]]) {
+      let st = base();
+      const q = await uiQueuePage({ own: true, jobs: () => [uiDecJob("job_t2", st)], onPost: () => ({ status: code, body: { ok: false, error: line } }) });
+      const bb = uiOptButtons(uiDecBlock(q.card("job_t2")));
+      q.click(bb[0]);
+      await uiSettle(120);
+      const blk = uiDecBlock(q.card("job_t2"));
+      ok(!!blk && uiTexts(blk).indexOf(line) >= 0, "a 409 shows the server's line: " + line);
+    }
+    const pre = await uiQueuePage({ own: false, jobs: [uiDecJob("job_t3", base({ pick: { opt: "c" } }))] });
+    const pb = uiOptButtons(uiDecBlock(pre.card("job_t3")));
+    ok(pb.length === 3 && pb.every((b) => b.disabled), "a card answered earlier loads with its options locked");
+  });
+
+  await g("uihist", async function (ok) {
+    const rows = [
+      { id: "d1", at: "2026-12-22T13:00:00.000Z", q: "Which supplier?", opt: "b", optLabel: "Beta", rec: "b", recLabel: "Beta", match: true, why: WHY2, seatName: "Helper Ann", deskName: "Desk dec-a" },
+      { id: "d2", at: "2026-12-21T13:00:00.000Z", q: "Which day?", opt: "a", optLabel: "Monday", rec: "b", recLabel: "Friday", match: false, why: WHY2, seatName: "Owner", deskName: "Desk dec-a" },
+      { id: "d3", at: "2026-12-20T13:00:00.000Z", q: "Which color?", opt: "a", optLabel: "Red", rec: "", recLabel: "", match: null, why: UI_L.l3 }
+    ];
+    const h = await uiHistoryPage({ reply: (b) => (b.decisions ? uiHistReply("team", rows) : { status: 200, body: { ok: true, items: [], counts: {} } }) });
+    ok(!h.threw, "history.html runs: " + h.threw);
+    const tab = h.tab();
+    ok(!!tab && tab.textContent === UI_L.l9, "History has a Decisions tab");
+    ok(h.calls.filter((c) => { try { return JSON.parse(c.body || "{}").decisions === true; } catch (e) { return false; } }).length === 0, "opening History does not read decisions until the tab is tapped");
+    await h.openDecisions();
+    const reads = h.calls.filter((c) => c.url.indexOf("/api/desks") >= 0 && c.method === "POST").map((c) => JSON.parse(c.body || "{}")).filter((b) => b.decisions === true);
+    ok(reads.length === 1 && reads[0].action === "history" && Array.isArray(reads[0].desks), "the Decisions tab posts POST /api/desks { action: \"history\", decisions: true }: " + JSON.stringify(reads));
+    const list = h.list();
+    const txt = list ? list.textContent : "";
+    ok(txt.indexOf(UI_L.team) >= 0 && txt.indexOf(UI_L.mine) < 0, "owner scope team shows \"Team decisions\"");
+    const arts = list ? uiFind(list, (n) => n.tagName === "ARTICLE") : [];
+    ok(arts.length === 3, "one row per decision: " + arts.length);
+    const t0 = arts[0] ? arts[0].textContent : "", t1 = arts[1] ? arts[1].textContent : "", t2 = arts[2] ? arts[2].textContent : "";
+    ok(t0.indexOf("Which supplier?") >= 0 && t0.indexOf("Picked Beta") >= 0 && t0.indexOf("Recommended Beta") >= 0, "row shows question, Picked + optLabel, Recommended + recLabel: " + t0);
+    ok(t0.indexOf(UI_L.same) >= 0 && t0.indexOf(UI_L.diff) < 0, "match true shows \"Same as recommended\"");
+    ok(t1.indexOf(UI_L.diff) >= 0 && t1.indexOf(UI_L.same) < 0, "match false shows \"Different from recommended\"");
+    ok(t2.indexOf(UI_L.l3) >= 0 && t2.indexOf(UI_L.same) < 0 && t2.indexOf(UI_L.diff) < 0, "no recommendation shows line 3 and no match badge");
+    ok(t0.indexOf("2026-12-22 13:00") >= 0, "row shows the time: " + t0);
+    ok(t0.indexOf("Helper Ann") >= 0 && t0.indexOf("Desk dec-a") >= 0, "owner rows show seatName and deskName");
+    ok(t2.indexOf("Helper") < 0 && t2.indexOf("Desk dec-a") < 0, "a row without seatName/deskName shows no names");
+    const hm = await uiHistoryPage({ reply: (b) => (b.decisions ? uiHistReply("mixed", rows, { notice: UI_L.l6 }) : { status: 200, body: { ok: true, items: [] } }) });
+    await hm.openDecisions();
+    ok((hm.list() ? hm.list().textContent : "").indexOf(UI_L.team) >= 0, "scope mixed shows \"Team decisions\"");
+    const hs = await uiHistoryPage({ reply: (b) => (b.decisions ? uiHistReply("mine", [rows[2]], { notice: UI_L.l6 }) : { status: 200, body: { ok: true, items: [] } }) });
+    await hs.openDecisions();
+    const st = hs.list() ? hs.list().textContent : "";
+    ok(st.indexOf(UI_L.mine) >= 0 && st.indexOf(UI_L.team) < 0, "staff scope mine shows \"My decisions\"");
+    const he = await uiHistoryPage({ reply: (b) => (b.decisions ? uiHistReply("team", []) : { status: 200, body: { ok: true, items: [] } }) });
+    await he.openDecisions();
+    ok((he.list() ? he.list().textContent : "").indexOf(UI_L.l13) >= 0, "empty Decisions view shows line 13");
+    await he.clickLane("all");
+    const last = he.calls.filter((c) => c.url.indexOf("/api/desks") >= 0 && c.method === "POST").map((c) => JSON.parse(c.body || "{}")).pop() || {};
+    ok(last.decisions !== true, "tapping a Status lane leaves the Decisions view");
+  });
+
+  await g("uiwords", async function (ok) {
+    const ql = fs.readFileSync(path.join(root, "queue-login.js"), "utf8");
+    const hh = fs.readFileSync(path.join(root, "history.html"), "utf8");
+    [UI_L.l1, UI_L.l4, UI_L.l6].forEach((s) => ok(ql.indexOf('"' + s + '": "' + s + '"') >= 0, "queue-login.js SAY_WORDS has " + JSON.stringify(s)));
+    [UI_L.l9, UI_L.picked, UI_L.l1, UI_L.same, UI_L.diff, UI_L.mine, UI_L.team, UI_L.l13, UI_L.l3].forEach((s) => ok(hh.indexOf(s) >= 0, "history.html has " + JSON.stringify(s)));
+    ok(!/Ask your team|Add a choice/.test(ql + hh), "no creator form words (lines 7-8) on Queue or History");
+    const staff = await uiQueuePage({ own: false, jobs: [uiDecJob("job_w1", base({ rec: "b", why: WHY2 }))] });
+    const blk = uiDecBlock(staff.card("job_w1"));
+    const allowed = [UI_L.l6, "Which supplier?", UI_L.l4, "Alpha", "Beta", "Gamma", UI_L.l1, WHY2];
+    const seen = blk ? uiTexts(blk) : [];
+    ok(seen.length > 0 && seen.every((t) => allowed.indexOf(t) >= 0), "Queue decision block shows only approved lines and card data: " + JSON.stringify(seen));
+    const rows = [{ id: "d1", at: "2026-12-22T13:00:00.000Z", q: "Which supplier?", opt: "b", optLabel: "Beta", rec: "b", recLabel: "Beta", match: true, seatName: "Helper Ann", deskName: "Desk dec-a" }];
+    const h = await uiHistoryPage({ reply: (b) => (b.decisions ? uiHistReply("mine", rows, { notice: UI_L.l6 }) : { status: 200, body: { ok: true, items: [] } }) });
+    await h.openDecisions();
+    const sec = h.list() ? uiFind(h.list(), (n) => n.id === "decisions-list")[0] : null;
+    const okWords = [UI_L.mine, UI_L.team, UI_L.l6, UI_L.l13, "Which supplier?", "Picked Beta", "Recommended Beta", UI_L.same, UI_L.diff, UI_L.l3, "2026-12-22 13:00", "Helper Ann · Desk dec-a"];
+    const st = sec ? uiTexts(sec).map((t) => t.trim()).filter(Boolean) : [];
+    ok(st.length > 0 && st.every((t) => okWords.indexOf(t) >= 0), "History Decisions view shows only approved lines and record data: " + JSON.stringify(st));
+  });
+
+  await g("uixss", async function (ok) {
+    const evil = XSS;
+    const p = await uiQueuePage({ own: false, jobs: [uiDecJob("job_x1", base({ q: evil, options: [{ id: "a", label: evil }, { id: "b", label: "Beta" }], rec: "a", why: evil }))], onPost: () => ({ status: 200, body: { ok: true, message: evil } }) });
+    const card = p.card("job_x1");
+    const blk = uiDecBlock(card);
+    const imgs = blk ? uiFind(blk, (n) => n.tagName === "IMG" || /^on/i.test(Object.keys(n.attrs || {}).join(" "))) : [];
+    ok(!!blk && imgs.length === 0 && uiTexts(blk).filter((t) => t === evil).length >= 3, "Queue: hostile question, option label and why stay plain text");
+    const btns = uiOptButtons(blk);
+    if (btns[0]) p.click(btns[0]);
+    await uiSettle(120);
+    const blk2 = uiDecBlock(p.card("job_x1"));
+    ok(!!blk2 && uiFind(blk2, (n) => n.tagName === "IMG").length === 0, "Queue: a hostile server message stays plain text");
+    const rows = [{ id: "d1", at: "2026-12-22T13:00:00.000Z", q: evil, opt: "a", optLabel: evil, rec: "a", recLabel: evil, match: true, seatName: evil, deskName: evil }];
+    const h = await uiHistoryPage({ reply: (b) => (b.decisions ? uiHistReply("team", rows, { notice: evil }) : { status: 200, body: { ok: true, items: [] } }) });
+    await h.openDecisions();
+    const list = h.list();
+    ok(!!list && uiFind(list, (n) => n.tagName === "IMG").length === 0 && uiTexts(list).filter((t) => t.indexOf(evil) >= 0).length >= 4, "History: hostile question, labels, notice, seat and desk names stay plain text");
+  });
 }
 
 const MUTS = [
@@ -1002,6 +1447,32 @@ const MUTS = [
   { name: "D3 staff scope ignores desk (colliding seat id leaks across desks)", file: "api/_desks-http.js", groups: ["d3multi"], from: "      if (deskId && seatId) staffKeys.add(acct + \"\\u0000\" + deskId + \"\\u0000\" + seatId);", to: "      if (seatId) staffKeys.add(acct + \"\\u0000\" + seatId);", also: ["!staffKeys.has(acct + \"\\u0000\" + desk + \"\\u0000\" + seat)", "!staffKeys.has(acct + \"\\u0000\" + seat)"] },
   { name: "D3 owner seatName ignores desk (misattributes across desks)", file: "api/_desks-http.js", groups: ["d3multi", "d3staff"], from: "  const nameOf = function (acct, desk, seat) {\n    const live = (mem.workspaces || []).find((w) => w && String(w.accountId || \"\") === acct && lib.decisionDeskId(w.slug) === desk);\n    if (!live) return \"\";\n    const p = (live.people || []).find((x) => x && String(x.id) === seat);\n    return p && p.name ? String(p.name).slice(0, 40) : \"\";\n  };", to: "  const nameOf = function (acct, desk, seat) {\n    const live = (mem.workspaces || []).filter((w) => w && String(w.accountId || \"\") === acct);\n    for (let i = 0; i < live.length; i++) {\n      const p = (live[i].people || []).find((x) => x && String(x.id) === seat);\n      if (p && p.name) return String(p.name).slice(0, 40);\n    }\n    return \"\";\n  };" },
   { name: "D3 deleted desk record sets empty seatName instead of omitting", file: "api/_desks-http.js", groups: ["d3multi", "d3owner"], from: "      const sname = nameOf(String(x.r.acct), String(x.r.desk || \"\"), String(x.r.seat || \"\"));\n      if (sname) out.seatName = sname;", to: "      out.seatName = nameOf(String(x.r.acct), String(x.r.desk || \"\"), String(x.r.seat || \"\"));" },
+  // D4 screens
+  { name: "D4 options reordered to put the recommendation first", file: "queue-login.js", groups: ["uiorder", "uitap"], from: "    d.options.forEach(function (o) {\n      var b = document.createElement(\"button\");\n      b.type = \"button\";\n      b.className = \"edit\";", to: "    d.options.slice().sort(function (x, y) { return (y.id === d.rec) - (x.id === d.rec); }).forEach(function (o) {\n      var b = document.createElement(\"button\");\n      b.type = \"button\";\n      b.className = \"edit\";" },
+  { name: "D4 recommended option pre-selected", file: "queue-login.js", groups: ["uiorder"], from: "      if (d.pick || decisionBusy[key]) b.disabled = true;\n      row.appendChild(b);", to: "      if (d.pick || decisionBusy[key]) b.disabled = true;\n      if (d.rec && o.id === d.rec) b.setAttribute(\"aria-pressed\", \"true\");\n      row.appendChild(b);" },
+  { name: "D4 recommendation auto-picked on load", file: "queue-login.js", groups: ["uiorder", "uitap"], from: "    if (dec) card.appendChild(dec);\n    var job = buildJob(j);", to: "    if (dec) card.appendChild(dec);\n    if (dec && j.decisionCard && j.decisionCard.decide && j.decisionCard.decide.rec && !j.decisionCard.decide.pick) postJob(cardDesk(j), { action: decideAction(), id: safeCardId(j.id), opt: j.decisionCard.decide.rec });\n    var job = buildJob(j);" },
+  { name: "D4 Recommended mark dropped", file: "queue-login.js", groups: ["uirec"], from: "      if (d.rec && o.id === d.rec) row.appendChild(mark);\n", to: "" },
+  { name: "D4 why line dropped", file: "queue-login.js", groups: ["uirec", "uixss"], from: "    if (d.why) box.appendChild(decisionText(\"meta\", \"{}\", d.why));\n", to: "" },
+  { name: "D4 Queue staff notice dropped", file: "queue-login.js", groups: ["uinotice"], from: "    if (!ownsDesk(desk) && !d.pick) box.appendChild(decisionText(\"meta\", \"Your decisions on this desk are saved, with what was recommended. The desk owner can see them.\"));\n", to: "" },
+  { name: "D4 Queue staff notice also shown to the owner", file: "queue-login.js", groups: ["uinotice"], from: "    if (!ownsDesk(desk) && !d.pick) box.appendChild", to: "    if (!d.pick) box.appendChild" },
+  { name: "D4 History notice dropped", file: "history.html", groups: ["uinotice"], from: " if(typeof data.notice===\"string\"&&data.notice)html+=\"<p class=\\\"meta dec-notice\\\">\"+esc(data.notice)+\"</p>\";\n", to: "" },
+  { name: "D4 tap posts the option as optionId", file: "queue-login.js", groups: ["uitap"], from: "out = await postJob(desk, { action: decideAction(), id: id, opt: opt });", to: "out = await postJob(desk, { action: decideAction(), id: id, optionId: opt });" },
+  { name: "D4 tap posts action ship", file: "queue-login.js", groups: ["uitap"], from: "out = await postJob(desk, { action: decideAction(), id: id, opt: opt });", to: "out = await postJob(desk, { action: \"ship\", id: id, opt: opt });" },
+  { name: "D4 answered card not locked", file: "queue-login.js", groups: ["uitap"], from: "      if (d.pick || decisionBusy[key]) b.disabled = true;\n", to: "" },
+  { name: "D4 line 5 confirmation dropped", file: "queue-login.js", groups: ["uitap"], from: "      if (typeof data.message === \"string\") decisionNotes[key] = data.message;\n", to: "" },
+  { name: "D4 409 line dropped", file: "queue-login.js", groups: ["uitap"], from: "      decisionNotes[key] = data.error;\n", to: "" },
+  { name: "D4 decision block moved above the Yes / Stop / Kill row", file: "queue-login.js", groups: ["uitap"], from: "    if (taps) card.appendChild(taps);\n    var dec = buildDecision(j);\n    if (dec) card.appendChild(dec);", to: "    var dec = buildDecision(j);\n    if (dec) card.appendChild(dec);\n    if (taps) card.appendChild(taps);" },
+  { name: "D4 Decisions tab dropped", file: "history.html", groups: ["uihist", "uinotice", "uiwords", "uixss"], from: "<button type=\"button\" id=\"decisions-tab\">Decisions</button>", to: "" },
+  { name: "D4 Decisions tab reads plain history", file: "history.html", groups: ["uihist", "uinotice", "uixss"], from: " var body=Object.assign({},historyBody(asked),{decisions:true});", to: " var body=Object.assign({},historyBody(asked));" },
+  { name: "D4 staff scope shows Team decisions", file: "history.html", groups: ["uihist", "uiwords"], from: " var head=data.scope===\"mine\"?\"My decisions\":\"Team decisions\";", to: " var head=\"Team decisions\";" },
+  { name: "D4 match badges swapped", file: "history.html", groups: ["uihist"], from: " var badge=it.match===true?", to: " var badge=it.match===false?" },
+  { name: "D4 empty Decisions view drops line 13", file: "history.html", groups: ["uihist", "uinotice", "uiwords", "uixss"], from: "html+=\"<div class=\\\"empty\\\"><p>No decisions yet.</p></div>\";", to: "" },
+  { name: "D4 owner seat and desk names dropped", file: "history.html", groups: ["uihist"], from: "+(who?\"<p class=\\\"meta dec-who\\\">\"+who+\"</p>\":\"\")", to: "" },
+  { name: "D4 line 4 helper dropped", file: "queue-login.js", groups: ["uiorder"], from: "    if (!d.pick) box.appendChild(decisionText(\"meta\", \"Pick one. Your pick is saved. Nothing is sent.\"));\n", to: "" },
+  { name: "D4 Queue question written as markup", file: "queue-login.js", groups: ["uixss"], from: "    if (key === \"{}\") say(p, \"{}\", [text]);\n    else say(p, key);", to: "    if (key === \"{}\") p.innerHTML = String(text);\n    else say(p, key);" },
+  { name: "D4 Queue option label written as markup", file: "queue-login.js", groups: ["uixss"], from: "      say(b, \"{}\", [text]);\n      if (d.rec && o.id === d.rec) {", to: "      b.innerHTML = String(text);\n      if (d.rec && o.id === d.rec) {" },
+  { name: "D4 History question not escaped", file: "history.html", groups: ["uixss"], from: "<h2>\"+esc(it.q||\"\")+\"</h2>", to: "<h2>\"+(it.q||\"\")+\"</h2>" },
+  { name: "D4 History seat and desk names not escaped", file: "history.html", groups: ["uixss"], from: ".map(esc).join(\" · \")", to: ".join(\" · \")" },
 ];
 
 function applyMutant(dir, m) {
@@ -1032,10 +1503,13 @@ async function mutants() {
   fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
   fs.cpSync(path.join(root, "api"), path.join(dir, "api"), { recursive: true });
   ["_env-guard.js", "check-decision-cards.js"].forEach(function (f) { fs.copyFileSync(path.join(root, "scripts", f), path.join(dir, "scripts", f)); });
+  ["queue-login.js", "history.html"].forEach(function (f) { fs.copyFileSync(path.join(root, f), path.join(dir, f)); });
   const snap = fs.readFileSync(path.join(dir, J), "utf8");
   const snapJobs = fs.readFileSync(path.join(dir, "api/jobs.js"), "utf8");
   const snapDesks = fs.readFileSync(path.join(dir, "api/_desks-http.js"), "utf8");
-  const restore = function () { fs.writeFileSync(path.join(dir, J), snap); fs.writeFileSync(path.join(dir, "api/jobs.js"), snapJobs); fs.writeFileSync(path.join(dir, "api/_desks-http.js"), snapDesks); };
+  const snapQueue = fs.readFileSync(path.join(dir, "queue-login.js"), "utf8");
+  const snapHist = fs.readFileSync(path.join(dir, "history.html"), "utf8");
+  const restore = function () { fs.writeFileSync(path.join(dir, J), snap); fs.writeFileSync(path.join(dir, "api/jobs.js"), snapJobs); fs.writeFileSync(path.join(dir, "api/_desks-http.js"), snapDesks); fs.writeFileSync(path.join(dir, "queue-login.js"), snapQueue); fs.writeFileSync(path.join(dir, "history.html"), snapHist); };
   let caught = 0, exact = 0, drops = 0;
   try {
     const control = runCopy(dir, []);

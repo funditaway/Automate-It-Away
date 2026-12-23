@@ -1097,6 +1097,10 @@ const NQ_VISIBLE = [
   "Waiting on the owner",
   "Yes",
   // #616 job view and #618 ID strip, as they are in queue-login.js on main cc6aba50.
+  // Decision cards D4 (James-approved lines 1, 4 and 6, Route 1 OK by Build lead and Probe).
+  "Recommended",
+  "Pick one. Your pick is saved. Nothing is sent.",
+  "Your decisions on this desk are saved, with what was recommended. The desk owner can see them.",
   "Action",
   "After a Yes",
   "Booking",
