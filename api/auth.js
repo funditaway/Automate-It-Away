@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const {
   cors, mem, log, save, ready, slugify, hashPin, workspaceOf, readBody,
   ensurePeople, publicPerson, personOf, isOwner, ensureNouns, setWorkspaceNouns, ensureRules
@@ -111,7 +112,190 @@ function wantsTerminals(req) {
     || /\/api\/terminals\/?$/.test(path) || /\/api\/terminals\/?$/.test(invoke);
 }
 
+// ---- Siri / Voice shortcuts, Slice A: read-only voice door + key check ----
+// POST /api/auth?via=voice, JSON { "text": "..." }, key only in "Authorization: Bearer <voice key>".
+// Keys are stored hashed, hashPin("voice|" + key), on the account row as acc.voiceKeys.
+// A voice key never acts as a session: personOf/deskSeat never read it, and this door never
+// signs anyone in. Slice A answers next card and count only; nothing else changes.
+const VOICE_SAY = {
+  none: "Nothing needs you right now.",
+  refuse: "Open AIA to tap Yes, Stop or Kill.",
+  unknown: "I can read your next card, tell you how many are waiting, or add a drop.",
+  badKey: "Your voice key isn't working. Make a new one on your account.",
+  tooMany: "Too many tries. Wait a few minutes."
+};
+const VOICE_RATE_MAX = 30;
+const VOICE_RATE_WINDOW_MS = 10 * 60 * 1000;
+const VOICE_NOTES_MAX = 300;
+
+function wantsVoice(req) {
+  req = req || {};
+  const q = req.query || {};
+  const url = String(req.url || "");
+  return q.via === "voice" || /[?&]via=voice\b/.test(url);
+}
+
+// Any query name other than via=voice that could carry a key or a secret.
+function voiceQueryCarriesKey(req) {
+  const names = [];
+  const q = (req && req.query) || {};
+  Object.keys(q).forEach((k) => names.push(k));
+  const url = String((req && req.url) || "");
+  const qs = url.indexOf("?") >= 0 ? url.slice(url.indexOf("?") + 1) : "";
+  qs.split("&").forEach((pair) => {
+    if (!pair) return;
+    let name = pair.split("=")[0];
+    try { name = decodeURIComponent(name); } catch (e) {}
+    names.push(name);
+  });
+  return names.some((n) => {
+    const k = String(n || "").trim().toLowerCase();
+    return k !== "via" && /key|token|pin|secret|auth|bearer|pass|code|session/.test(k);
+  });
+}
+
+function voiceBearer(req) {
+  const h = String((req && req.headers && req.headers.authorization) || "").trim();
+  const m = /^Bearer\s+(\S+)$/i.exec(h);
+  return m ? m[1] : "";
+}
+
+function voiceHashEq(a, b) {
+  a = String(a || ""); b = String(b || "");
+  if (!a || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+function voiceFindKey(key) {
+  const want = hashPin("voice|" + key);
+  const accounts = Array.isArray(mem.accounts) ? mem.accounts : [];
+  for (let i = 0; i < accounts.length; i++) {
+    const acc = accounts[i];
+    const rows = acc && Array.isArray(acc.voiceKeys) ? acc.voiceKeys : [];
+    for (let j = 0; j < rows.length; j++) {
+      if (rows[j] && voiceHashEq(rows[j].keyHash, want)) return { acc: acc, row: rows[j] };
+    }
+  }
+  return null;
+}
+
+function voiceSeatOf(row, personId) {
+  const ws = (mem.workspaces || []).find((w) => w && w.slug === row.workspace) || null;
+  if (!ws) return null;
+  ensurePeople(ws);
+  const seat = (ws.people || []).find((p) => p && p.id === personId) || null;
+  if (!seat || seat.status === "pending" || seat.status === "denied" || seat.status === "removed") return null;
+  return { ws: ws, seat: seat };
+}
+
+function voicePlain(s) {
+  return String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+}
+
+function voiceClip(s, max) {
+  s = voicePlain(s);
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max + 1);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > 0 ? cut.slice(0, sp) : s.slice(0, max)).trim();
+}
+
+// Same plain words as the Queue card (queue-login.js plainStatus).
+function voiceState(j) {
+  const s = String((j && j.status) || "");
+  if (s === "exception") return "Waiting on a person";
+  if (s === "held") return "Waiting on the owner";
+  if (s === "waiting") return "Needs you";
+  return "Open";
+}
+
+// Open cards on the key's own desk that need the key's own seat, in Queue order (stored order).
+function voiceCardsFor(ws, seat) {
+  const owner = isOwner(seat);
+  const touch = require("./_fields").jobTouchesSeat;
+  return (mem.jobs || []).filter((j) => {
+    if (!j || j.workspace !== ws.slug) return false;
+    const st = String(j.status || "");
+    if (st === "shipped" || st === "killed") return false;
+    if (st !== "waiting" && st !== "held" && st !== "exception") return false;
+    if (j.awaiting === "writeback" || j.offDesk === true) return false;
+    if (owner) return j.waitingOn !== "info";
+    // Another seat: only cards handed to or assigned to this seat, never a card waiting on the owner.
+    if (j.waitingOn === "owner" || String(j.status) === "held") return false;
+    const handed = j.handedTo && typeof j.handedTo === "object" ? String(j.handedTo.id || "") : "";
+    if (j.assigneeId || handed) return String(j.assigneeId || "") === String(seat.id) || handed === String(seat.id);
+    return touch(j, seat, ws);
+  });
+}
+
+function voiceNextSay(job, seat, ws) {
+  const jobMask = require("./_job-mask");
+  const card = jobMask.maskJob(job, seat, (ws && ws.people) || []) || job;
+  const title = voiceClip(card.title || card.notes || "Untitled", 160);
+  let say = "Next: " + title + ". " + voiceState(job) + ". Open AIA to tap Yes or Stop.";
+  const notes = voiceClip(card.notes || card.tell || "", VOICE_NOTES_MAX);
+  if (notes && notes !== title) say += " Notes: " + notes;
+  const sender = voiceClip(require("./_history").whoOf(card), 80);
+  if (sender) say += " From " + sender + ".";
+  return say;
+}
+
+function voiceIntent(text) {
+  const t = voicePlain(text).toLowerCase().replace(/[^a-z0-9' ]+/g, " ").replace(/\s+/g, " ").trim();
+  if (/\b(yes|stop|kill)\b/.test(t)) return "refuse";
+  if (/\bhow many\b/.test(t) || /\bcount\b/.test(t) || /\bnumber of cards\b/.test(t)) return "count";
+  if (/\bnext\b/.test(t) || /\bwhat needs me\b/.test(t) || /\bwhat needs doing\b/.test(t)) return "next";
+  return "unknown";
+}
+
+async function voice(req, res) {
+  cors(res);
+  if (req.method === "OPTIONS") return res.status(204).end();
+  const bad = () => res.status(401).json({ ok: false, say: VOICE_SAY.badKey });
+  if (voiceQueryCarriesKey(req)) return bad();
+  if (req.method !== "POST") return bad();
+  const key = voiceBearer(req);
+  if (!key) return bad();
+  await ready();
+  const found = voiceFindKey(key);
+  if (!found) return bad();
+  const acc = found.acc, row = found.row;
+  if (row.revokedAt) return bad();
+  if (!acc.password) return bad();
+  const seatFound = voiceSeatOf(row, String(row.personId || ""));
+  if (!seatFound) return bad();
+  let body = {};
+  try { body = (await readBody(req)) || {}; } catch (e) { body = {}; }
+  if (typeof body !== "object") body = {};
+
+  // Per-key rate limit and last-used time: the only writes this door makes.
+  const now = Date.now();
+  const recent = (Array.isArray(row.calls) ? row.calls : []).map(Number).filter((t) => t > now - VOICE_RATE_WINDOW_MS);
+  row.lastUsedAt = new Date(now).toISOString();
+  if (recent.length >= VOICE_RATE_MAX) {
+    row.calls = recent;
+    await save();
+    return res.status(429).json({ ok: false, say: VOICE_SAY.tooMany });
+  }
+  recent.push(now);
+  row.calls = recent;
+  await save();
+
+  const intent = voiceIntent(body.text);
+  if (intent === "refuse") return res.status(200).json({ ok: true, say: VOICE_SAY.refuse });
+  if (intent === "unknown") return res.status(200).json({ ok: true, say: VOICE_SAY.unknown });
+  const cards = voiceCardsFor(seatFound.ws, seatFound.seat);
+  if (intent === "count") {
+    const n = cards.length;
+    const say = n === 0 ? VOICE_SAY.none : n === 1 ? "1 card needs you." : n + " cards need you.";
+    return res.status(200).json({ ok: true, say: say });
+  }
+  if (!cards.length) return res.status(200).json({ ok: true, say: VOICE_SAY.none });
+  return res.status(200).json({ ok: true, say: voiceNextSay(cards[0], seatFound.seat, seatFound.ws) });
+}
+
 module.exports = async function handler(req, res) {
+  if (wantsVoice(req)) return voice(req, res);
   if (wantsAccount(req)) return require("./_account-http")(req, res);
   if (wantsDesks(req)) return require("./_desks-http")(req, res);
   if (wantsTerminals(req)) return require("./_terminals")(req, res);
