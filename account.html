@@ -180,6 +180,194 @@
   <script src="account-follow.js"></script>
   <script src="account-security.js"></script>
   <script>
+  // Siri / Voice Slice D: Voice key on /account, under Sign-in. Password accounts only.
+  // The new key is shown once, right after it is made, and lives only in this page's memory.
+  // Nothing about a voice key is written to this phone. keyHash is never read or shown.
+  (function () {
+    "use strict";
+    var mount = document.getElementById("acct-security");
+    if (!mount) return;
+
+    var VK_TITLE = "Voice key";
+    var VK_ABOUT = "Use a voice key to ask AIA from your iPhone with a Shortcut.";
+    var VK_MAKE = "Make a voice key";
+    var VK_COPY = "Copy this key into your Shortcut now. It won't be shown again.";
+    var VK_SHARE = "Don't share this Shortcut. It holds your voice key.";
+    var VK_LAST = "Last used";
+    var VK_OFF = "Turn off";
+    var VK_DONE = "Voice key turned off.";
+
+    var allowed = false;
+    var keys = [];
+    var fresh = "";
+    var note = "";
+    var busy = false;
+
+    function ls(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }
+    function hdr() {
+      var h = { "Content-Type": "application/json" };
+      var ws = ls("aia_ws"), tok = ls("aia_session"), pin = ls("aia_pin");
+      if (ws) h["X-Workspace"] = ws;
+      if (tok) h["X-Session"] = tok;
+      if (pin) h["X-Pin"] = pin;
+      return h;
+    }
+    function signedIn() { return !!(ls("aia_ws") && (ls("aia_session") || ls("aia_pin"))); }
+    function el(tag, cls, text) {
+      var n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = String(text);
+      return n;
+    }
+    function two(n) { return (n < 10 ? "0" : "") + n; }
+    function when(s) {
+      var t = Date.parse(String(s || ""));
+      if (!isFinite(t)) return "";
+      var d = new Date(t);
+      return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + ":" + two(d.getMinutes());
+    }
+    function post(action, extra) {
+      var body = { action: action };
+      if (extra) Object.keys(extra).forEach(function (k) { body[k] = extra[k]; });
+      return fetch("/api/account", { method: "POST", headers: hdr(), body: JSON.stringify(body) })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d || {} }; }, function () { return { ok: false, d: {} }; }); });
+    }
+    // Only the fields the list shows. The raw key and any hash are dropped here.
+    function clean(rows) {
+      if (!Array.isArray(rows)) return [];
+      return rows.filter(function (k) {
+        return k && typeof k === "object" && typeof k.id === "string" && k.id && !k.revokedAt;
+      }).map(function (k) {
+        return {
+          id: k.id,
+          workspace: typeof k.workspace === "string" ? k.workspace : "",
+          createdAt: typeof k.createdAt === "string" ? k.createdAt : "",
+          lastUsedAt: typeof k.lastUsedAt === "string" ? k.lastUsedAt : ""
+        };
+      });
+    }
+    function card() {
+      if (mount.hidden) return null;
+      var kids = mount.childNodes || [];
+      for (var i = 0; i < kids.length; i++) {
+        if (kids[i] && kids[i].nodeType === 1 && /(^|\s)card(\s|$)/.test(String(kids[i].className || ""))) return kids[i];
+      }
+      return null;
+    }
+    function drop() {
+      var kids = mount.childNodes || [];
+      for (var i = kids.length - 1; i >= 0; i--) {
+        if (kids[i] && kids[i].id === "acct-voice-key") mount.removeChild(kids[i]);
+      }
+      var c = card();
+      if (c) {
+        var ck = c.childNodes || [];
+        for (var j = ck.length - 1; j >= 0; j--) {
+          if (ck[j] && ck[j].id === "acct-voice-key") c.removeChild(ck[j]);
+        }
+      }
+    }
+    function row(k) {
+      var r = el("div", "item");
+      r.appendChild(el("strong", "", k.workspace || VK_TITLE));
+      var made = when(k.createdAt);
+      if (made) r.appendChild(el("div", "meta", made));
+      var used = when(k.lastUsedAt);
+      r.appendChild(el("div", "meta", used ? VK_LAST + " " + used : VK_LAST));
+      var b = el("button", "edit", VK_OFF);
+      b.type = "button";
+      b.onclick = function () { turnOff(k.id); };
+      r.appendChild(b);
+      return r;
+    }
+    function place() {
+      drop();
+      if (!allowed) return;
+      var c = card();
+      if (!c) return;
+      var box = el("div", "");
+      box.id = "acct-voice-key";
+      box.appendChild(el("h3", "", VK_TITLE));
+      box.appendChild(el("p", "meta", VK_ABOUT));
+      if (fresh) {
+        var once = el("div", "item");
+        once.id = "acct-voice-key-once";
+        once.appendChild(el("p", "meta", VK_COPY));
+        once.appendChild(el("p", "", fresh));
+        once.appendChild(el("p", "meta", VK_SHARE));
+        box.appendChild(once);
+      }
+      var make = el("button", "edit", VK_MAKE);
+      make.type = "button";
+      make.onclick = function () { makeKey(); };
+      var p = el("p", "");
+      p.appendChild(make);
+      box.appendChild(p);
+      var list = el("div", "");
+      list.id = "acct-voice-key-list";
+      keys.forEach(function (k) { list.appendChild(row(k)); });
+      box.appendChild(list);
+      if (note) box.appendChild(el("p", "meta", note));
+      c.appendChild(box);
+    }
+    function listKeys() {
+      return post("voice-key-list").then(function (r) {
+        if (r.ok && r.d && r.d.ok !== false) keys = clean(r.d.voiceKeys);
+        place();
+      }, function () { place(); });
+    }
+    function makeKey() {
+      if (busy || !allowed) return;
+      busy = true;
+      note = "";
+      post("voice-key-make").then(function (r) {
+        busy = false;
+        if (r.ok && r.d && typeof r.d.key === "string" && r.d.key) fresh = r.d.key;
+        return listKeys();
+      }, function () { busy = false; place(); });
+    }
+    function turnOff(id) {
+      if (busy || !allowed || !id) return;
+      busy = true;
+      post("voice-key-revoke", { id: id }).then(function (r) {
+        busy = false;
+        if (r.ok && r.d && r.d.ok !== false) {
+          note = VK_DONE;
+          fresh = "";
+          if (Array.isArray(r.d.voiceKeys)) { keys = clean(r.d.voiceKeys); place(); return; }
+        }
+        return listKeys();
+      }, function () { busy = false; place(); });
+    }
+    function start() {
+      if (!signedIn()) return;
+      fetch("/api/account", { method: "GET", headers: hdr() })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var acc = d && d.ok !== false ? d.account : null;
+          var you = d && d.you;
+          if (!acc || typeof acc.id !== "string" || !acc.id || acc.hasPassword !== true) return;
+          if (you && typeof you.accountId === "string" && you.accountId && you.accountId !== acc.id) return;
+          allowed = true;
+          if (window.MutationObserver) {
+            new MutationObserver(function () {
+              var c = card();
+              var have = false;
+              if (c) {
+                var ck = c.childNodes || [];
+                for (var i = 0; i < ck.length; i++) if (ck[i] && ck[i].id === "acct-voice-key") have = true;
+              }
+              if (c && !have) place();
+            }).observe(mount, { childList: true, subtree: true, attributes: true });
+          }
+          return listKeys();
+        })
+        .catch(function () {});
+    }
+    start();
+  })();
+  </script>
+  <script>
     const slugEl=document.getElementById("slug");
     const pinEl=document.getElementById("pin");
     const err=document.getElementById("err");
