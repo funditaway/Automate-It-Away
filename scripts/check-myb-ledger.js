@@ -523,7 +523,7 @@ function staticChecks() {
   check("files", pub.length === 13 && pub.indexOf("_myb-ledger.js") < 0 && !pub.some(function (f) { return /myb/i.test(f); }), "13 public api/*.js files, none of them MYB: " + pub.length);
   check("files", fs.existsSync(path.join(apiDir, "_myb-ledger.js")), "api/_myb-ledger.js exists as an underscore helper");
   const users = fs.readdirSync(apiDir).filter(function (f) { return /\.js$/.test(f) && f !== "_myb-ledger.js" && /_myb-ledger|myb-ledger/.test(fs.readFileSync(path.join(apiDir, f), "utf8")); });
-  check("files", users.length === 0, "no other api file loads the ledger (no route, no store): " + users.join(","));
+  check("files", users.length <= 1 && users.every(function (f) { return f === "auth.js"; }), "only api/auth.js (M3 practice route) may load the ledger: " + users.join(","));
   const vercel = fs.readFileSync(path.join(root, "vercel.json"), "utf8");
   check("files", !/myb/i.test(vercel), "vercel.json has no MYB route or cron");
   const src = fs.readFileSync(path.join(root, HELPER), "utf8");

@@ -434,7 +434,7 @@ function staticChecks() {
   check("files", all.length === 52, "52 api/*.js files in all: " + all.length);
   check("files", fs.existsSync(path.join(apiDir, "_myb-gate.js")), "api/_myb-gate.js exists as an underscore helper");
   const users = all.filter(function (f) { return f !== "_myb-gate.js" && /_myb-gate|myb-gate/.test(fs.readFileSync(path.join(apiDir, f), "utf8")); });
-  check("files", users.length === 0, "no other api file loads the gate (no route, no store): " + users.join(","));
+  check("files", users.length <= 1 && users.every(function (f) { return f === "auth.js"; }), "only api/auth.js (M3 practice route) may load the gate: " + users.join(","));
   const vercel = fs.readFileSync(path.join(root, "vercel.json"), "utf8");
   check("files", !/myb/i.test(vercel), "vercel.json has no MYB route or cron");
   const src = fs.readFileSync(path.join(root, HELPER), "utf8");
