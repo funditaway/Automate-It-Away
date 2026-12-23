@@ -134,7 +134,10 @@
     "Site": "Site",
     "Task": "Task",
     "Text": "Text",
-    "Walk-in": "Walk-in"
+    "Walk-in": "Walk-in",
+    "Recommended": "Recommended",
+    "Pick one. Your pick is saved. Nothing is sent.": "Pick one. Your pick is saved. Nothing is sent.",
+    "Your decisions on this desk are saved, with what was recommended. The desk owner can see them.": "Your decisions on this desk are saved, with what was recommended. The desk owner can see them."
   };
   function sayLookup(key) {
     if (typeof key !== "string" || !Object.prototype.hasOwnProperty.call(SAY_WORDS, key)) return null;
@@ -567,6 +570,153 @@
     if (c.kill) row.appendChild(controlButton("kill q-kill", "data-queue-kill", id, desk, "Kill"));
     return row;
   }
+  // Decision cards (ABL-14 Slice D4). A card with custom.decide shows the owner's question, line 4, and one
+  // button per option in the owner's order. Nothing is pre-selected, auto-picked or moved to put the
+  // recommendation first. The server marks the recommended option (rec) and writes the why line (line 2 or 3).
+  // A seat that does not own the desk sees line 6 before it answers. A tap posts action "decide" and only
+  // saves the answer: Yes, Stop and Kill stay where they are and keep their own taps.
+  var decisionNotes = {};
+  // Only the decision part of a job's custom data is kept on the mapped card, under decisionCard, so
+  // mapCard keeps dropping custom (log, whoTapped, dispatch, photoUrl and recs stay dropped too).
+  function keepDecision(card, j) {
+    var c = j && j.custom;
+    card.decisionCard = c && typeof c === "object" && !Array.isArray(c) && c.decide && typeof c.decide === "object" ? { decide: c.decide } : null;
+    return card;
+  }
+  var decisionBusy = {};
+  function decisionOf(j) {
+    var c = j && j.decisionCard;
+    var d = c && typeof c === "object" && !Array.isArray(c) ? c.decide : null;
+    if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+    var opts = Array.isArray(d.options) ? d.options : [];
+    var options = [];
+    for (var i = 0; i < opts.length; i++) {
+      var o = opts[i];
+      if (!o || typeof o !== "object" || typeof o.id !== "string" || typeof o.label !== "string") return null;
+      options.push({ id: o.id, label: o.label });
+    }
+    if (typeof d.q !== "string" || !d.q || options.length < 2 || options.length > 6) return null;
+    var pick = d.pick && typeof d.pick === "object" && typeof d.pick.opt === "string" ? d.pick.opt : "";
+    return { q: d.q, options: options, rec: typeof d.rec === "string" ? d.rec : "", why: typeof d.why === "string" ? d.why : "", pick: pick };
+  }
+  // The action name is the last word of an approved Queue line, so queue-login.js adds no new literal for it.
+  function decideAction() {
+    var line = sayText("Pick this desk in the Queue to decide.");
+    return line.slice(line.length - 7, line.length - 1);
+  }
+  function decisionSig(j) {
+    var d = decisionOf(j);
+    if (!d || !signedIn()) return "";
+    var key = cardKey(j);
+    return JSON.stringify([d, decisionNotes[key] || "", ownsDesk(cardDesk(j)), !!decisionBusy[key]]);
+  }
+  function decisionText(cls, key, text) {
+    var p = document.createElement("p");
+    p.className = cls;
+    if (key === "{}") say(p, "{}", [text]);
+    else say(p, key);
+    return p;
+  }
+  function buildDecision(j) {
+    var sig = decisionSig(j);
+    if (!sig) return null;
+    var d = decisionOf(j);
+    var key = cardKey(j);
+    var id = safeCardId(j.id);
+    var desk = cardDesk(j);
+    var box = document.createElement("div");
+    box.className = "queue-part";
+    box.decisionSig = sig;
+    if (!ownsDesk(desk) && !d.pick) box.appendChild(decisionText("meta", "Your decisions on this desk are saved, with what was recommended. The desk owner can see them."));
+    box.appendChild(decisionText("queue-part-text", "{}", d.q));
+    if (!d.pick) box.appendChild(decisionText("meta", "Pick one. Your pick is saved. Nothing is sent."));
+    var row = document.createElement("div");
+    row.className = "row queue-controls";
+    d.options.forEach(function (o) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "edit";
+      b.decisionOpt = o.id;
+      b.decisionId = id;
+      b.decisionDesk = desk;
+      var text = o.label;
+      say(b, "{}", [text]);
+      if (d.rec && o.id === d.rec) {
+        var mark = document.createElement("span");
+        mark.className = "meta";
+        say(mark, "Recommended");
+      }
+      if (d.pick || decisionBusy[key]) b.disabled = true;
+      row.appendChild(b);
+      if (d.rec && o.id === d.rec) row.appendChild(mark);
+    });
+    box.appendChild(row);
+    if (d.why) box.appendChild(decisionText("meta", "{}", d.why));
+    if (decisionNotes[key]) {
+      var note = decisionText("meta", "{}", decisionNotes[key]);
+      note.setAttribute("role", "status");
+      box.appendChild(note);
+    }
+    return box;
+  }
+  function decisionBoxOf(el) {
+    var kids = (el && el.children) || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i] && typeof kids[i].decisionSig === "string") return kids[i];
+    }
+    return null;
+  }
+  // Keeps the decision block right after the Yes / Stop / Kill row (or after the card's next line when
+  // the card has no row), and before the job view and Show this desk.
+  function syncDecision(el, j) {
+    var old = decisionBoxOf(el);
+    var want = decisionSig(j);
+    if (old && old.decisionSig === want) return;
+    if (old) el.removeChild(old);
+    var box = want ? buildDecision(j) : null;
+    if (!box) return;
+    var kids = el.children || [];
+    var anchor = null;
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i];
+      if (!k || !k.getAttribute) continue;
+      if (k.getAttribute("data-queue-controls") !== null) anchor = k;
+      else if (!anchor && k.getAttribute("data-queue-next") === "1") anchor = k;
+    }
+    el.insertBefore(box, anchor ? anchor.nextSibling || null : null);
+  }
+  async function queueDecide(btn) {
+    var id = safeCardId(btn.decisionId);
+    var desk = slugify(btn.decisionDesk || "");
+    var opt = typeof btn.decisionOpt === "string" ? btn.decisionOpt : "";
+    var j = id && desk ? cardFor(id, desk) : null;
+    var d = j ? decisionOf(j) : null;
+    if (!d || d.pick || !opt || btn.disabled) return;
+    var key = cardKey(j);
+    if (decisionBusy[key]) return;
+    decisionBusy[key] = true;
+    btn.disabled = true;
+    var out = null;
+    try {
+      out = await postJob(desk, { action: decideAction(), id: id, opt: opt });
+    } finally {
+      delete decisionBusy[key];
+      btn.disabled = false;
+    }
+    var data = (out && out.data) || {};
+    if (tapOk(out)) {
+      if (typeof data.message === "string") decisionNotes[key] = data.message;
+      await refreshCards();
+      return;
+    }
+    if (out && out.status === 409 && typeof data.error === "string") {
+      decisionNotes[key] = data.error;
+      await refreshCards();
+      return;
+    }
+    tapRefused(id, desk, out && out.status);
+  }
+
   function buildState(j) {
     var label = queueState(j);
     if (!label) return null;
@@ -1451,6 +1601,8 @@
     card.appendChild(next);
     var taps = queueState(j) === STATE_RUNNING ? null : buildControls(j);
     if (taps) card.appendChild(taps);
+    var dec = buildDecision(j);
+    if (dec) card.appendChild(dec);
     var job = buildJob(j);
     if (job) card.appendChild(job);
     if (go.getAttribute("data-queue-desk")) card.appendChild(go);
@@ -1485,6 +1637,8 @@
     if ((taps ? taps.getAttribute("data-queue-controls") : ",,") !== wantTaps) return false;
     if ((job ? job.getAttribute("data-queue-job") : "") !== jobSig(j)) return false;
     if ((idf ? idf.getAttribute("data-queue-idface") : "") !== idSig(j)) return false;
+    var decBox = decisionBoxOf(el);
+    if ((decBox ? decBox.decisionSig : "") !== decisionSig(j)) return false;
     if (window.AIAJobOutput && typeof AIAJobOutput.fresh === "function") {
       try { if (AIAJobOutput.fresh(el, j, ownsDesk(cardDesk(j))) === false) return false; } catch (e) {}
     }
@@ -1544,6 +1698,7 @@
       else if (n.tagName === "H3") sayWords(n, cardTitleSay(j));
       else if (n.getAttribute && n.getAttribute("data-queue-next") === "1") sayWords(n, cardNextSay(j));
     }
+    syncDecision(el, j);
     noteJobOutput(el, j);
   }
 
@@ -2001,7 +2156,7 @@
       });
       var data = await r.json().catch(function () { return {}; });
       if (!r.ok || !data || !Array.isArray(data.jobs)) { if (mine) mine.failed = true; return []; }
-      return data.jobs.map(function (j) { return mapCard(j, desk); });
+      return data.jobs.map(function (j) { return keepDecision(mapCard(j, desk), j); });
     } catch (e) {
       if (mine) mine.failed = true;
       return [];
@@ -2062,7 +2217,7 @@
       var all = await readAllDesks();
       if (gen !== loadGen) return;
       if (all) {
-        next = all.map(function (j) { return mapCard(j, null); });
+        next = all.map(function (j) { return keepDecision(mapCard(j, null), j); });
       } else {
         // No desk list to fall back on: a failed all-desks read is an error, not an empty Queue.
         if (!desks.length && (me.allFailed || mineFailed)) me.failed = true;
@@ -2077,7 +2232,7 @@
       var listedRows = await readListedDesks(wanted);
       if (gen !== loadGen) return;
       if (listedRows) {
-        next = listedRows.map(function (j) { return mapCard(j, null); });
+        next = listedRows.map(function (j) { return keepDecision(mapCard(j, null), j); });
       } else {
         // The list read was refused: read each desk still on the account list; a missing desk is a failed read.
         for (var q = 0; q < wanted.length; q++) {
@@ -2265,6 +2420,8 @@
       if (stopBtn) { queueStopAsk(stopBtn, "data-queue-stop"); return; }
       var killBtn = e.target && e.target.closest ? e.target.closest("[data-queue-kill]") : null;
       if (killBtn) { queueStopAsk(killBtn, "data-queue-kill"); return; }
+      var decBtn = e.target && e.target.closest ? e.target.closest("button") : null;
+      if (decBtn && typeof decBtn.decisionOpt === "string") { queueDecide(decBtn); return; }
       var btn = e.target && e.target.closest ? e.target.closest("[data-queue-desk]") : null;
       if (!btn) return;
       selectDesk(btn.getAttribute("data-queue-desk") || "");
