@@ -427,6 +427,48 @@ function listingOf(id, opts) {
   return out;
 }
 
+// A private Pack (not public/listed) is only downloaded by someone signed in on its owning desk.
+// The desk slug (x-workspace, ?workspace, body) is not proof: personOf must find an open seat
+// on that same desk through X-Pin, X-Session or the aia_session cookie.
+function storedCreatorPack(row) {
+  if (!row || !row.id || row.official || row.wanted) return null;
+  return ensurePacks().find(function (p) { return p && p.id === row.id && p.workspace === row.workspace; }) || null;
+}
+
+function packIsPublic(p) {
+  if (!p || !p.id) return false;
+  if (p.official || p.wanted || p.type === "cosmetic") return true;
+  const st = String(p.status || "draft").toLowerCase();
+  const vis = String(p.visibility || st).toLowerCase();
+  if (vis === "private" || st === "private" || st === "draft") return false;
+  return st === "listed" || st === "published" || st === "submitted";
+}
+
+function signedInOnDesk(req, workspace) {
+  if (!workspace) return false;
+  const found = personOf(req, workspace);
+  return !!(found && found.workspace && found.person && found.workspace.slug === workspace);
+}
+
+function privateDownloadDenied(req, row) {
+  const stored = storedCreatorPack(row);
+  if (!stored || packIsPublic(stored)) return false;
+  return !signedInOnDesk(req, stored.workspace);
+}
+
+// A desk slug sent only in the body (or ?desk=) never selects a desk for downloads, so the
+// private Pack is not found (404). When that slug names the Pack's own desk and the caller is
+// not signed in there, answer the same 403 as a slug in the header.
+function slugOnlyPrivateMiss(req, body, key) {
+  const src = body || {};
+  const q = req.query || {};
+  const raw = src.workspace || src.desk || src.slug || q.desk || "";
+  const ws = String(raw || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+  if (!ws || !key) return false;
+  const row = findPack(key, { mine: true, workspace: ws });
+  return privateDownloadDenied(req, row);
+}
+
 function namedWorkspace(req) {
   const raw = req.headers["x-workspace"] || (req.query && req.query.workspace);
   if (raw == null || !String(raw).trim()) return "";
@@ -811,7 +853,13 @@ async function packHandler(req, res) {
     if (q.download || q.file || q.dl === "1") {
       const listing = listingOf(q.download || q.file || q.id || q.pack, { mine: !!(mine || workspace), workspace: workspace, account: acc })
         || listingOf(q.download || q.file || q.id || q.pack, { mine: false, account: acc });
-      if (!listing) return res.status(404).json({ ok: false, error: "No pack by that .aia name." });
+      if (!listing) {
+        if (slugOnlyPrivateMiss(req, null, q.download || q.file || q.id || q.pack)) return res.status(403).json({ ok: false, error: "Sign in on this desk to download this Pack." });
+        return res.status(404).json({ ok: false, error: "No pack by that .aia name." });
+      }
+      const dlRow = findPack(q.download || q.file || q.id || q.pack, { mine: !!(mine || workspace), workspace: workspace })
+        || findPack(q.download || q.file || q.id || q.pack, { mine: false });
+      if (privateDownloadDenied(req, dlRow)) return res.status(403).json({ ok: false, error: "Sign in on this desk to download this Pack." });
       return sendPackFile(res, listing);
     }
     if (q.id || q.pack) {
@@ -1022,7 +1070,11 @@ async function packHandler(req, res) {
       const made = normalizeCreatorPack(body, workspace || "desk", null);
       if (made.ok) row = made.pack;
     }
-    if (!row) return res.status(404).json({ ok: false, error: "No pack by that .aia name." });
+    if (!row) {
+      if (slugOnlyPrivateMiss(req, body, body.id || body.pack || body.name || body.aia || body.file)) return res.status(403).json({ ok: false, error: "Sign in on this desk to download this Pack." });
+      return res.status(404).json({ ok: false, error: "No pack by that .aia name." });
+    }
+    if (privateDownloadDenied(req, row)) return res.status(403).json({ ok: false, error: "Sign in on this desk to download this Pack." });
     return sendPackFile(res, listingOf(row.id, { mine: true, workspace: workspace, account: acc }) || publicPack(row, acc) || row);
   }
   if (action === "install-aia" || action === "import-pack" || action === "install-file") {
