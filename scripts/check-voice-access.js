@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 "use strict";
 require("./_env-guard");
-// Siri / Voice shortcuts, Slice A: read-only voice door + key check.
+// Siri / Voice shortcuts, Slice A (read-only voice door + key check) and Slice B (add a Drop by voice).
+// Slice B: "add a drop ..." / "drop ..." / "add drop ..." makes exactly one waiting card on the key's own desk.
 // POST /api/auth?via=voice with JSON { text } and the voice key only in "Authorization: Bearer".
 // On main 7001e579 there is no voice door, so this check fails there. Temp store and fake keys only.
 // Usage: node scripts/check-voice-access.js
@@ -239,7 +240,7 @@ async function behavior() {
     const r = await voice({ key: K.owner, text: t });
     check("refuse", r.statusCode === 200 && say(r) === L13, "\"" + t + "\": line 13: " + brief(r));
   }
-  for (const t of ["add a drop buy milk", "tell me a joke", "", "find Dana"]) {
+  for (const t of ["tell me a joke", "", "find Dana", "dropbox is full"]) {
     const r = await voice({ key: K.owner, text: t });
     check("unknown", r.statusCode === 200 && say(r) === L14, "unknown \"" + t + "\": line 14: " + brief(r));
   }
@@ -276,12 +277,147 @@ async function behavior() {
   const rLater = await voice({ key: K.rate, text: "how many" });
   check("rate", rLater.statusCode === 200, "rate limit: after 10 minutes the key is answered again: " + brief(rLater));
 
-  // ---- No mutations beyond the key rows ----
+  // ---- No mutations beyond the key rows (read-only calls only; Slice B Drops are checked below) ----
   check("nomut", snapshot() === before, "no change to cards, desks, money, sessions, audit or inbox");
   const disk = fs.existsSync(store) ? fs.readFileSync(store, "utf8") : "";
   const secrets = Object.keys(K).map(function (k) { return K[k]; });
   check("nostore", disk.length > 0 && secrets.filter(function (k) { return k !== K.plain; }).every(function (k) { return disk.indexOf(k) < 0; }) && disk.indexOf(hashPin("voice|" + K.owner)) >= 0, "store keeps only the hash hashPin(\"voice|\" + key), never the key");
   check("nolog", secrets.every(function (k) { return logged.every(function (l) { return l.indexOf(k) < 0; }); }) && logged.every(function (l) { return l.indexOf(hashPin("voice|" + K.owner)) < 0; }), "the key and its hash are never logged");
+
+  // ---- Slice B: add a Drop by voice ----
+  const L12 = function (title) { return "Added to your queue: " + title + ". You still tap Yes or Stop."; };
+  K.drop = "vk_drop_alpha_0123456789abcdef01";
+  K.dropcap = "vk_dropcap_alpha_0123456789abcde";
+  K.inactive = "vk_inactive_alpha_0123456789abcd";
+  K.nostatus = "vk_nostatus_alpha_0123456789abcd";
+  accA.voiceKeys.push(
+    keyRow("k_drop", K.drop, "voice-alpha", "p_helper"),
+    keyRow("k_dropcap", K.dropcap, "voice-alpha", "p_owner"),
+    keyRow("k_inactive", K.inactive, "voice-alpha", "p_inactive"),
+    keyRow("k_nostatus", K.nostatus, "voice-alpha", "p_nostatus")
+  );
+  alpha.people.push({ id: "p_inactive", name: "Ivy Inactive", role: "helper", kind: "helper", status: "inactive" });
+  alpha.people.push({ id: "p_nostatus", name: "Ned Legacy", role: "helper", kind: "helper" });
+  await save();
+  function ids() { return new Set(mem.jobs.map(function (j) { return j.id; })); }
+  function newJobs(before) { return mem.jobs.filter(function (j) { return !before.has(j.id); }); }
+  function moneySnap() {
+    const out = {};
+    Object.keys(mem).forEach(function (k) { if (/money|collect|pay|charge|ledger|invoice|wallet|payout|sale|order/i.test(k)) out[k] = mem[k]; });
+    return JSON.stringify(out);
+  }
+  function openWaiting(j) { return j && ["waiting", "held", "exception"].indexOf(String(j.status)) >= 0; }
+  const moneyBefore = moneySnap();
+
+  // Probe cleanup 1: seat status allowlist.
+  const inact = await voice({ key: K.inactive, text: "how many" });
+  check("seatstatus", denied(inact), "key whose seat has unknown status inactive: 401 line 15: " + brief(inact));
+  const inactDrop = await voice({ key: K.inactive, text: "add a drop buy milk" });
+  check("seatstatus", denied(inactDrop), "inactive seat key cannot add a Drop: 401 line 15: " + brief(inactDrop));
+  const nost = await voice({ key: K.nostatus, text: "how many" });
+  check("seatstatus", nost.statusCode === 200, "seat with no status (legacy open seat) still works: " + brief(nost));
+
+  // Probe cleanup 2: lastUsedAt not bumped on 429 (30 calls / 10 min).
+  const rateRow = keyOf("k_rate");
+  rateRow.calls = [];
+  for (let i = 0; i < 30; i++) rateRow.calls.push(Date.now());
+  rateRow.lastUsedAt = "2020-01-01T00:00:00.000Z";
+  await save();
+  const r429 = await voice({ key: K.rate, text: "how many" });
+  check("lastused429", r429.statusCode === 429 && say(r429) === L16 && rateRow.lastUsedAt === "2020-01-01T00:00:00.000Z", "30/10-min cap: 429 line 16 and lastUsedAt not bumped (" + rateRow.lastUsedAt + "): " + brief(r429));
+  const r429d = await voice({ key: K.rate, text: "add a drop should not land" });
+  check("lastused429", r429d.statusCode === 429 && rateRow.lastUsedAt === "2020-01-01T00:00:00.000Z", "30/10-min cap on a Drop: 429 and lastUsedAt not bumped: " + brief(r429d));
+  check("dropcap", !mem.jobs.some(function (j) { return String(j.notes || "") === "should not land"; }), "30/10-min cap on a Drop creates no card");
+  rateRow.calls = [];
+
+  // One-card Drop creation.
+  const dropCases = [
+    ["add a drop buy oat milk", "buy oat milk"],
+    ["Drop call the plumber", "call the plumber"],
+    ["ADD DROP water the plants", "water the plants"],
+    ["Add a drop: renew the permit", "renew the permit"],
+    ["drop, pick up the mail", "pick up the mail"],
+    ["  add a drop - book the dentist  ", "book the dentist"]
+  ];
+  for (const c of dropCases) {
+    const b = ids();
+    const r = await voice({ key: K.drop, text: c[0] });
+    const made = newJobs(b);
+    const j = made[0];
+    check("drop", r.statusCode === 200 && r.body && r.body.ok === true && say(r) === L12(c[1]) && made.length === 1, "\"" + c[0] + "\": one card, line 12: " + brief(r) + " made=" + made.length);
+    check("dropwait", made.length === 1 && j.workspace === "voice-alpha" && openWaiting(j) && j.waitingOn === "person" && j.charged === false && !j.faceStamp, "\"" + c[0] + "\": card on the key's desk, waiting on a person, not charged, no face: " + JSON.stringify(j && { ws: j.workspace, st: j.status, wo: j.waitingOn, ch: j.charged }));
+    check("dropwho", made.length === 1 && j.whoTappedId === "p_helper" && !j.assigneeId, "\"" + c[0] + "\": who tapped is the key's own seat: " + JSON.stringify(j && { who: j.whoTapped, id: j.whoTappedId, a: j.assigneeId }));
+  }
+  // Fan-out: a dictated list still makes exactly one card.
+  for (const t of ["add a drop buy milk\ncall Sam\nfix roof", "drop eggs, bread, butter", "add a drop\n- one\n- two\n- three"]) {
+    const b = ids();
+    const r = await voice({ key: K.drop, text: t });
+    const made = newJobs(b);
+    check("dropfan", r.statusCode === 200 && made.length === 1 && !made[0].parentId && !(made[0].custom && made[0].custom.dropTotal), "list \"" + t.replace(/\n/g, "\\n") + "\" makes exactly one card: made=" + made.length + " " + brief(r));
+  }
+
+  // Body / headers cannot set desk, seat, status, amount or who tapped.
+  {
+    const b = ids();
+    const r = await voice({ key: K.drop, headers: { "x-workspace": "voice-beta" }, body: {
+      text: "add a drop check the roof", workspace: "voice-beta", desk: "voice-beta", slug: "voice-beta",
+      personId: "p_owner", seat: "p_owner", assignee: "Olive Owner", assigneeId: "p_owner", handTo: "Olive Owner",
+      status: "shipped", amount: 777, ask: 777, charged: true, whoTapped: "Olive Owner", whoTappedId: "p_owner",
+      title: "BODY-TITLE", notes: "BODY-NOTES", kind: "list", face: "x", custom: { face: { what: "x" } }
+    } });
+    const made = newJobs(b);
+    const j = made[0] || {};
+    check("dropbody", r.statusCode === 200 && made.length === 1 && j.workspace === "voice-alpha", "body/header naming another desk is ignored: card on the key's desk: " + JSON.stringify({ n: made.length, ws: j.workspace }));
+    check("dropbody", made.length === 1 && j.whoTappedId === "p_helper" && String(j.assigneeId || "") !== "p_owner" && String(j.assignee || "") !== "Olive Owner", "body naming another seat / assignee / who tapped is ignored: " + JSON.stringify({ who: j.whoTapped, id: j.whoTappedId, a: j.assignee, aid: j.assigneeId }));
+    check("dropbody", made.length === 1 && openWaiting(j) && j.status !== "shipped", "body status shipped is ignored: " + j.status);
+    check("dropbody", made.length === 1 && j.amount == null && j.ask == null && j.charged === false, "body amount/ask/charged ignored: " + JSON.stringify({ amount: j.amount, ask: j.ask, charged: j.charged }));
+    check("dropbody", made.length === 1 && String(j.title).indexOf("BODY") < 0 && String(j.notes).indexOf("BODY") < 0 && !j.faceStamp && !(j.custom && j.custom.face && j.custom.face.what === "x"), "body title/notes/face ignored; card text is the dictated text: " + JSON.stringify({ t: j.title, n: j.notes }));
+  }
+
+  // Money words in dictated text: one normal waiting card, no money row (Collect HOLD).
+  for (const t of ["add a drop charge $500 to the client", "drop invoice $250 and mark paid", "add drop sold 3 items for 90 dollars, collect payment"]) {
+    const b = ids();
+    const mb = moneySnap();
+    const r = await voice({ key: K.drop, text: t });
+    const made = newJobs(b);
+    const j = made[0] || {};
+    check("dropmoney", r.statusCode === 200 && made.length === 1 && openWaiting(j) && j.amount == null && j.ask == null && j.charged === false && moneySnap() === mb, "\"" + t + "\": one waiting card, no amount, no charge, no money row: " + JSON.stringify({ n: made.length, st: j.status, amount: j.amount, ask: j.ask, ch: j.charged, money: moneySnap() === mb }));
+  }
+  check("dropmoney", moneySnap() === moneyBefore, "no money/collect rows written by any voice Drop");
+
+  // Empty drop text: line 14, no card, not counted toward the 20/day cap.
+  for (const t of ["add a drop", "drop", "add drop   ", "Add a drop:", "drop,", "DROP!"]) {
+    const b = ids();
+    const dBefore = JSON.stringify(keyOf("k_drop").drops || []);
+    const r = await voice({ key: K.drop, text: t });
+    check("dropempty", r.statusCode === 200 && say(r) === L14 && newJobs(b).length === 0 && JSON.stringify(keyOf("k_drop").drops || []) === dBefore, "empty drop \"" + t + "\": line 14, no card, not counted: " + brief(r) + " made=" + newJobs(b).length);
+  }
+
+  // 20 Drops a day per voice key.
+  {
+    const capRow = keyOf("k_dropcap");
+    let okAll = true, why = "";
+    for (let i = 1; i <= 20; i++) {
+      const b = ids();
+      const r = await voice({ key: K.dropcap, text: "add a drop cap item " + i });
+      if (r.statusCode !== 200 || newJobs(b).length !== 1) { okAll = false; why = "drop " + i + ": " + brief(r); break; }
+    }
+    check("dropcap", okAll, "20 Drops in a day: each makes one card " + why);
+    capRow.lastUsedAt = "2020-01-01T00:00:00.000Z";
+    await save();
+    const b21 = ids();
+    const r21 = await voice({ key: K.dropcap, text: "add a drop cap item 21" });
+    check("dropcap", r21.statusCode === 429 && r21.body && r21.body.ok === false && say(r21) === L16 && newJobs(b21).length === 0, "21st Drop in a day: 429 line 16, no card: " + brief(r21) + " made=" + newJobs(b21).length);
+    check("lastused429", r21.statusCode === 429 && capRow.lastUsedAt === "2020-01-01T00:00:00.000Z", "20/day Drop cap: lastUsedAt not bumped (" + capRow.lastUsedAt + ")");
+    const rd = await voice({ key: K.dropcap, text: "how many" });
+    check("dropcap", rd.statusCode === 200, "Drop cap only limits Drops: a read on the same key is still answered: " + brief(rd));
+    const otherKey = await voice({ key: K.owner, text: "add a drop other key item" });
+    check("dropcap", otherKey.statusCode === 200, "Drop cap is per key: another key can still Drop: " + brief(otherKey));
+    capRow.drops = (capRow.drops || []).map(function (t) { return t - 25 * 60 * 60 * 1000; });
+    const bLater = ids();
+    const rLater = await voice({ key: K.dropcap, text: "add a drop after a day" });
+    check("dropcap", rLater.statusCode === 200 && newJobs(bLater).length === 1, "Drop cap: after 24 hours the key can Drop again: " + brief(rLater));
+  }
 
   // ---- A voice key never acts as a session ----
   async function jobsGet(headers) {
@@ -332,7 +468,7 @@ const MUTS = [
   { name: "desk scope dropped (cards from every desk)", groups: ["count", "desk", "empty"], from: "    if (!j || j.workspace !== ws.slug) return false;", to: "    if (!j) return false;" },
   { name: "seat scope dropped (other seats' cards read)", groups: ["count", "seat"], from: "    if (owner) return j.waitingOn !== \"info\";", to: "    if (true) return j.waitingOn !== \"info\";" },
   { name: "yes/stop/kill refusal dropped", groups: ["refuse"], from: "  if (/\\b(yes|stop|kill)\\b/.test(t)) return \"refuse\";", to: "" },
-  { name: "rate limit removed", groups: ["rate"], from: "  if (recent.length >= VOICE_RATE_MAX) {", to: "  if (false) {" },
+  { name: "rate limit removed", groups: ["dropcap", "lastused429", "rate"], from: "  if (recent.length >= VOICE_RATE_MAX) {", to: "  if (false) {" },
   { name: "job output and amount spoken", groups: ["leak", "next", "sender"], from: "  if (sender) say += \" From \" + sender + \".\";", to: "  if (sender) say += \" From \" + sender + \".\";\n  if (job.output) say += \" \" + job.output;\n  if (job.amount) say += \" $\" + job.amount;" },
   { name: "thread replies spoken", groups: ["leak", "next", "trim"], from: "  const notes = voiceClip(card.notes || card.tell || \"\", VOICE_NOTES_MAX);", to: "  const notes = voiceClip((Array.isArray(job.thread) ? job.thread.map(function (q) { return q && q.text; }).join(\" \") + \" \" : \"\") + (card.notes || card.tell || \"\"), VOICE_NOTES_MAX);" },
   { name: "notes not cut (line 17 spoken in full)", groups: ["next", "trim"], from: "  const notes = voiceClip(card.notes || card.tell || \"\", VOICE_NOTES_MAX);", to: "  const notes = voicePlain(card.notes || card.tell || \"\");" },
@@ -340,12 +476,25 @@ const MUTS = [
   { name: "wrong wording on line 9", groups: ["desk", "next", "seat"], from: "\". Open AIA to tap Yes or Stop.\";", to: "\". Open AIA to tap Yes.\";" },
   { name: "count uses plural for 1 card", groups: ["count"], from: "n === 1 ? \"1 card needs you.\" : n + \" cards need you.\"", to: "n + \" cards need you.\"" },
   { name: "empty queue gets line 14 instead of line 10", groups: ["empty"], from: "  if (!cards.length) return res.status(200).json({ ok: true, say: VOICE_SAY.none });", to: "  if (!cards.length) return res.status(200).json({ ok: true, say: VOICE_SAY.unknown });" },
-  { name: "unknown intent gets line 13", groups: ["unknown"], from: "  unknown: \"I can read your next card, tell you how many are waiting, or add a drop.\",", to: "  unknown: \"Open AIA to tap Yes, Stop or Kill.\"," },
-  { name: "bad key gets a different message than line 15", groups: ["auth", "nopass", "plain", "revoked", "urlkey"], from: "  badKey: \"Your voice key isn't working. Make a new one on your account.\",", to: "  badKey: \"Bad key.\"," },
-  { name: "lastUsedAt not updated", groups: ["lastused"], from: "  row.lastUsedAt = new Date(now).toISOString();", to: "" },
+  { name: "unknown intent gets line 13", groups: ["dropempty", "unknown"], from: "  unknown: \"I can read your next card, tell you how many are waiting, or add a drop.\",", to: "  unknown: \"Open AIA to tap Yes, Stop or Kill.\"," },
+  { name: "bad key gets a different message than line 15", groups: ["auth", "nopass", "plain", "revoked", "seatstatus", "urlkey"], from: "  badKey: \"Your voice key isn't working. Make a new one on your account.\",", to: "  badKey: \"Bad key.\"," },
+  { name: "lastUsedAt not updated", groups: ["lastused"], from: "  row.lastUsedAt = new Date(now).toISOString();\n  await save();\n\n  const intent = voiceIntent(body.text);", to: "  await save();\n\n  const intent = voiceIntent(body.text);" },
   { name: "key expires on its own after a set time", groups: ["expiry"], from: "  if (row.revokedAt) return bad();", to: "  if (row.revokedAt) return bad();\n  if (Date.parse(row.createdAt) < Date.now() - 365 * 86400000) return bad();" },
   { name: "voice call changes a card", groups: ["nomut"], from: "  const intent = voiceIntent(body.text);", to: "  const intent = voiceIntent(body.text);\n  if (intent === \"refuse\" && mem.jobs[4]) mem.jobs[4].status = \"shipped\";" },
-  { name: "voice door missing (route line removed)", groups: ["auth", "count", "desk", "door", "empty", "expiry", "lastused", "leak", "next", "nopass", "plain", "rate", "refuse", "revoked", "seat", "sender", "trim", "unknown", "urlkey"], from: "  if (wantsVoice(req)) return voice(req, res);\n", to: "" }
+  { name: "Drop fans out a dictated list into many cards", groups: ["dropfan"], from: "  const job = fields.makeCapturedJob(ws.slug, ws, capBody, actor);\n", to: "  const fan = fields.makeFanOutJobs(ws.slug, ws, capBody, actor);\n  const job = fan[0];\n  fan.slice(1).forEach((x) => mem.jobs.unshift(x));\n" },
+  { name: "Drop sets a non-waiting status (shipped)", groups: ["dropbody", "dropmoney", "dropwait"], from: "  if (job.status !== \"waiting\" && job.status !== \"held\" && job.status !== \"exception\") job.status = \"waiting\";\n  job.charged = false;\n  return job;", to: "  job.status = \"shipped\";\n  job.charged = false;\n  return job;" },
+  { name: "body desk/workspace override accepted", groups: ["dropbody"], from: "    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);", to: "    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);\n    if (body.workspace) card.workspace = String(body.workspace);" },
+  { name: "body seat/assignee/who tapped override accepted", groups: ["dropbody"], from: "    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);", to: "    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);\n    if (body.whoTappedId) { card.whoTappedId = String(body.whoTappedId); card.whoTapped = String(body.whoTapped || \"\"); }\n    if (body.assigneeId) { card.assigneeId = String(body.assigneeId); card.assignee = String(body.assignee || \"\"); }" },
+  { name: "body status override accepted", groups: ["dropbody"], from: "    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);", to: "    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);\n    if (body.status) card.status = String(body.status);" },
+  { name: "body amount override accepted", groups: ["dropbody"], from: "    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);", to: "    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);\n    if (body.amount != null) card.amount = Number(body.amount);" },
+  { name: "20/day Drop cap removed", groups: ["dropcap", "lastused429"], from: "    if (drops.length >= VOICE_DROP_MAX) {", to: "    if (false) {" },
+  { name: "empty drop creates a card", groups: ["dropempty"], from: "    if (!dropText) {\n      // Nothing after the phrase: line 14, no card, not counted as a Drop.\n      row.lastUsedAt = new Date(now).toISOString();\n      await save();\n      return res.status(200).json({ ok: true, say: VOICE_SAY.unknown });\n    }", to: "" },
+  { name: "wrong wording on line 12", groups: ["drop"], from: "\". You still tap Yes or Stop.\" });", to: "\".\" });" },
+  { name: "seat status denylist (unknown status inactive accepted)", groups: ["seatstatus"], from: "  if (VOICE_SEAT_OPEN.indexOf(String(seat.status == null ? \"\" : seat.status).trim().toLowerCase()) < 0) return null;", to: "  if (seat.status === \"pending\" || seat.status === \"denied\" || seat.status === \"removed\") return null;" },
+  { name: "lastUsedAt bumped on 429 (30/10-min cap)", groups: ["lastused429"], from: "    // Over the cap: 429, and lastUsedAt is not bumped.\n", to: "    // Over the cap: 429, and lastUsedAt is not bumped.\n    row.lastUsedAt = new Date(now).toISOString();\n" },
+  { name: "lastUsedAt bumped on 429 (20/day Drop cap)", groups: ["lastused429"], from: "      row.drops = drops;\n      await save();\n      return res.status(429)", to: "      row.drops = drops;\n      row.lastUsedAt = new Date(now).toISOString();\n      await save();\n      return res.status(429)" },
+  { name: "money words in a Drop set the card amount", groups: ["dropmoney"], from: "  fields.holdCapturedJob(job);\n  job.amount = null;", to: "  fields.holdCapturedJob(job);\n  { const mm = String(text).match(/\\$\\s*(\\d+)/); if (mm) job.amount = Number(mm[1]); }\n  if (job.amount == null) job.amount = null;" },
+  { name: "voice door missing (route line removed)", groups: ["auth", "count", "desk", "door", "drop", "dropbody", "dropcap", "dropempty", "dropfan", "dropmoney", "dropwait", "dropwho", "empty", "expiry", "lastused", "lastused429", "leak", "next", "nopass", "plain", "rate", "refuse", "revoked", "seat", "seatstatus", "sender", "trim", "unknown", "urlkey"], from: "  if (wantsVoice(req)) return voice(req, res);\n", to: "" }
 ];
 
 function applyMutant(dir, m) {

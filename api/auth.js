@@ -112,11 +112,12 @@ function wantsTerminals(req) {
     || /\/api\/terminals\/?$/.test(path) || /\/api\/terminals\/?$/.test(invoke);
 }
 
-// ---- Siri / Voice shortcuts, Slice A: read-only voice door + key check ----
+// ---- Siri / Voice shortcuts: voice door + key check (Slice A read-only, Slice B add a Drop) ----
 // POST /api/auth?via=voice, JSON { "text": "..." }, key only in "Authorization: Bearer <voice key>".
 // Keys are stored hashed, hashPin("voice|" + key), on the account row as acc.voiceKeys.
 // A voice key never acts as a session: personOf/deskSeat never read it, and this door never
-// signs anyone in. Slice A answers next card and count only; nothing else changes.
+// signs anyone in. Slice A answers next card and count; Slice B adds exactly one waiting card
+// (a Drop) on the key's own desk. Nothing is ever shipped, sent, charged or approved by voice.
 const VOICE_SAY = {
   none: "Nothing needs you right now.",
   refuse: "Open AIA to tap Yes, Stop or Kill.",
@@ -124,6 +125,10 @@ const VOICE_SAY = {
   badKey: "Your voice key isn't working. Make a new one on your account.",
   tooMany: "Too many tries. Wait a few minutes."
 };
+const VOICE_DROP_MAX = 20;
+const VOICE_DROP_WINDOW_MS = 24 * 60 * 60 * 1000;
+// Seats that may use a voice key: approved (the normal open seat), active, or no status (legacy open seat).
+const VOICE_SEAT_OPEN = ["", "approved", "active"];
 const VOICE_RATE_MAX = 30;
 const VOICE_RATE_WINDOW_MS = 10 * 60 * 1000;
 const VOICE_NOTES_MAX = 300;
@@ -184,7 +189,8 @@ function voiceSeatOf(row, personId) {
   if (!ws) return null;
   ensurePeople(ws);
   const seat = (ws.people || []).find((p) => p && p.id === personId) || null;
-  if (!seat || seat.status === "pending" || seat.status === "denied" || seat.status === "removed") return null;
+  if (!seat) return null;
+  if (VOICE_SEAT_OPEN.indexOf(String(seat.status == null ? "" : seat.status).trim().toLowerCase()) < 0) return null;
   return { ws: ws, seat: seat };
 }
 
@@ -240,6 +246,60 @@ function voiceNextSay(job, seat, ws) {
   return say;
 }
 
+// Slice B: "add a drop ...", "add drop ...", "drop ..." (case-insensitive, leading punctuation ignored).
+// Returns null when the text is not a drop, else the dictated text after the phrase ("" when empty).
+function voiceDropText(text) {
+  const raw = String(text == null ? "" : text).trim().replace(/^[\s"'.,:;!?¡¿-]+/, "");
+  const m = /^(?:add\s+a\s+drop|add\s+drop|drop)(?=$|[\s:;,.!?\-–—])/i.exec(raw);
+  if (!m) return null;
+  return raw.slice(m[0].length).replace(/^[\s:;,.!?\-–—]+/, "").trim();
+}
+
+// Slice B: exactly one card, made the way a Drop is made (makeCapturedJob + qualify + holdCapturedJob),
+// on the key's own desk, credited to the key's own seat. Only the dictated text is used: nothing from
+// the request body or headers. No fan-out (makeFanOutJobs is never called), no face, no model draft.
+function voiceCaptureDrop(ws, seat, acc, text) {
+  const fields = require("./_fields");
+  const talk = require("./_talk");
+  const actor = talk.actorForDrop(seat, acc, {});
+  const capBody = { notes: text, tell: text, from: "drop", whoTapped: seat.name || "desk" };
+  const job = fields.makeCapturedJob(ws.slug, ws, capBody, actor);
+  // Two voice Drops in the same millisecond must not share an id.
+  job.id = "job_" + Date.now().toString(36) + crypto.randomBytes(3).toString("hex");
+  job.workspace = ws.slug;
+  job.whoTapped = seat.name || "desk";
+  job.whoTappedId = seat.id ? String(seat.id) : "";
+  delete job.assignee;
+  delete job.assigneeId;
+  // Collect HOLD: a voice Drop never carries an amount or a charge.
+  job.amount = null;
+  job.ask = null;
+  job.charged = false;
+  qualifyJob(job, ws);
+  require("./_handoff").applyDeskAiDraft(job, ws, "qualify");
+  fields.holdCapturedJob(job);
+  job.amount = null;
+  job.ask = null;
+  job.charged = false;
+  if (job.status !== "waiting" && job.status !== "held" && job.status !== "exception") job.status = "waiting";
+  if (!job.waitingOn) job.waitingOn = "person";
+  delete job.faceStamp;
+  const tell = String(job.tell || "").trim();
+  if (tell && !(job.thread || []).some((t) => t && t.kind === "tell" && String(t.text || "").trim() === tell)) {
+    fields.addTalk(job, job.whoTapped || "drop", tell, "tell", actor);
+  }
+  if (job.notes && String(job.notes).trim() !== tell) fields.addTalk(job, job.from || "capture", job.notes, "note", actor);
+  fields.addTalk(job, "desk", job.why || "In the queue.", "rec", talk.aiActor("desk"));
+  mem.jobs.unshift(job);
+  if (!Array.isArray(mem.inbox)) mem.inbox = [];
+  mem.inbox.unshift({ id: "in_" + Date.now().toString(36), workspace: ws.slug, text: job.title, from: job.from, at: Date.now() });
+  log("Capture", job.title, "Waiting", ws.slug);
+  require("./_engine").runWorkspace(mem.jobs.filter((j) => j.workspace === ws.slug), Date.now(), ws);
+  if (job.status !== "waiting" && job.status !== "held" && job.status !== "exception") job.status = "waiting";
+  job.charged = false;
+  return job;
+}
+
 function voiceIntent(text) {
   const t = voicePlain(text).toLowerCase().replace(/[^a-z0-9' ]+/g, " ").replace(/\s+/g, " ").trim();
   if (/\b(yes|stop|kill)\b/.test(t)) return "refuse";
@@ -271,14 +331,40 @@ async function voice(req, res) {
   // Per-key rate limit and last-used time: the only writes this door makes.
   const now = Date.now();
   const recent = (Array.isArray(row.calls) ? row.calls : []).map(Number).filter((t) => t > now - VOICE_RATE_WINDOW_MS);
-  row.lastUsedAt = new Date(now).toISOString();
   if (recent.length >= VOICE_RATE_MAX) {
+    // Over the cap: 429, and lastUsedAt is not bumped.
     row.calls = recent;
     await save();
     return res.status(429).json({ ok: false, say: VOICE_SAY.tooMany });
   }
   recent.push(now);
   row.calls = recent;
+
+  // Slice B: add a Drop. Desk and seat come only from the verified voice key.
+  const dropText = voiceDropText(body.text);
+  if (dropText !== null) {
+    if (!dropText) {
+      // Nothing after the phrase: line 14, no card, not counted as a Drop.
+      row.lastUsedAt = new Date(now).toISOString();
+      await save();
+      return res.status(200).json({ ok: true, say: VOICE_SAY.unknown });
+    }
+    const drops = (Array.isArray(row.drops) ? row.drops : []).map(Number).filter((t) => t > now - VOICE_DROP_WINDOW_MS);
+    if (drops.length >= VOICE_DROP_MAX) {
+      row.drops = drops;
+      await save();
+      return res.status(429).json({ ok: false, say: VOICE_SAY.tooMany });
+    }
+    const card = voiceCaptureDrop(seatFound.ws, seatFound.seat, acc, dropText);
+    drops.push(now);
+    row.drops = drops;
+    row.lastUsedAt = new Date(now).toISOString();
+    await save();
+    const title = voiceClip(card.title || dropText, 160);
+    return res.status(200).json({ ok: true, say: "Added to your queue: " + title + ". You still tap Yes or Stop." });
+  }
+
+  row.lastUsedAt = new Date(now).toISOString();
   await save();
 
   const intent = voiceIntent(body.text);
