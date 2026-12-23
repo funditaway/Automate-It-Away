@@ -275,7 +275,7 @@ function createLedger(opts, seed) {
     if (!has(accounts, body.account)) return refuse("unknown-account", null, "open the account first");
     if (body.to !== null && !has(accounts, body.to)) return refuse("unknown-account", null, "open the account first");
     if (body.approvedBy === null || !has(accounts, body.approvedBy) || accounts[body.approvedBy].kind !== "human") return refuse("approver", COPY.onlyYou, "a registered human must say Yes");
-    const owner = kind === "refund" && body.to === null ? body.approvedBy : ownerOf(kind === "refund" ? body.to : body.account);
+    const owner = ownerOf(kind === "refund" && body.to !== null ? body.to : body.account);
     if (body.approvedBy !== owner) return refuse("approver", COPY.onlyYou, "only the owner (or the sponsor of an ai, si or bot) can say Yes");
     // Artificial accounts: Fund It Away only, no cash-out, nothing off the platform.
     const artificial = ARTIFICIAL_KINDS.indexOf(accounts[body.account].kind) >= 0;

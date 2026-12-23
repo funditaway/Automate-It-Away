@@ -349,7 +349,21 @@ function behavior() {
   buy(apS, "jim", 100);
   const rsp = mv(apS, "spend", { account: "jim", cents: 10, approvedBy: "jim" });
   check("approver", codeOf(mv(apS, "refund", { reverses: rsp.entry.id, approvedBy: "bot1" })) === "approver", "an artificial account cannot approve a refund");
-  check("approver", codeOf(mv(apS, "refund", { reverses: rsp.entry.id, approvedBy: "ann" })) === "ok", "a refund of a spend with no creator needs any registered human");
+  apS.openAccount("bob");
+  const apBefore = apS.entries().length, apBal = apS.balanceOf("jim"), apEarn = apS.systemBalance("aia-earnings");
+  check("approver", codeOf(mv(apS, "refund", { reverses: rsp.entry.id, approvedBy: "bob" })) === "approver" && codeOf(mv(apS, "refund", { reverses: rsp.entry.id, approvedBy: "ann" })) === "approver" && codeOf(mv(apS, "refund", { reverses: rsp.entry.id, approvedBy: "ben" })) === "approver" && apS.entries().length === apBefore && apS.balanceOf("jim") === apBal && apS.systemBalance("aia-earnings") === apEarn && !apS.isPaused(), "an unrelated human cannot refund another account spend, and nothing moves");
+  const apSok = mv(apS, "refund", { reverses: rsp.entry.id, approvedBy: "jim" });
+  check("approver", apSok.ok === true && apSok.entry.approvedBy === "jim" && apS.balanceOf("jim") === 100 && apS.systemBalance("aia-earnings") === 0 && codeOf(mv(apS, "refund", { reverses: rsp.entry.id, approvedBy: "jim" })) === "bad-refund", "the spender own Yes refunds their spend, once");
+  const apB = fresh();
+  apB.openAccount("carol");
+  apB.openAccount("bob");
+  apB.openAccount("bot2", { kind: "bot", sponsor: "carol" });
+  mv(apB, "buy", { account: "bot2", cents: 1000, approvedBy: "carol" });
+  const bsp = mv(apB, "spend", { account: "bot2", cents: 300, approvedBy: "carol", venue: "fund-it-away" });
+  const apBBefore = apB.entries().length;
+  check("approver", bsp.ok === true && ["bob", "ann", "jim", "bot2", "ai1"].every(function (who) { return codeOf(mv(apB, "refund", { reverses: bsp.entry.id, approvedBy: who })) === "approver"; }) && apB.entries().length === apBBefore && apB.balanceOf("bot2") === 700 && apB.systemBalance("aia-earnings") === 300 && !apB.isPaused(), "an unrelated human (or the bot itself) cannot refund a bot spend without its sponsor");
+  const bref = mv(apB, "refund", { reverses: bsp.entry.id, approvedBy: "carol" });
+  check("approver", bref.ok === true && bref.entry.approvedBy === "carol" && apB.balanceOf("bot2") === 1000 && apB.systemBalance("aia-earnings") === 0 && apB.verify().ok, "the human sponsor of a bot can refund the bot spend");
   const apR = fresh();
   buy(apR, "jim", 500);
   const rsl = mv(apR, "sale", { account: "jim", to: "ben", cents: 100, approvedBy: "jim" });
@@ -561,12 +575,12 @@ const MUTS = [
   { name: "release without a hold", groups: ["holds", "fuzz"], from: "if (heldOf(body.account) < c) return refuse(\"no-hold\", null, \"not that much is on hold for this account\");\n      lines = [{ account: \"holds\", cents: -c }, { account: body.account, cents: c }];", to: "lines = [{ account: \"holds\", cents: -c }, { account: body.account, cents: c }];" },
   { name: "reverse without a hold", groups: ["holds", "fuzz"], from: "if (heldOf(body.account) < c) return refuse(\"no-hold\", null, \"not that much is on hold for this account\");\n      lines = [{ account: \"holds\", cents: -c }, { account: \"reserve\", cents: c }];", to: "lines = [{ account: \"holds\", cents: -c }, { account: \"reserve\", cents: c }];" },
   { name: "sale fee not taken from the creator", groups: ["conservation", "entry", "fuzz", "idem", "refund", "sale"], from: "{ account: body.to, cents: c - body.feeCents }", to: "{ account: body.to, cents: c }" },
+  { name: "a spend refund takes any human Yes", groups: ["approver"], from: "const owner = ownerOf(kind === \"refund\" && body.to !== null ? body.to : body.account);", to: "const owner = kind === \"refund\" && body.to === null ? body.approvedBy : ownerOf(kind === \"refund\" ? body.to : body.account);" },
   { name: "a transfer can be refunded", groups: ["refund"], from: "(refundOf.kind !== \"sale\" && refundOf.kind !== \"spend\")", to: "(refundOf.kind !== \"sale\" && refundOf.kind !== \"spend\" && refundOf.kind !== \"transfer\")" },
-  { name: "an entry can be refunded twice", groups: ["refund"], from: "if (entries.some((e) => e.reverses === refundOf.id)) return", to: "if (false) return" },
+  { name: "an entry can be refunded twice", groups: ["approver", "refund"], from: "if (entries.some((e) => e.reverses === refundOf.id)) return", to: "if (false) return" },
   { name: "refund ignores the creator's balance", groups: ["refund"], from: "if (l.cents < 0 && have < -l.cents) return poor();", to: "" },
   { name: "anyone can say Yes", groups: ["approver", "artificial", "copy"], from: "if (body.approvedBy !== owner) return refuse(", to: "if (false) return refuse(" },
-  { name: "an artificial account is its own owner", groups: ["artificial", "fuzz"], from: "const ownerOf = (id) => (ARTIFICIAL_KINDS.indexOf(accounts[id].kind) >= 0 ? accounts[id].sponsor : id);", to: "const ownerOf = (id) => id;" },
-  { name: "an artificial account may be the approver", groups: ["approver"], from: "|| accounts[body.approvedBy].kind !== \"human\") return refuse(\"approver\"", to: ") return refuse(\"approver\"" },
+  { name: "an artificial account is its own owner", groups: ["approver", "artificial", "fuzz"], from: "const ownerOf = (id) => (ARTIFICIAL_KINDS.indexOf(accounts[id].kind) >= 0 ? accounts[id].sponsor : id);", to: "const ownerOf = (id) => id;" },
   { name: "artificial accounts can cash out", groups: ["artificial", "fuzz"], from: "if (artificial && kind === \"cash-out\") return", to: "if (false) return" },
   { name: "artificial accounts can use any venue", groups: ["artificial", "fuzz"], from: "if (artificial && [\"spend\", \"transfer\", \"sale\", \"fee\"].indexOf(kind) >= 0 && body.venue !== \"fund-it-away\") return", to: "if (false) return" },
   { name: "artificial accounts can send off the platform", groups: ["artificial", "fuzz"], from: "if (body.venue === \"off-platform\") return refuse(artificial ? \"artificial-off-platform\" : \"venue-unsupported\"", to: "if (false) return refuse(artificial ? \"artificial-off-platform\" : \"venue-unsupported\"" },
