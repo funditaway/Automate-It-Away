@@ -117,7 +117,7 @@ function wantsTerminals(req) {
 // Keys are stored hashed, hashPin("voice|" + key), on the account row as acc.voiceKeys.
 // A voice key never acts as a session: personOf/deskSeat never read it, and this door never
 // signs anyone in. Slice A answers next card and count; Slice B adds exactly one waiting card
-// (a Drop) on the key's own desk. Nothing is ever shipped, sent, charged or approved by voice.
+// (a Drop) on the key's own desk. Slice H searches History on the key's own desk, read only. Nothing is ever shipped, sent, charged or approved by voice.
 const VOICE_SAY = {
   none: "Nothing needs you right now.",
   refuse: "Open AIA to tap Yes, Stop or Kill.",
@@ -300,6 +300,78 @@ function voiceCaptureDrop(ws, seat, acc, text) {
   return job;
 }
 
+// Slice H: search History by voice. Read only. The dictated words are only a substring for filterHistory.
+const VOICE_HISTORY_MAX = 5;
+const VOICE_HISTORY_TERM_MAX = 80;
+
+// History phrases, all naming History so bare "find Dana" stays line 14:
+//   "search history [for] ...", "search my history ...", "find ... in history", "look up ... in history",
+//   "find in history", "look up in history", "look in history [for] ...", "search in history ...", "history [for] ...".
+// Returns null when the text is not a History search, else { term, say }: term is the lowercased substring
+// (cut to 80), say is the same words as dictated (cut to 80) for line 20.
+function voiceHistoryText(text) {
+  const raw = String(text == null ? "" : text).trim().replace(/^[\s"'.,:;!?¡¿-]+/, "").replace(/\s+/g, " ");
+  const tail = "[\\s:;,.!?\\-\\u2013\\u2014]*";
+  const edge = /^[\s"'.,:;!?¡¿\-–—]+|[\s"'.,:;!?¡¿\-–—]+$/g;
+  let rest = null;
+  let m = /^(?:search|find|look(?:\s+up)?|look)\s+(?:for\s+)?(.+?)\s+in\s+(?:my\s+|the\s+)?history\s*[?.!]*$/i.exec(raw);
+  if (m && !/^(?:in|for|through|up)$/i.test(m[1].trim())) rest = m[1];
+  if (rest === null) {
+    m = new RegExp("^(?:(?:search|find|look(?:\\s+up)?|look)\\s+(?:in\\s+|through\\s+)?(?:my\\s+|the\\s+)?history|history)(?=$|[\\s:;,.!?\\-\\u2013\\u2014])" + tail + "(?:for(?=$|[\\s:;,.!?\\-\\u2013\\u2014])" + tail + ")?(.*)$", "i").exec(raw);
+    if (m) rest = m[1];
+  }
+  if (rest === null) return null;
+  const said = String(rest).replace(edge, "").replace(/\s+/g, " ").trim().slice(0, VOICE_HISTORY_TERM_MAX).trim();
+  return { term: said.toLowerCase(), say: said };
+}
+
+// Same plain words as the Queue card (queue-login.js plainStatus), including done and stopped cards.
+function voiceHistoryState(j) {
+  const s = String((j && j.status) || "");
+  if (s === "shipped") return "Sent";
+  if (s === "killed") return "Stopped";
+  return voiceState(j);
+}
+
+// History rows for the key's own desk only, built like POST /api/desks action history (advanced off, so no
+// audit rows), keeping only card rows (no desk-event or install rows). A seat that is not the owner keeps
+// only the cards that touch it, by the same seat filter History uses (jobTouchesSeat). Newest first.
+function voiceHistoryItems(ws, seat, term) {
+  const hist = require("./_history");
+  const jobs = (mem.jobs || []).filter((j) => j && j.workspace === ws.slug);
+  const all = hist.historyOf(ws, jobs, [], { audit: [], viewer: seat }).items;
+  let items = all.filter((it) => it && it.kind === "job" && it.slug === ws.slug);
+  if (!isOwner(seat)) {
+    const touch = require("./_fields").jobTouchesSeat;
+    items = items.filter((it) => {
+      const job = jobs.find((j) => j && j.id === it.id && j.workspace === ws.slug);
+      return !!job && touch(job, seat, ws);
+    });
+  }
+  items = hist.filterHistory(items, { q: term });
+  items.sort((a, b) => String(b.t || "").localeCompare(String(a.t || "")));
+  const mask = require("./_job-mask");
+  return items.map((it) => {
+    const job = jobs.find((j) => j && j.id === it.id && j.workspace === ws.slug) || null;
+    // Title and sender as this seat sees them on its own desk reads (other people's names masked).
+    const card = (job && mask.maskJob(job, seat, ws.people || [])) || job || {};
+    return {
+      title: voiceClip(card.title || "Card", 160),
+      state: voiceHistoryState(job),
+      sender: voiceClip(hist.whoOf(card), 80)
+    };
+  });
+}
+
+function voiceHistorySay(found, term) {
+  const n = found.length;
+  if (!n) return "Nothing in History matches " + term + ".";
+  const top = found.slice(0, VOICE_HISTORY_MAX);
+  const list = top.map((it) => it.title + ", " + it.state + (it.sender ? ", from " + it.sender : "") + ".").join(" ");
+  if (n > VOICE_HISTORY_MAX) return n + " match in History. Here are the newest 5. " + list;
+  return "Found " + n + " in History: " + list;
+}
+
 function voiceIntent(text) {
   const t = voicePlain(text).toLowerCase().replace(/[^a-z0-9' ]+/g, " ").replace(/\s+/g, " ").trim();
   if (/\b(yes|stop|kill)\b/.test(t)) return "refuse";
@@ -362,6 +434,18 @@ async function voice(req, res) {
     await save();
     const title = voiceClip(card.title || dropText, 160);
     return res.status(200).json({ ok: true, say: "Added to your queue: " + title + ". You still tap Yes or Stop." });
+  }
+
+  // Slice H: search History by voice, read only. After Drop (so "add a drop search history ..." is a Drop)
+  // and before the yes/stop/kill refusal (so "search history for yes" is a search). Desk and seat come
+  // only from the verified voice key; the body cannot name another desk or seat.
+  const histQ = voiceHistoryText(body.text);
+  if (histQ !== null) {
+    row.lastUsedAt = new Date(now).toISOString();
+    await save();
+    if (!histQ.term) return res.status(200).json({ ok: true, say: "What should I look for in History?", items: [] });
+    const found = voiceHistoryItems(seatFound.ws, seatFound.seat, histQ.term);
+    return res.status(200).json({ ok: true, say: voiceHistorySay(found, histQ.say), items: found.slice(0, VOICE_HISTORY_MAX) });
   }
 
   row.lastUsedAt = new Date(now).toISOString();
