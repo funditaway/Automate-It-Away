@@ -45,6 +45,13 @@
     #you-card[hidden]{display:none!important}
     #gate .row .edit{background:var(--card)!important;color:var(--ink)!important;border:1px solid var(--line)!important}
     #gate label .aia-tip{display:inline-flex!important;width:auto!important;min-height:0!important;padding:0 4px!important;margin:0!important;background:transparent!important;border:0!important;color:var(--teal)!important;vertical-align:middle}
+    .myb-head{display:flex;align-items:center;gap:12px}
+    .myb-head h2{margin:0}
+    .myb-coin,.myb-mark{display:block;flex:0 0 auto}
+    .myb-name{display:flex;align-items:center;gap:8px;margin:10px 0 4px;font-weight:700}
+    #myb-card{border-left:4px solid #0F4C4C}
+    #myb-card .myb-rate{margin:4px 0;font-weight:700;color:#F99D1C}
+    #myb-card .myb-off{margin:4px 0 0}
     @media (max-width:420px){.facts{grid-template-columns:1fr}}
   </style>
 </head>
@@ -155,6 +162,15 @@
         <p class="meta" id="mfa-hint">Authenticator is off for now.</p>
       </div>
     </div>
+    <section class="card" id="myb-card" aria-labelledby="myb-title">
+      <div class="myb-head">
+        <img class="myb-coin" src="img/myb-icon-128.png" width="48" height="48" alt="" decoding="async">
+        <h2 id="myb-title">Your MYB</h2>
+      </div>
+      <p class="myb-name"><img class="myb-mark" src="img/myb-mark.svg" width="20" height="20" alt="" decoding="async">Mind Your Business</p>
+      <p class="myb-rate">1 MYB = $1. Always.</p>
+      <p class="meta myb-off">MYB is not on yet. Nothing is charged.</p>
+    </section>
     <section id="acct-security" aria-label="Sign-in" hidden></section>
     <section id="acct-follow" aria-label="Pause, activity, undo, and export" hidden></section>
     <section id="acct-connections" aria-label="Connections and setup cards" hidden></section>
