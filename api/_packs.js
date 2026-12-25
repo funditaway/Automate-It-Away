@@ -903,6 +903,42 @@ function keepServerOwnedPackFields(stored, prior) {
   return stored;
 }
 
+// ABL-15 W3b: safe worker metadata for the signed-in owner's own listings only.
+// builtBy.sponsor (the sponsor account id) is never copied. review is a safe { state, at } copy.
+function ownerWorkerMeta(p) {
+  const b = workerBuiltBy(p);
+  if (!b) return null;
+  const builtBy = { worker: String(b.worker), at: b.at || "" };
+  const sponsor = (mem.accounts || []).find(function (a) { return a && b.sponsor && a.id === b.sponsor; });
+  const workers = sponsor && Array.isArray(sponsor.aiWorkers) ? sponsor.aiWorkers : [];
+  const w = workers.find(function (x) { return x && String(x.id) === String(b.worker); });
+  if (w && w.name) builtBy.name = String(w.name);
+  const review = p.review && typeof p.review === "object"
+    ? { state: String(p.review.state || "waiting"), at: p.review.at || "" }
+    : null;
+  return { builtBy: builtBy, review: review };
+}
+
+function ownerMineSignedIn(req, workspace) {
+  if (!workspace) return false;
+  const found = personOf(req, workspace);
+  return !!(found && found.workspace && found.person && found.workspace.slug === workspace && isOwner(found.person));
+}
+
+function attachOwnerWorkerMeta(out, stored, workspace) {
+  if (!out || !stored || !workspace || stored.workspace !== workspace) return out;
+  const meta = ownerWorkerMeta(stored);
+  if (!meta) return out;
+  out.builtBy = meta.builtBy;
+  if (meta.review) out.review = meta.review;
+  return out;
+}
+
+function storedPackOnDesk(pub, workspace) {
+  if (!pub || !pub.id || !workspace) return null;
+  return ensurePacks().find(function (p) { return p && p.id === pub.id && p.workspace === workspace; }) || null;
+}
+
 function workerDraftView(p) {
   const b = workerBuiltBy(p);
   const review = p.review && typeof p.review === "object" ? { state: String(p.review.state || "waiting"), at: p.review.at || "" } : null;
@@ -1040,6 +1076,9 @@ async function packHandler(req, res) {
     if (q.id || q.pack) {
       const listing = listingOf(q.id || q.pack, { mine: mine, workspace: workspace, account: acc });
       if (!listing) return res.status(404).json({ ok: false, error: "No pack by that name." });
+      if (mine && ownerMineSignedIn(req, workspace)) {
+        attachOwnerWorkerMeta(listing, storedPackOnDesk(listing, workspace) || findPack(q.id || q.pack, { mine: true, workspace: workspace }), workspace);
+      }
       return res.status(200).json({ ok: true, pack: listing, listing: listing });
     }
     if (q.ais === "1" || q.ais === "true") {
@@ -1058,6 +1097,9 @@ async function packHandler(req, res) {
       account: acc,
       useCategory: q.useCategory || q.category || q.use || ""
     });
+    if (mine && ownerMineSignedIn(req, workspace)) {
+      rows.forEach(function (pub) { attachOwnerWorkerMeta(pub, storedPackOnDesk(pub, workspace), workspace); });
+    }
     const deskDraft = !!pickDrafter(workspace);
     return res.status(200).json({
       ok: true,
@@ -1233,6 +1275,7 @@ async function packHandler(req, res) {
     if (!row) return res.status(404).json({ error: "No pack by that name on this lab." });
     row.status = "private";
     row.visibility = "private";
+    if (workerBuiltBy(row)) row.review = { state: "sent-back", at: new Date().toISOString() };
     await save();
     return res.status(200).json({ ok: true, pack: publicPack(row, acc), note: "Pack is private again. Off Market. Still on this desk if you already installed it." });
   }
