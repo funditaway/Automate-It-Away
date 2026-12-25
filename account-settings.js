@@ -281,6 +281,8 @@
     h.appendChild(histBox);
     paintHistory(st.history);
     root.hidden = false;
+    // ABL-15 Slice W3: "Your AI Workers" for a signed-in human account only.
+    if (st.profile && st.profile.kind === "human") loadWorkers();
   }
 
   function load() {
@@ -289,6 +291,150 @@
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { paint(d && d.ok && d.settings ? d.settings : null); })
       .catch(function () { paint(null); });
+  }
+
+
+  // ---- ABL-15 Slice W3: Your AI Workers (sponsor controls) ----
+  // POST /api/account actions ai-worker-list, ai-worker-add, ai-worker-pause, ai-worker-resume,
+  // ai-worker-shut-off, ai-worker-new-key. The one-time key lives only in this page's memory and
+  // on screen: never in localStorage, session storage, cookies, the URL, or any log.
+  var AW_TITLE = "Your AI Workers";
+  var AW_ADD = "Add an AI Worker";
+  var AW_ONCE = "Copy this key now. It won't be shown again.";
+  var AW_NEWKEY = "New key";
+  var AW_PAUSE = "Pause";
+  var AW_RESUME = "Resume";
+  var AW_OFF = "Shut off";
+  var AW_PAUSED = "Paused. This AI Worker can't save drafts until you resume it.";
+  var AW_OFF_LINE = "Shut off. Its key no longer works, and its public packs are private again.";
+  var awWorkers = [];
+  var awOnceKey = "";
+  var awOnceFor = "";
+  var awNote = "";
+
+  function awPost(body) {
+    return fetch("/api/account", { method: "POST", headers: hdr(), body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, d: d || {} }; }); })
+      .catch(function () { return { ok: false, d: {} }; });
+  }
+  function awButton(label, cls, run) {
+    var b = el("button", cls, label);
+    b.type = "button";
+    b.addEventListener("click", run);
+    return b;
+  }
+  function awClearOnce() { awOnceKey = ""; awOnceFor = ""; }
+
+  function paintWorkers() {
+    var old = document.getElementById("acct-ai-workers");
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var c = el("div", "card");
+    c.id = "acct-ai-workers";
+    c.appendChild(el("h2", null, AW_TITLE));
+    var list = el("div");
+    list.id = "acct-ai-workers-list";
+    awWorkers.forEach(function (w) {
+      if (!w || typeof w !== "object") return;
+      var id = String(w.id || "");
+      var status = String(w.status || "active");
+      var row = el("div", "acct-desk");
+      row.appendChild(el("strong", null, w.name || ""));
+      if (status === "paused") row.appendChild(el("p", "meta", AW_PAUSED));
+      if (status === "off") row.appendChild(el("p", "meta", AW_OFF_LINE));
+      if (awOnceKey && awOnceFor === id) {
+        var onceBox = el("div");
+        onceBox.id = "acct-ai-workers-once";
+        onceBox.appendChild(el("p", "acct-always", AW_ONCE));
+        var code = el("p");
+        code.id = "acct-ai-workers-key";
+        code.textContent = awOnceKey;
+        onceBox.appendChild(code);
+        row.appendChild(onceBox);
+      }
+      if (status !== "off") {
+        var acts = el("p");
+        if (status === "paused") acts.appendChild(awButton(AW_RESUME, "go", function () { awChange("ai-worker-resume", id); }));
+        else acts.appendChild(awButton(AW_PAUSE, "edit", function () { awChange("ai-worker-pause", id); }));
+        acts.appendChild(awButton(AW_NEWKEY, "edit", function () { awChange("ai-worker-new-key", id); }));
+        acts.appendChild(awButton(AW_OFF, "edit", function () { awChange("ai-worker-shut-off", id); }));
+        row.appendChild(acts);
+      }
+      list.appendChild(row);
+    });
+    c.appendChild(list);
+    var name = document.createElement("input");
+    name.type = "text";
+    name.id = "acct-ai-workers-name";
+    name.maxLength = 40;
+    name.setAttribute("aria-label", AW_ADD);
+    c.appendChild(name);
+    var addP = el("p");
+    addP.appendChild(awButton(AW_ADD, "go", function () { awAdd(name); }));
+    c.appendChild(addP);
+    var note = el("p", "meta");
+    note.id = "acct-ai-workers-note";
+    note.setAttribute("role", "status");
+    note.textContent = awNote;
+    c.appendChild(note);
+    root.appendChild(c);
+  }
+
+  function awApply(d) {
+    if (d && Array.isArray(d.aiWorkers)) awWorkers = d.aiWorkers;
+    else if (d && d.aiWorker && d.aiWorker.id) {
+      var found = false;
+      awWorkers = awWorkers.map(function (w) {
+        if (w && w.id === d.aiWorker.id) { found = true; return d.aiWorker; }
+        return w;
+      });
+      if (!found) awWorkers = awWorkers.concat([d.aiWorker]);
+    }
+  }
+
+  function loadWorkers() {
+    awClearOnce();
+    awNote = "";
+    awPost({ action: "ai-worker-list" }).then(function (x) {
+      if (!x.ok || !x.d || x.d.ok === false || !Array.isArray(x.d.aiWorkers)) return;
+      awWorkers = x.d.aiWorkers;
+      paintWorkers();
+    });
+  }
+
+  function awAdd(name) {
+    var value = String(name && name.value || "").trim();
+    awClearOnce();
+    awNote = "";
+    if (!value) { paintWorkers(); return; }
+    awPost({ action: "ai-worker-add", name: value }).then(function (x) {
+      if (!x.ok || x.d.ok === false) { awNote = String(x.d.error || ""); paintWorkers(); return; }
+      awApply(x.d);
+      if (typeof x.d.key === "string" && x.d.key) {
+        awOnceKey = x.d.key;
+        awOnceFor = x.d.aiWorker && x.d.aiWorker.id ? String(x.d.aiWorker.id) : "";
+      }
+      paintWorkers();
+    });
+  }
+
+  function awChange(action, id) {
+    awClearOnce();
+    awNote = "";
+    awPost({ action: action, id: id }).then(function (x) {
+      if (!x.ok || x.d.ok === false) { awNote = String(x.d.error || ""); paintWorkers(); return; }
+      awApply(x.d);
+      if (action === "ai-worker-new-key" && typeof x.d.key === "string" && x.d.key) {
+        awOnceKey = x.d.key;
+        awOnceFor = id;
+      }
+      if (action === "ai-worker-shut-off") awNote = AW_OFF_LINE;
+      paintWorkers();
+      if (action !== "ai-worker-new-key") {
+        awPost({ action: "ai-worker-list" }).then(function (y) {
+          if (y.ok && y.d && Array.isArray(y.d.aiWorkers)) { awWorkers = y.d.aiWorkers; paintWorkers(); }
+        });
+      }
+    });
   }
 
   window.AIAAccountSettings = { paint: paint, load: load };
