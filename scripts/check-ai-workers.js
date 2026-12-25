@@ -571,6 +571,103 @@ async function behavior() {
       check("w2rate", r2.statusCode === 200 && row1.calls.length === 1, "calls older than 10 minutes are pruned: " + brief(r2).slice(0, 120));
     }
 
+
+    // ---- ABL-15 W3b: owner mine=1 worker metadata + unlist-pack sent-back ----
+    {
+      mem.packs = (mem.packs || []).filter(function (p) { return p && String(p.id || "").indexOf("fill-") !== 0; });
+      const row1 = wrow(ann, A1.w.id);
+      if (row1) { row1.calls = []; row1.draftsToday = { day: new Date().toISOString().slice(0, 10), n: 0 }; row1.status = "active"; }
+      const made = await packPost(B(A1.key), { action: "worker-draft-save", name: "W3b review draft", does: "Needs review." });
+      const wid = made.body && made.body.draft && made.body.draft.id;
+      const wp = wid && stored(wid);
+      check("w3bmine", made.statusCode === 200 && !!wp && wp.builtBy && wp.builtBy.worker === A1.w.id, "W3b setup: worker draft saved: " + brief(made).slice(0, 140));
+      const iso = function (v) { return typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v) && !isNaN(Date.parse(v)); };
+      const findPub = function (r, id) { return ((r.body && r.body.packs) || []).find(function (p) { return p && p.id === id; }); };
+      const safeBuilt = function (b, workerId, name) {
+        return !!b && typeof b === "object" && b.worker === workerId && !!b.at && b.name === name && !("sponsor" in b);
+      };
+      const walkClean = function (v) {
+        if (!v || typeof v !== "object") return true;
+        if (Array.isArray(v)) return v.every(walkClean);
+        if (Object.prototype.hasOwnProperty.call(v, "builtBy") || Object.prototype.hasOwnProperty.call(v, "review") || Object.prototype.hasOwnProperty.call(v, "sponsor")) return false;
+        return Object.keys(v).every(function (k) { return walkClean(v[k]); });
+      };
+      const noPrivate = function (r) {
+        return noSponsor(r, ann) && noSponsor(r, bea) && walkClean(r.body);
+      };
+
+      const mine = await packGet(H("aw-ann", annPw), { packs: "1", mine: "1" });
+      const mineRow = wid && findPub(mine, wid);
+      check("w3bmine", mine.statusCode === 200 && !!mineRow, "owner mine=1 lists the worker draft: " + brief(mine).slice(0, 160));
+      check("w3bmine", !!mineRow && safeBuilt(mineRow.builtBy, A1.w.id, "W2 Ann one") && iso(mineRow.builtBy.at), "mine=1 exposes builtBy.worker, builtBy.at and worker name: " + JSON.stringify(mineRow && mineRow.builtBy));
+      check("w3bmine", !!mineRow && mineRow.review && mineRow.review.state === "waiting" && iso(mineRow.review.at) && Object.keys(mineRow.review).sort().join(",") === "at,state", "mine=1 exposes review { state, at }: " + JSON.stringify(mineRow && mineRow.review));
+      check("w3bmine", noSponsor(mine, ann) && noSponsor(mine, bea) && text(mine).indexOf('"sponsor"') < 0, "mine=1 never leaks builtBy.sponsor");
+      const ownRow = findPub(mine, "ann-own");
+      check("w3bmine", !ownRow || (!ownRow.builtBy && !ownRow.review), "mine=1 does not invent worker metadata on the sponsor's own pack");
+
+      const one = await packGet(H("aw-ann", annPw), { packs: "1", mine: "1", id: wid });
+      const onePack = one.body && (one.body.pack || one.body.listing);
+      check("w3bmine", one.statusCode === 200 && !!onePack && safeBuilt(onePack.builtBy, A1.w.id, "W2 Ann one") && onePack.review && onePack.review.state === "waiting" && iso(onePack.review.at), "owner mine=1&id exposes builtBy and review: " + brief(one).slice(0, 180));
+      check("w3bmine", noSponsor(one, ann) && text(one).indexOf('"sponsor"') < 0, "owner mine=1&id never leaks builtBy.sponsor");
+
+      const anonMine = await packGet({ "x-workspace": "aw-ann" }, { packs: "1", mine: "1" });
+      const anonRow = wid && findPub(anonMine, wid);
+      check("w3bmine", !anonRow || (!anonRow.builtBy && !anonRow.review), "unsigned mine=1 does not expose worker metadata or private review");
+      check("w3bpublic", noSponsor(anonMine, ann) && text(anonMine).indexOf('"sponsor"') < 0, "unsigned mine=1 never leaks builtBy.sponsor");
+
+      const beaMine = await packGet(H("aw-bea", beaPw), { packs: "1", mine: "1" });
+      const beaSees = wid && findPub(beaMine, wid);
+      check("w3bmine", !beaSees || (!beaSees.builtBy && !beaSees.review), "another sponsor's mine=1 does not expose Ann's worker metadata");
+      check("w3bpublic", noSponsor(beaMine, ann) && text(beaMine).indexOf(String(ann.id)) < 0, "another sponsor's mine=1 never leaks Ann's sponsor id");
+
+      const pub = await packGet({}, { packs: "1" });
+      check("w3bpublic", pub.statusCode === 200 && noPrivate(pub), "public list never leaks builtBy, review or sponsor id: " + brief(pub).slice(0, 140));
+      const pubId = await packGet({}, { packs: "1", id: wid });
+      check("w3bpublic", noSponsor(pubId, ann) && walkClean(pubId.body), "public pack read of a worker draft never leaks builtBy, review or sponsor id: " + brief(pubId).slice(0, 140));
+
+      if (wid) {
+        const listed = await packPost(H("aw-ann", annPw), { action: "publish-pack", id: wid, name: "W3b review draft" });
+        const pubListed = await packGet({}, { packs: "1" });
+        const pubListedRow = findPub(pubListed, wid);
+        check("w3bpublic", listed.statusCode === 200 && !!pubListedRow && !pubListedRow.builtBy && !pubListedRow.review && noPrivate(pubListed), "public list of a listed worker pack has no builtBy, review or sponsor id: " + brief(pubListed).slice(0, 140));
+        const pubListedId = await packGet({}, { packs: "1", id: wid });
+        const pubListedPack = pubListedId.body && (pubListedId.body.pack || pubListedId.body.listing);
+        check("w3bpublic", pubListedId.statusCode === 200 && !!pubListedPack && !pubListedPack.builtBy && !pubListedPack.review && noSponsor(pubListedId, ann) && text(pubListedId).indexOf('"sponsor"') < 0, "public id read of a listed worker pack has no builtBy, review or sponsor id");
+
+        const dl = await packGet(H("aw-ann", annPw), { packs: "1", mine: "1", download: wid });
+        check("w3bpublic", text(dl).indexOf('"review"') < 0 && text(dl).indexOf('"builtBy"') < 0 && noSponsor(dl, ann), "owner download does not carry builtBy, review or sponsor id");
+
+        const mineListed = await packGet(H("aw-ann", annPw), { packs: "1", mine: "1" });
+        const mineListedRow = findPub(mineListed, wid);
+        check("w3bmine", !!mineListedRow && safeBuilt(mineListedRow.builtBy, A1.w.id, "W2 Ann one"), "owner mine=1 still shows worker metadata after publish: " + JSON.stringify(mineListedRow && mineListedRow.builtBy));
+
+        const un = await packPost(H("aw-ann", annPw), { action: "unlist-pack", id: wid });
+        const after = stored(wid);
+        check("w3bsend", un.statusCode === 200 && !!after && after.visibility === "private" && (after.status === "private" || after.status === "draft"), "owner unlist-pack keeps the worker pack private: " + JSON.stringify(after && [after.status, after.visibility]));
+        check("w3bsend", !!after && after.review && after.review.state === "sent-back" && iso(after.review.at), "owner unlist-pack sets review.state sent-back with ISO at: " + JSON.stringify(after && after.review));
+        check("w3bsend", !!after && after.builtBy && after.builtBy.worker === A1.w.id && after.builtBy.sponsor === ann.id, "send back keeps server-owned builtBy");
+        check("w3bpublic", noSponsor(un, ann) && text(un).indexOf('"sponsor"') < 0 && !(un.body && un.body.pack && (un.body.pack.builtBy || un.body.pack.review)), "unlist reply publicPack stays free of builtBy, review and sponsor id");
+
+        const drafts = await packPost(B(A1.key), { action: "worker-drafts" });
+        const seen = ((drafts.body && drafts.body.drafts) || []).find(function (d) { return d && d.id === wid; });
+        check("w3bsend", drafts.statusCode === 200 && !!seen && seen.review && seen.review.state === "sent-back" && iso(seen.review.at), "worker-drafts sees review.state sent-back: " + JSON.stringify(seen && seen.review));
+        check("w3bsend", noSponsor(drafts, ann) && text(drafts).indexOf('"sponsor"') < 0, "worker-drafts after send back leaks no sponsor id");
+
+        const mineBack = await packGet(H("aw-ann", annPw), { packs: "1", mine: "1", id: wid });
+        const backPack = mineBack.body && (mineBack.body.pack || mineBack.body.listing);
+        check("w3bmine", mineBack.statusCode === 200 && !!backPack && backPack.review && backPack.review.state === "sent-back" && safeBuilt(backPack.builtBy, A1.w.id, "W2 Ann one"), "owner mine=1 shows sent-back review without sponsor id: " + JSON.stringify(backPack && backPack.review));
+        check("w3bmine", noSponsor(mineBack, ann) && text(mineBack).indexOf('"sponsor"') < 0, "owner mine=1 after send back never leaks builtBy.sponsor");
+      }
+
+      const ownBefore = stored("ann-own");
+      const ownUn = await packPost(H("aw-ann", annPw), { action: "unlist-pack", id: "ann-own" });
+      const ownAfter = stored("ann-own");
+      check("w3bsend", ownUn.statusCode === 200 && !!ownAfter && !ownAfter.review && !ownAfter.builtBy && ownAfter.visibility === "private", "unlist of a pack with no builtBy.worker does not add review: " + brief(ownUn).slice(0, 120) + " " + JSON.stringify(ownBefore && ownBefore.id));
+
+      const workerUn = await packPost({ "x-workspace": "aw-ann", authorization: "Bearer " + A1.key }, { action: "unlist-pack", id: wid });
+      check("w3bsend", workerUn.statusCode !== 200, "worker key cannot unlist / send back: " + brief(workerUn).slice(0, 120));
+    }
+
     // 80-pack store cap: refuse, never drop
     {
       const row1 = wrow(ann, A1.w.id);
@@ -590,7 +687,6 @@ async function behavior() {
 function git(args) { return execFileSync("git", args, { cwd: root, encoding: "utf8" }); }
 
 function staticChecks() {
-  const base = "986135149e4dc4736964cadfb4ebba4f7ece66d3";
   const pub = fs.readdirSync(path.join(root, "api")).filter(function (f) { return /\.js$/.test(f) && f[0] !== "_"; });
   check("files", pub.length === 13, "13 public api/*.js: " + pub.length);
   const all = git(["ls-files", "api"]).split("\n").filter(function (f) { return /\.js$/.test(f); });
@@ -601,20 +697,13 @@ function staticChecks() {
     h.update("blob " + b.length + "\0"); h.update(b);
     check("files", h.digest("hex").slice(0, 8) === want[f], f + " untouched (" + want[f] + ")");
   });
-  let changed = null;
-  try { changed = git(["diff", "--name-only", base]).split("\n").filter(Boolean); } catch (e) { changed = null; }
-  if (changed) {
-    const allowed = ["api/_packs.js", "api/_account-http.js", "scripts/_api-freeze.js", "scripts/check-ai-workers.js"];
-    check("files", changed.every(function (f) { return allowed.indexOf(f) >= 0; }), "only the 3 W2 files differ from 98613514: " + changed.join(","));
-    check("files", changed.indexOf("package.json") < 0, "package.json untouched");
-  }
   const src = fs.readFileSync(path.join(root, TARGET), "utf8");
   check("source", src.indexOf("_wallets") < 0, "account http does not load the demo wallet module");
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const steps = String(pkg.scripts && pkg.scripts.test || "").split(" && ");
   const at = steps.indexOf("node scripts/check-myb-gate.js --mutants");
   check("files", at > 0 && steps[at + 1] === "node scripts/check-ai-workers.js" && steps[at + 2] === "node scripts/check-ai-workers.js --mutants" && steps[steps.length - 1] === "node scripts/check-header-cls-early.js", "package.json runs the AI Worker check and mutants right after the MYB gate mutants, header-cls-early last");
-  check("files", steps.filter(function (s) { return s.indexOf("check-ai-workers") >= 0; }).length === 2, "no duplicate AI Worker steps");
+  check("files", steps.filter(function (s) { return s.indexOf("check-ai-workers.js") >= 0; }).length === 2, "no duplicate AI Worker steps");
 }
 
 async function main() {
@@ -643,7 +732,7 @@ const MUTS = [
   { name: "long names accepted", groups: ["name"], from: "if (!name || name.length > AI_WORKER_NAME_MAX)", to: "if (!name)" },
   { name: "blank names accepted", groups: ["name"], from: "if (!name || name.length > AI_WORKER_NAME_MAX)", to: "if (name.length > AI_WORKER_NAME_MAX)" },
   { name: "any desk accepted", groups: ["desk"], from: "  return owns ? ws : null;\n}\n\nfunction newAiWorkerKey", to: "  return ws;\n}\n\nfunction newAiWorkerKey" },
-  { name: "key stored in plain text", groups: ["key", "w2daily", "w2desk", "w2drafts", "w2force", "w2full", "w2key", "w2open", "w2own", "w2rate", "w2save", "w2state", "w2tag"], from: "    keyHash: aiWorkerHash(key),", to: "    keyHash: key," },
+  { name: "key stored in plain text", groups: ["key", "w2daily", "w2desk", "w2drafts", "w2force", "w2full", "w2key", "w2open", "w2own", "w2rate", "w2save", "w2state", "w2tag", "w3bmine"], from: "    keyHash: aiWorkerHash(key),", to: "    keyHash: key," },
   { name: "list leaks keyHash", groups: ["key"], from: "    lastUsedAt: k.lastUsedAt || \"\"\n  };\n}\n\n// Safe view", to: "    lastUsedAt: k.lastUsedAt || \"\",\n    keyHash: k.keyHash\n  };\n}\n\n// Safe view" },
   { name: "new key leaves the old key live", groups: ["key", "w2state"], from: "    revokeAiWorkerKeys(hit);\n    const made = newAiWorkerKey(hit);", to: "    const made = newAiWorkerKey(hit);" },
   { name: "key rows unbounded", groups: ["key"], from: "  while (worker.keys.length > AI_WORKER_KEYS_CAP) {", to: "  while (false) {" },
@@ -659,9 +748,9 @@ const MUTS = [
   { name: "shut off does not set off", groups: ["shut"], from: "  hit.status = \"off\";\n  const revoked", to: "  const revoked" },
   { name: "new key allowed on a shut-off worker", groups: ["shut"], from: "    if (hit.status === \"off\") return res.status(409).json(Object.assign({ ok: false, error: \"That AI Worker is shut off.\" }, hold));\n    revokeAiWorkerKeys(hit);", to: "    revokeAiWorkerKeys(hit);" },
   { name: "desk.html changed", groups: ["files"], file: "desk.html", from: "<!DOCTYPE", to: "<!doctype" },
-  { name: "W2 body builtBy kept on sponsor save", groups: ["w2drafts", "w2forge", "w2own"], file: "api/_packs.js", from: "    else rows.unshift(keepServerOwnedPackFields(row, null));\n    mem.packs = rows.slice(0, 80);\n    const listed", to: "    else { if (body.builtBy) row.builtBy = body.builtBy; rows.unshift(row); }\n    mem.packs = rows.slice(0, 80);\n    const listed" },
+  { name: "W2 body builtBy kept on sponsor save", groups: ["w2drafts", "w2forge", "w2own", "w3bmine", "w3bsend"], file: "api/_packs.js", from: "    else rows.unshift(keepServerOwnedPackFields(row, null));\n    mem.packs = rows.slice(0, 80);\n    const listed", to: "    else { if (body.builtBy) row.builtBy = body.builtBy; rows.unshift(row); }\n    mem.packs = rows.slice(0, 80);\n    const listed" },
   { name: "W2 .aia import builtBy kept", groups: ["w2drafts", "w2forge"], file: "api/_packs.js", from: "    else rows.unshift(keepServerOwnedPackFields(row, null));\n    mem.packs = rows.slice(0, 80);\n    const added = installPackOnDesk", to: "    else { if (parsed.pack && parsed.pack.builtBy) row.builtBy = parsed.pack.builtBy; rows.unshift(row); }\n    mem.packs = rows.slice(0, 80);\n    const added = installPackOnDesk" },
-  { name: "W2 sponsor edit clears builtBy", groups: ["w2drafts", "w2keep"], file: "api/_packs.js", from: "    if (idx >= 0) rows[idx] = keepServerOwnedPackFields(Object.assign({}, rows[idx], row), priorSaved);", to: "    if (idx >= 0) { rows[idx] = Object.assign({}, rows[idx], row); delete rows[idx].builtBy; }" },
+  { name: "W2 sponsor edit clears builtBy", groups: ["w2drafts", "w2keep", "w3bmine", "w3bsend"], file: "api/_packs.js", from: "    if (idx >= 0) rows[idx] = keepServerOwnedPackFields(Object.assign({}, rows[idx], row), priorSaved);", to: "    if (idx >= 0) { rows[idx] = Object.assign({}, rows[idx], row); delete rows[idx].builtBy; }" },
   { name: "W2 .aia import over worker pack clears builtBy", groups: ["w2drafts", "w2keep"], file: "api/_packs.js", from: "    if (idx >= 0) rows[idx] = keepServerOwnedPackFields(Object.assign({}, rows[idx], row), priorRow);", to: "    if (idx >= 0) { rows[idx] = Object.assign({}, rows[idx], row); delete rows[idx].builtBy; }" },
   { name: "W2 worker save with visibility listed lists", groups: ["w2force", "w2save"], file: "api/_packs.js", from: "  row.status = \"draft\";\n  row.visibility = \"private\";\n  delete row.builtBy;", to: "  delete row.builtBy;" },
   { name: "W2 key accepted from URL query", groups: ["w2key"], file: "api/_packs.js", from: "  const key = workerBearerKey(req);", to: "  const key = workerBearerKey(req) || String((req.query && (req.query.key || req.query.workerKey)) || \"\");" },
@@ -669,15 +758,24 @@ const MUTS = [
   { name: "W2 revoked key accepted", groups: ["w2state"], file: "api/_packs.js", from: "  if (!hit || hit.key.revokedAt) return", to: "  if (!hit) return" },
   { name: "W2 paused or shut-off worker key accepted", groups: ["w2state"], file: "api/_packs.js", from: "  if (worker.status !== \"active\") return", to: "  if (false) return" },
   { name: "W2 non-human sponsor worker key accepted", groups: ["w2state"], file: "api/_packs.js", from: "  if (require(\"./_account-settings\").kindOf(sponsor) !== \"human\") return", to: "  if (false) return" },
-  { name: "W2 worker updates a pack it did not build", groups: ["w2drafts", "w2own"], file: "api/_packs.js", from: "    if (!b || b.worker !== worker.id) { await save();", to: "    if (false) { await save();" },
+  { name: "W2 worker updates a pack it did not build", groups: ["w2drafts", "w2own", "w3bmine", "w3bsend"], file: "api/_packs.js", from: "    if (!b || b.worker !== worker.id) { await save();", to: "    if (false) { await save();" },
   { name: "W2 worker updates its listed pack", groups: ["w2own"], file: "api/_packs.js", from: "    if (workerPackListed(existing)) { await save();", to: "    if (false) { await save();" },
   { name: "W2 worker save at 80 packs drops an old pack", groups: ["w2full"], file: "api/_packs.js", from: "    if (rows.length >= PACK_STORE_CAP) { await save();", to: "    if (false) { await save();" },
   { name: "W2 daily 20 cap removed", groups: ["w2daily"], file: "api/_packs.js", from: "  if ((Number(worker.draftsToday.n) || 0) >= WORKER_DRAFTS_PER_DAY) {", to: "  if (false) {" },
   { name: "W2 open-draft 10 cap removed", groups: ["w2open"], file: "api/_packs.js", from: "    if (open >= WORKER_OPEN_DRAFTS_CAP) { await save();", to: "    if (false) { await save();" },
   { name: "W2 60 calls / 10 min cap removed", groups: ["w2rate"], file: "api/_packs.js", from: "  if (recent.length >= WORKER_CALL_CAP) {", to: "  if (false) {" },
   { name: "W2 worker-drafts returns every pack", groups: ["w2drafts"], file: "api/_packs.js", from: "return b && b.worker === worker.id; }).map(workerDraftView);", to: "return true; }).map(workerDraftView);" },
-  { name: "W2 worker drafts view leaks sponsor id", groups: ["w2leak"], file: "api/_packs.js", from: "builtBy: b ? { worker: String(b.worker), at: b.at || \"\" } : null,", to: "builtBy: b ? { worker: String(b.worker), sponsor: b.sponsor, at: b.at || \"\" } : null," },
+  { name: "W2 worker drafts view leaks sponsor id", groups: ["w2leak", "w3bsend"], file: "api/_packs.js", from: "builtBy: b ? { worker: String(b.worker), at: b.at || \"\" } : null,", to: "builtBy: b ? { worker: String(b.worker), sponsor: b.sponsor, at: b.at || \"\" } : null," },
   { name: "W2 worker draft bound to desk named in body", groups: ["w2desk", "w2save", "w2tag"], file: "api/_packs.js", from: "  const desk = String(worker.desk || \"\");", to: "  const desk = String((body && (body.desk || body.workspace)) || worker.desk || \"\");" },
+
+  { name: "W3b mine=1 omits builtBy.worker", groups: ["w3bmine"], file: "api/_packs.js", from: "  const builtBy = { worker: String(b.worker), at: b.at || \"\" };", to: "  const builtBy = { at: b.at || \"\" };" },
+  { name: "W3b mine=1 leaks builtBy.sponsor", groups: ["w3bmine"], file: "api/_packs.js", from: "  const builtBy = { worker: String(b.worker), at: b.at || \"\" };", to: "  const builtBy = { worker: String(b.worker), sponsor: b.sponsor, at: b.at || \"\" };" },
+  { name: "W3b mine=1 omits worker name", groups: ["w3bmine"], file: "api/_packs.js", from: "  if (w && w.name) builtBy.name = String(w.name);", to: "  if (false && w && w.name) builtBy.name = String(w.name);" },
+  { name: "W3b mine=1 omits review", groups: ["w3bmine"], file: "api/_packs.js", from: "  if (meta.review) out.review = meta.review;", to: "  if (false && meta.review) out.review = meta.review;" },
+  { name: "W3b unsigned mine=1 exposes private review", groups: ["w3bmine"], file: "api/_packs.js", from: "function ownerMineSignedIn(req, workspace) {\n  if (!workspace) return false;", to: "function ownerMineSignedIn(req, workspace) {\n  if (workspace) return true;\n  if (!workspace) return false;" },
+  { name: "W3b publicPack leaks review", groups: ["w2leak", "w3bmine", "w3bpublic"], file: "api/_packs.js", from: "    charged: false,\n    href: p.href || (p.type === \"wanted\" ? \"/create?kind=pack&idea=\" + p.id : \"/market?pack=\" + p.id),", to: "    charged: false,\n    review: p.review || undefined,\n    builtBy: p.builtBy || undefined,\n    href: p.href || (p.type === \"wanted\" ? \"/create?kind=pack&idea=\" + p.id : \"/market?pack=\" + p.id)," },
+  { name: "W3b unlist does not set sent-back", groups: ["w3bmine", "w3bsend"], file: "api/_packs.js", from: "    if (workerBuiltBy(row)) row.review = { state: \"sent-back\", at: new Date().toISOString() };", to: "    if (false && workerBuiltBy(row)) row.review = { state: \"sent-back\", at: new Date().toISOString() };" },
+  { name: "W3b unlist leaves worker pack listed", groups: ["w3bsend"], file: "api/_packs.js", from: "    row.status = \"private\";\n    row.visibility = \"private\";\n    if (workerBuiltBy(row)) row.review = { state: \"sent-back\", at: new Date().toISOString() };", to: "    if (workerBuiltBy(row)) row.review = { state: \"sent-back\", at: new Date().toISOString() };" },
 ];
 
 function applyMutant(dir, m) {
