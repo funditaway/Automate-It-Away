@@ -176,8 +176,50 @@ function behavior() {
   check("freeze", fzTeam.ok === false && fzTeam.code === "world_frozen", "frozen World refuses team edits too");
   check("freeze", W.getWorld(mem, fz.id) === fz && fz.laws[0] === "stay" && fz.audit.length === 3 && J(fz.audit.map(function (e) { return e.action; })) === J(["create", "update", "freeze"]) && fz.audit[2].note === "archive for review", "frozen reads and full audit history intact: " + J(fz.audit.map(function (e) { return e.action; })));
   check("freeze", W.freezeWorld(mem, fz.id, A).ok === false && fz.status === "frozen", "freezing twice refused");
-  const fzFork = W.forkWorld(mem, fz.id, {}, B);
+  const fzFork = W.forkWorld(mem, fz.id, {}, A);
   check("fork", fzFork.ok === true && fzFork.world.lineage.forkedFrom === fz.id && fz.status === "frozen", "frozen archive can be forked, source stays frozen: " + code(fzFork));
+
+  // ---- fork visibility gate (cross-sponsor forks only for public Worlds)
+  const gate = {};
+  const mk = function (vis, owner) { return W.createWorld(gate, { name: vis + " src", laws: ["private law " + vis], visibility: vis }, owner || A).world; };
+  const gInv = mk("invite-only");
+  const gObs = mk("observable");
+  const gPub = mk("public");
+  const refusedFork = function (src, actor, label) {
+    const snap = J(src); const n = gate.worlds.length;
+    const r = W.forkWorld(gate, src.id, {}, actor);
+    check("forkgate", r.ok === false && r.code === "world_not_forkable" && gate.worlds.length === n && J(src) === snap && J(r).indexOf("private law") < 0, label + " refused unchanged: " + code(r));
+  };
+  const okFork = function (src, actor, owner, label) {
+    const snap = J(src);
+    const r = W.forkWorld(gate, src.id, {}, actor);
+    check("forkgate", r.ok === true && r.world.ownerSponsorId === owner && r.world.lineage.forkedFrom === src.id && J(src) === snap, label + " succeeds: " + code(r));
+  };
+  refusedFork(gInv, B, "cross-sponsor fork of active invite-only World");
+  refusedFork(gObs, B, "cross-sponsor fork of active observable World");
+  refusedFork(gInv, { sponsorId: SPB, team: false }, "cross-sponsor fork with team false");
+  refusedFork(gInv, { sponsorId: SPB, team: "true" }, "cross-sponsor fork with non-boolean team");
+  okFork(gPub, B, SPB, "cross-sponsor fork of active public World");
+  okFork(gInv, A, SPA, "owner fork of own invite-only World");
+  okFork(gObs, A, SPA, "owner fork of own observable World");
+  okFork(gInv, { sponsorId: SPC, team: true }, SPC, "team fork of invite-only World");
+  okFork(gObs, { sponsorId: SPC, team: true }, SPC, "team fork of observable World");
+  W.freezeWorld(gate, gInv.id, A);
+  W.freezeWorld(gate, gObs.id, A);
+  W.freezeWorld(gate, gPub.id, A);
+  check("forkgate", gInv.status === "frozen" && gObs.status === "frozen" && gPub.status === "frozen", "gate sources frozen");
+  refusedFork(gInv, B, "cross-sponsor fork of frozen invite-only World");
+  refusedFork(gObs, B, "cross-sponsor fork of frozen observable World");
+  okFork(gPub, B, SPB, "cross-sponsor fork of frozen public World");
+  okFork(gInv, A, SPA, "owner fork of own frozen invite-only World");
+  okFork(gObs, { sponsorId: SPC, team: true }, SPC, "team fork of frozen observable World");
+  // lineage leak chain: owner forks own private World and makes the copy public; a stranger cannot use the copy's forkedFrom to reach the private parent
+  const chainCopy = W.forkWorld(gate, gInv.id, { visibility: "public" }, A);
+  check("forkgate", chainCopy.ok && chainCopy.world.visibility === "public", "owner makes a public copy of own invite-only World");
+  if (chainCopy.ok) refusedFork(W.getWorld(gate, chainCopy.world.lineage.forkedFrom), C, "stranger fork of private parent via public copy lineage");
+  W.sunsetWorld(gate, gPub.id, A);
+  const sunPub = W.forkWorld(gate, gPub.id, {}, B);
+  check("forkgate", sunPub.ok === false && sunPub.code === "world_sunset", "sunset public World still refuses forks: " + code(sunPub));
 
   // ---- sunset
   const sn = W.createWorld(mem, { name: "Sunset me" }, A).world;
@@ -391,6 +433,7 @@ const MUTS = [
   {
     "name": "sunset Worlds forkable",
     "groups": [
+      "forkgate",
       "sunset"
     ],
     "from": "  if (source.status === \"sunset\") return fail(\"world_sunset\", \"This World is sunset. It cannot be forked.\");",
@@ -399,7 +442,8 @@ const MUTS = [
   {
     "name": "frozen Worlds not forkable",
     "groups": [
-      "fork"
+      "fork",
+      "forkgate"
     ],
     "from": "  if (source.status === \"sunset\") return fail(\"world_sunset\", \"This World is sunset. It cannot be forked.\");",
     "to": "  if (source.status === \"sunset\") return fail(\"world_sunset\", \"This World is sunset. It cannot be forked.\");\n  if (source.status === \"frozen\") return fail(\"world_frozen\", \"frozen\");"
@@ -416,6 +460,7 @@ const MUTS = [
     "name": "fork writes into the source audit",
     "groups": [
       "fork",
+      "forkgate",
       "sunset"
     ],
     "from": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), source, \"fork\", \"\", { sourceWorldId: source.id });",
@@ -519,6 +564,47 @@ const MUTS = [
     "file": "package.json",
     "from": "node scripts/check-ai-worlds.js && ",
     "to": ""
+  },
+  {
+    "name": "fork visibility gate dropped",
+    "groups": [
+      "forkgate"
+    ],
+    "from": "  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n",
+    "to": ""
+  },
+  {
+    "name": "fork gate ignores owner",
+    "groups": [
+      "fork",
+      "forkgate"
+    ],
+    "from": "  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n",
+    "to": "  if (!who.team && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n"
+  },
+  {
+    "name": "fork gate ignores team",
+    "groups": [
+      "forkgate"
+    ],
+    "from": "  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n",
+    "to": "  if (source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n"
+  },
+  {
+    "name": "fork gate lets observable through",
+    "groups": [
+      "forkgate"
+    ],
+    "from": "  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n",
+    "to": "  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility === \"invite-only\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n"
+  },
+  {
+    "name": "fork gate accepts truthy team",
+    "groups": [
+      "forkgate"
+    ],
+    "from": "  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n",
+    "to": "  if (!actor.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n"
   }
 ];
 

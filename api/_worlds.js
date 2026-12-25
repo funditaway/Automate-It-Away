@@ -271,6 +271,10 @@ function forkWorld(mem, sourceWorldId, overrides, actor, opts) {
   const who = actorOf(actor);
   if (!who.sponsorId) return fail("no_sponsor", "A human sponsor is required.");
   if (ownedCount(mem, who.sponsorId) >= MAX_WORLDS_PER_SPONSOR) return fail("world_cap", "This sponsor already has the most Worlds allowed.");
+  // Only the owner or the official team may fork a World that is not public.
+  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== "public") {
+    return fail("world_not_forkable", "Only this World's sponsor can fork it unless it is public.");
+  }
   if (overrides !== undefined && overrides !== null && !isObj(overrides)) return fail("bad_patch", "Changes must be an object.");
   const rb = readRulebook(overrides, source);
   if (!rb.ok) return rb;

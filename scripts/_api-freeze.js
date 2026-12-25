@@ -53,7 +53,7 @@ const PIN = {
   "api/_packs.js": "7c7ff77ad54e736ad30296140f95238a2335f1fb",
   "api/_myb-ledger.js": "069569bc22c61e87044e1b5a27e548da259fbb68",
   "api/_myb-gate.js": "fd60d879295fe34708f66017bef7257c4ebfad5f",
-  "api/_worlds.js": "06697dc2ff3952d3e3dd2464f09dc5cff703aafa"
+  "api/_worlds.js": "c6f70d40a1dcc0daa728583308bb19deab215618"
 };
 
 function lines(text) {
