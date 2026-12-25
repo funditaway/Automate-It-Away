@@ -36,7 +36,7 @@ const path = require("path");
 // BASE = api/ on main for this PR. PIN = files this branch may change.
 const BASE = "21a1a0864ef99d9ea2945b674ba16e3c5cef59cc";
 const PIN = {
-  "api/_account-http.js": "2836a1dc986ce4a98c45399a6a6c0293aa86ddb6",
+  "api/_account-http.js": "13d61e00a31f36bc90c7623f821785fce4f986e8",
   "api/_mcp-tools.js": "63849b59d004502c2ebb5d0e8981ea8fc7a97359",
   "api/mcp.js": "bb9aed8f14e4e467b29e9baca3993dd149c7b36c",
   "api/auth.js": "8d156a73a035470446006c2d2c3e1367c8fe3470",
