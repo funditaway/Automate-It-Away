@@ -829,6 +829,181 @@ function writeSetupFields(body, started, saved) {
   return body;
 }
 
+
+// ---- ABL-15 Slice W2: draft-only saves by AI Worker key, and the server-owned builtBy tag ----
+// A worker key is read only here, only from the Authorization: Bearer header, and only for the
+// two worker actions. It is matched by keyHash = hashPin("ai-worker|" + key) (same as W1 in
+// api/_account-http.js) against keys that are not revoked, on a human sponsor's account.
+// Unknown or revoked key: 401. Paused / shut-off worker, or a sponsor that is not human: 403.
+// personOf and the seat checks never read it, so it is never a session.
+const WORKER_DRAFT_ACTIONS = ["worker-draft-save", "worker-drafts"];
+const WORKER_CALL_CAP = 60;
+const WORKER_CALL_WINDOW_MS = 10 * 60 * 1000;
+const WORKER_DRAFTS_PER_DAY = 20;
+const WORKER_OPEN_DRAFTS_CAP = 10;
+const PACK_STORE_CAP = 80;
+const WORKER_LISTED = ["listed", "published", "submitted"];
+
+function workerBearerKey(req) {
+  const h = req && req.headers ? (req.headers.authorization || req.headers.Authorization) : "";
+  const m = /^Bearer\s+(\S+)\s*$/i.exec(String(h || "").trim());
+  return m ? m[1] : "";
+}
+
+function findWorkerByKeyHash(hash) {
+  const accounts = Array.isArray(mem.accounts) ? mem.accounts : [];
+  for (let i = 0; i < accounts.length; i++) {
+    const acc = accounts[i];
+    const workers = acc && Array.isArray(acc.aiWorkers) ? acc.aiWorkers : [];
+    for (let j = 0; j < workers.length; j++) {
+      const w = workers[j];
+      const keys = w && Array.isArray(w.keys) ? w.keys : [];
+      for (let k = 0; k < keys.length; k++) {
+        if (keys[k] && keys[k].keyHash && keys[k].keyHash === hash) return { sponsor: acc, worker: w, key: keys[k] };
+      }
+    }
+  }
+  return null;
+}
+
+function workerPackListed(p) {
+  const st = String((p && p.status) || "").toLowerCase();
+  const vis = String((p && p.visibility) || "").toLowerCase();
+  return WORKER_LISTED.indexOf(st) >= 0 || WORKER_LISTED.indexOf(vis) >= 0;
+}
+
+function workerBuiltBy(p) {
+  return p && p.builtBy && typeof p.builtBy === "object" && p.builtBy.worker ? p.builtBy : null;
+}
+
+// An open draft: built by this worker, still draft / private (not listed), and waiting for review.
+function workerOpenDraft(p, workerId) {
+  const b = workerBuiltBy(p);
+  if (!b || b.worker !== workerId) return false;
+  if (workerPackListed(p)) return false;
+  const st = String(p.status || "draft").toLowerCase();
+  const vis = String(p.visibility || st).toLowerCase();
+  const quiet = ["draft", "private"];
+  if (quiet.indexOf(st) < 0 || quiet.indexOf(vis) < 0) return false;
+  const state = p.review && typeof p.review === "object" ? String(p.review.state || "waiting") : "waiting";
+  return state === "waiting";
+}
+
+// Server-owned fields. A stored builtBy is put back on top after any merge, so an edit, publish,
+// import or unlist can never clear, overwrite or forge it. A row that had none never gains one
+// from the request. review follows the same rule.
+function keepServerOwnedPackFields(stored, prior) {
+  if (!stored || typeof stored !== "object") return stored;
+  if (prior && prior.builtBy && typeof prior.builtBy === "object") stored.builtBy = prior.builtBy;
+  else delete stored.builtBy;
+  if (prior && prior.review && typeof prior.review === "object") stored.review = prior.review;
+  else delete stored.review;
+  delete stored.aiWorker;
+  delete stored.verified;
+  return stored;
+}
+
+function workerDraftView(p) {
+  const b = workerBuiltBy(p);
+  const review = p.review && typeof p.review === "object" ? { state: String(p.review.state || "waiting"), at: p.review.at || "" } : null;
+  return {
+    id: p.id,
+    name: p.name,
+    does: p.does || "",
+    status: p.status || "draft",
+    visibility: p.visibility || "private",
+    updatedAt: p.updatedAt || "",
+    builtBy: b ? { worker: String(b.worker), at: b.at || "" } : null,
+    review: review
+  };
+}
+
+async function workerDraftAction(req, res, body, action) {
+  const hold = { charged: false, collect: "hold" };
+  const reply = function (code, obj) { return res.status(code).json(Object.assign(obj, hold)); };
+  const key = workerBearerKey(req);
+  if (!key) return reply(401, { ok: false, error: "Send the AI Worker key in the Authorization header." });
+  const hit = findWorkerByKeyHash(require("./_lib").hashPin("ai-worker|" + key));
+  if (!hit || hit.key.revokedAt) return reply(401, { ok: false, error: "That AI Worker key is not valid." });
+  const sponsor = hit.sponsor;
+  const worker = hit.worker;
+  if (require("./_account-settings").kindOf(sponsor) !== "human") return reply(403, { ok: false, error: "Only a human account can sponsor an AI Worker." });
+  if (worker.status !== "active") return reply(403, { ok: false, error: worker.status === "off" ? "That AI Worker is shut off." : "That AI Worker is paused." });
+  const nowMs = Date.now();
+  const at = new Date(nowMs).toISOString();
+  hit.key.lastUsedAt = at;
+  // 60 key calls per worker in 10 minutes (sliding window).
+  const recent = (Array.isArray(worker.calls) ? worker.calls : []).map(Number).filter(function (t) { return t > 0 && nowMs - t < WORKER_CALL_WINDOW_MS; });
+  if (recent.length >= WORKER_CALL_CAP) {
+    worker.calls = recent;
+    await save();
+    return reply(429, { ok: false, error: "Too many calls. Try again in a few minutes." });
+  }
+  recent.push(nowMs);
+  worker.calls = recent;
+
+  if (action === "worker-drafts") {
+    await save();
+    const drafts = ensurePacks().filter(function (p) { const b = workerBuiltBy(p); return b && b.worker === worker.id; }).map(workerDraftView);
+    return reply(200, { ok: true, drafts: drafts });
+  }
+
+  // worker-draft-save. The desk is the worker's stored desk, never one named in the request.
+  const desk = String(worker.desk || "");
+  if (!desk) { await save(); return reply(403, { ok: false, error: "That AI Worker has no desk." }); }
+  const day = at.slice(0, 10);
+  if (!worker.draftsToday || typeof worker.draftsToday !== "object" || worker.draftsToday.day !== day) worker.draftsToday = { day: day, n: 0 };
+  if ((Number(worker.draftsToday.n) || 0) >= WORKER_DRAFTS_PER_DAY) {
+    await save();
+    return reply(429, { ok: false, error: "Too many drafts today. Try again tomorrow." });
+  }
+  const made = normalizeCreatorPack(body || {}, desk, null);
+  if (!made.ok) { await save(); return reply(400, { ok: false, error: made.error }); }
+  const row = made.pack;
+  // Forced after normalize, whatever the body says.
+  row.status = "draft";
+  row.visibility = "private";
+  delete row.builtBy;
+  delete row.review;
+  delete row.aiWorker;
+  delete row.verified;
+  const rows = ensurePacks();
+  const idx = rows.findIndex(function (p) { return p && p.id === row.id && p.workspace === desk; });
+  const existing = idx >= 0 ? rows[idx] : null;
+  if (existing) {
+    const b = workerBuiltBy(existing);
+    if (!b || b.worker !== worker.id) { await save(); return reply(403, { ok: false, error: "An AI Worker can only update a draft it built." }); }
+    if (workerPackListed(existing)) { await save(); return reply(403, { ok: false, error: "That pack is listed. An AI Worker can only update its own draft." }); }
+    const st = String(existing.status || "draft").toLowerCase();
+    const vis = String(existing.visibility || st).toLowerCase();
+    if (!workerPackListed(existing) && (["draft", "private"].indexOf(st) < 0 || ["draft", "private"].indexOf(vis) < 0)) { await save(); return reply(403, { ok: false, error: "An AI Worker can only update its own draft." }); }
+  } else {
+    // Refuse, never push out or drop an older pack.
+    if (rows.length >= PACK_STORE_CAP) { await save(); return reply(409, { ok: false, error: "The pack store is full. Nothing was saved." }); }
+  }
+  const alreadyOpen = existing ? workerOpenDraft(existing, worker.id) : false;
+  if (!alreadyOpen) {
+    const open = rows.filter(function (p) { return workerOpenDraft(p, worker.id); }).length;
+    if (open >= WORKER_OPEN_DRAFTS_CAP) { await save(); return reply(429, { ok: false, error: "Up to 10 drafts waiting for review." }); }
+  }
+  const priorBuilt = existing ? workerBuiltBy(existing) : null;
+  row.builtBy = priorBuilt
+    ? { worker: priorBuilt.worker, sponsor: priorBuilt.sponsor, at: priorBuilt.at || at }
+    : { worker: worker.id, sponsor: sponsor.id, at: at };
+  row.review = { state: "waiting", at: at };
+  if (existing) {
+    if (existing.version && !row.version) row.version = existing.version;
+    rows[idx] = keepServerOwnedPackFields(Object.assign({}, existing, row), row);
+  } else {
+    rows.unshift(row);
+  }
+  worker.draftsToday.n = (Number(worker.draftsToday.n) || 0) + 1;
+  const saved = (await save()) !== false;
+  if (!saved) return reply(503, { ok: false, error: "That did not save. Nothing was kept." });
+  const stored = rows.find(function (p) { return p && p.id === row.id && p.workspace === desk; }) || row;
+  return reply(200, { ok: true, saved: true, draft: workerDraftView(stored), desk: desk, installed: false, note: "Draft saved. Private until it is reviewed. Packs never Send." });
+}
+
 async function packHandler(req, res) {
   cors(res);
   if (req.method === "OPTIONS") return res.status(204).end();
@@ -905,6 +1080,8 @@ async function packHandler(req, res) {
   const body = req.body || await readBody(req);
   const action = body.action || "packs";
 
+  if (WORKER_DRAFT_ACTIONS.indexOf(action) >= 0) return workerDraftAction(req, res, body, action);
+
   if (action === "packs" || action === "pack-search" || action === "marketplace") {
     return res.status(200).json({ ok: true, packs: searchPacks(body.q || body.search || "", { account: acc }) });
   }
@@ -955,8 +1132,9 @@ async function packHandler(req, res) {
     if (action === "test-pack") row.status = row.status || "draft";
     const rows = ensurePacks();
     const idx = rows.findIndex(function (p) { return p && p.id === row.id && p.workspace === workspace; });
-    if (idx >= 0) rows[idx] = Object.assign({}, rows[idx], row);
-    else rows.unshift(row);
+    const priorSaved = idx >= 0 ? rows[idx] : null;
+    if (idx >= 0) rows[idx] = keepServerOwnedPackFields(Object.assign({}, rows[idx], row), priorSaved);
+    else rows.unshift(keepServerOwnedPackFields(row, null));
     mem.packs = rows.slice(0, 80);
     const listed = row.status === "listed" || row.status === "published" || row.status === "submitted" || action === "publish-pack" || action === "submit-pack" || action === "test-pack" || action === "private-pack" || body.preview === false;
     let added = 0;
@@ -1104,8 +1282,8 @@ async function packHandler(req, res) {
     const previous = installHistory.deskPackSnapshot(shop);
     const priorRow = idx >= 0 ? rows[idx] : null;
     if (priorRow && priorRow.version && !row.version) row.version = priorRow.version;
-    if (idx >= 0) rows[idx] = Object.assign({}, rows[idx], row);
-    else rows.unshift(row);
+    if (idx >= 0) rows[idx] = keepServerOwnedPackFields(Object.assign({}, rows[idx], row), priorRow);
+    else rows.unshift(keepServerOwnedPackFields(row, null));
     mem.packs = rows.slice(0, 80);
     const added = installPackOnDesk(shop, row);
     const started = startSetupCard(shop, person, found.session, packForCard(row, parsed.pack));

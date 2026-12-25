@@ -14,7 +14,9 @@ require("./_env-guard");
 //   isolation  sponsor A never lists, pauses, resumes, shuts off or re-keys sponsor B's workers
 //   pause      active <-> paused; shut-off workers can't be paused or resumed
 //   shut       shut off is final: every key revoked now, resume / new key refused, listed packs it built go private
-//   files      13 public api files, desk.html / _wallets / _packs untouched, package.json wiring
+//   files      13 public api files, desk.html / _wallets / _account-http untouched, package.json wiring
+// W2 adds: worker key auth (Bearer header only), worker-draft-save / worker-drafts, forced draft+private,
+//   server-owned builtBy kept on every edit, caps (60/10min, 20/day, 10 open, refuse at 80 packs).
 // Usage: node scripts/check-ai-workers.js
 //        node scripts/check-ai-workers.js --mutants
 const fs = require("fs");
@@ -340,18 +342,260 @@ async function behavior() {
     check("shut", (list.body.aiWorkers || []).some(function (w) { return w.id === w1.id && w.status === "off"; }), "list shows the shut-off worker as off");
     check("key", noLeak(list), "list after shut off carries no keyHash");
   }
+
+  // ---- ABL-15 Slice W2: draft-only saves by worker key + server-owned builtBy ----
+  {
+    const packsMod = require("../api/_packs");
+    async function packPost(headers, body, query) {
+      const res = mockRes();
+      await packsMod({ method: "POST", headers: headers || {}, body: body || {}, query: query || { packs: "1" }, url: "/api/desks?packs=1" }, res);
+      return res;
+    }
+    async function packGet(headers, query) {
+      const res = mockRes();
+      await packsMod({ method: "GET", headers: headers || {}, body: {}, query: query || {}, url: "/api/desks?packs=1" }, res);
+      return res;
+    }
+    const B = function (key) { return key ? { authorization: "Bearer " + key } : {}; };
+    const stored = function (id, ws) { return (mem.packs || []).find(function (p) { return p && p.id === id && (!ws || p.workspace === ws); }); };
+    const packsJson = function () { return JSON.stringify(mem.packs || []); };
+    const wrow = function (acc, id) { return workersOf(acc).find(function (w) { return w.id === id; }); };
+    const text = function (r) { return String(r.raw == null ? JSON.stringify(r.body) : r.raw); };
+    const noSponsor = function (r, acc) { const t = text(r); return !!acc && t.indexOf(String(acc.id)) < 0 && t.indexOf("keyHash") < 0 && t.indexOf("aia_wk_") < 0; };
+    const isDraftPrivate = function (p) { return !!p && p.status === "draft" && p.visibility === "private"; };
+
+    // Fresh workers for W2 (W1 left Drafter One shut off).
+    [ann, bea].forEach(function (a) { if (a) a.aiWorkers = []; });
+    mem.packs = [];
+    await save();
+    const mkWorker = async function (slug, tok, name) { const r = await acctPost(H(slug, tok), { action: "ai-worker-add", name: name }); return { w: r.body && r.body.aiWorker, key: r.body && r.body.key }; };
+    const A1 = await mkWorker("aw-ann", annPw, "W2 Ann one");
+    const A2 = await mkWorker("aw-ann", annPw, "W2 Ann two");
+    const BW = await mkWorker("aw-bea", beaPw, "W2 Bea");
+    check("w2save", !!(A1.key && A2.key && BW.key && A1.w && A2.w && BW.w), "W2 setup: three workers with keys");
+
+    // key in URL / body / cookie only: 401
+    for (const [label, hdr, body, query] of [
+      ["key in query", {}, { action: "worker-draft-save", name: "Q" }, { packs: "1", key: A1.key }],
+      ["key in body", {}, { action: "worker-draft-save", name: "Q", key: A1.key }, { packs: "1" }],
+      ["key in cookie", { cookie: "aia_session=" + A1.key }, { action: "worker-draft-save", name: "Q" }, { packs: "1" }],
+      ["key in x-session", { "x-session": A1.key }, { action: "worker-draft-save", name: "Q" }, { packs: "1" }],
+      ["no key", {}, { action: "worker-drafts" }, { packs: "1" }],
+      ["unknown key", B("aia_wk_" + "z".repeat(43)), { action: "worker-draft-save", name: "Q" }, { packs: "1" }]
+    ]) {
+      const before = packsJson();
+      const r = await packPost(hdr, body, query);
+      check("w2key", r.statusCode === 401 && held(r) && packsJson() === before, label + " refused 401, nothing saved: " + brief(r));
+    }
+
+    // save: forced draft/private, desk bound, builtBy + review server-owned, no install
+    const shopAnn = wsOf("aw-ann");
+    const deskPackBefore = JSON.stringify(shopAnn && shopAnn.pack || null);
+    let d1 = null;
+    {
+      const k0 = wrow(ann, A1.w.id); if (k0) { k0.calls = []; k0.draftsToday = { day: new Date().toISOString().slice(0, 10), n: 0 }; }
+      const r = await packPost(B(A1.key), { action: "worker-draft-save", name: "Worker Draft One", does: "Drafts.", visibility: "listed", status: "listed", submit: true, share: "listed", listed: true, public: true, desk: "aw-bea", workspace: "aw-bea", builtBy: { worker: "wk_forged", sponsor: "forged" }, aiWorker: true, verified: true, review: { state: "published" } }, { packs: "1", desk: "aw-bea", workspace: "aw-bea" });
+      d1 = r.body && r.body.draft;
+      const p = d1 && stored(d1.id);
+      check("w2save", r.statusCode === 200 && r.body.ok === true && !!d1 && held(r), "worker saves a draft with its Bearer key: " + brief(r));
+      check("w2force", isDraftPrivate(p), "visibility/status/submit/share listed forced to draft + private after normalize: " + JSON.stringify(p && [p.status, p.visibility]));
+      check("w2desk", !!p && p.workspace === "aw-ann", "draft bound to the worker's stored desk, body/query desk ignored: " + (p && p.workspace));
+      check("w2tag", !!p && !!p.builtBy && p.builtBy.worker === A1.w.id && p.builtBy.sponsor === ann.id && !!p.builtBy.at, "server sets builtBy { worker, sponsor, at }: " + JSON.stringify(p && p.builtBy && p.builtBy.worker));
+      check("w2tag", !!p && !!p.review && p.review.state === "waiting" && !!p.review.at && !p.aiWorker && !p.verified, "server sets review waiting; client aiWorker/verified dropped");
+      check("w2save", JSON.stringify(shopAnn && shopAnn.pack || null) === deskPackBefore && r.body.installed === false, "worker draft never installs on any desk");
+      check("w2leak", noSponsor(r, ann) && noSponsor(r, bea), "save reply carries no sponsor account id, key hash or key");
+      const k = wrow(ann, A1.w.id);
+      check("w2save", !!k && k.keys.some(function (x) { return x && x.lastUsedAt; }), "lastUsedAt recorded on the key");
+      check("w2save", !!k && k.draftsToday && k.draftsToday.n === 1, "draftsToday counted: " + JSON.stringify(k && k.draftsToday));
+      check("w2key", !!k && JSON.stringify(mem).indexOf(A1.key) < 0, "raw worker key never stored");
+    }
+
+    // session: worker key never a session for owner pack actions
+    {
+      const before = packsJson();
+      for (const h of [{ "x-workspace": "aw-ann", authorization: "Bearer " + A1.key }, { "x-workspace": "aw-ann", "x-session": A1.key }, { "x-workspace": "aw-ann", cookie: "aia_session=" + A1.key }]) {
+        const r = await packPost(h, { action: "list-pack", name: "Session try", visibility: "listed" });
+        check("w2session", r.statusCode !== 200 && !stored("aw-ann-session-try"), "worker key is not a session for list-pack: " + brief(r).slice(0, 140));
+        const u = await packPost(h, { action: "unlist-pack", id: d1 && d1.id });
+        check("w2session", u.statusCode !== 200, "worker key is not a session for unlist-pack: " + brief(u).slice(0, 140));
+      }
+      check("w2session", packsJson() === before, "session attempts with the worker key change no pack");
+    }
+
+    // sponsor's own pack, then ownership refusals
+    {
+      const r = await packPost(H("aw-ann", annPw), { action: "private-pack", id: "ann-own", name: "Ann own", builtBy: { worker: A1.w.id, sponsor: ann.id, at: "x" }, review: { state: "waiting" } });
+      const own = stored("ann-own");
+      check("w2forge", r.statusCode === 200 && !!own && !own.builtBy && !own.review, "sponsor save with body builtBy/review stores none: " + brief(r).slice(0, 120));
+    }
+    {
+      const r2 = await packPost(B(A2.key), { action: "worker-draft-save", name: "Ann two draft" });
+      check("w2save", r2.statusCode === 200 && r2.body.draft, "second worker of Ann saves its own draft: " + brief(r2).slice(0, 120));
+    }
+    const a2draft = (mem.packs || []).find(function (p) { return p && p.builtBy && p.builtBy.worker === A2.w.id; });
+    for (const [label, id] of [["sponsor's own pack", "ann-own"], ["another worker's draft", a2draft && a2draft.id]]) {
+      const before = packsJson();
+      const r = await packPost(B(A1.key), { action: "worker-draft-save", id: id, name: "Hijack" });
+      check("w2own", (r.statusCode === 403 || r.statusCode === 404) && packsJson() === before, "worker update of " + label + " refused: " + brief(r).slice(0, 140));
+    }
+    // update own draft keeps tag
+    if (d1) {
+      const origAt = stored(d1.id).builtBy.at;
+      const r = await packPost(B(A1.key), { action: "worker-draft-save", id: d1.id, name: "Worker Draft One", does: "Updated.", visibility: "listed", builtBy: { worker: A2.w.id, sponsor: bea.id } });
+      const p = stored(d1.id);
+      check("w2save", r.statusCode === 200 && p.does === "Updated." && isDraftPrivate(p), "worker updates its own draft, still draft/private: " + brief(r).slice(0, 140));
+      check("w2tag", p.builtBy && p.builtBy.worker === A1.w.id && p.builtBy.sponsor === ann.id && p.builtBy.at === origAt, "update keeps the original builtBy");
+      check("w2save", (mem.packs || []).filter(function (p2) { return p2.id === d1.id; }).length === 1, "update does not duplicate the draft");
+    }
+
+    // sponsor edit / publish keeps builtBy; listed pack can't be updated by worker
+    if (d1) {
+      let r = await packPost(H("aw-ann", annPw), { action: "private-pack", id: d1.id, name: "Worker Draft One", does: "Sponsor edit.", builtBy: null });
+      let p = stored(d1.id);
+      check("w2keep", r.statusCode === 200 && p && p.builtBy && p.builtBy.worker === A1.w.id && p.does === "Sponsor edit.", "sponsor edit keeps builtBy: " + brief(r).slice(0, 120));
+      r = await packPost(H("aw-ann", annPw), { action: "publish-pack", id: d1.id, name: "Worker Draft One", builtBy: { worker: "wk_forged" } });
+      p = stored(d1.id);
+      check("w2keep", r.statusCode === 200 && p && p.builtBy && p.builtBy.worker === A1.w.id && p.builtBy.sponsor === ann.id, "sponsor publish keeps builtBy and cannot forge it: " + brief(r).slice(0, 120));
+      const g = await packGet({}, { packs: "1", id: d1.id });
+      check("w2leak", g.statusCode === 200 && noSponsor(g, ann), "public pack read never leaks builtBy.sponsor: " + brief(g).slice(0, 160));
+      const before = packsJson();
+      const u = await packPost(B(A1.key), { action: "worker-draft-save", id: d1.id, name: "Worker Draft One", does: "After publish" });
+      check("w2own", (u.statusCode === 403 || u.statusCode === 404) && packsJson() === before, "worker update of its listed pack refused: " + brief(u).slice(0, 140));
+      const un = await packPost(H("aw-ann", annPw), { action: "unlist-pack", id: d1.id });
+      p = stored(d1.id);
+      check("w2keep", un.statusCode === 200 && p.builtBy && p.builtBy.worker === A1.w.id, "unlist keeps builtBy");
+    }
+
+    // .aia import cannot set builtBy; import over a worker pack keeps stored builtBy
+    {
+      const r = await packPost(H("aw-ann", annPw), { action: "import-pack", filename: "imp.aia", pack: { name: "Imported", id: "imp-forged", builtBy: { worker: A1.w.id, sponsor: ann.id }, review: { state: "waiting" }, aiWorker: true, verified: true } });
+      const p = stored("imp-forged");
+      check("w2forge", r.statusCode === 200 && !!p && !p.builtBy && !p.review && !p.aiWorker && !p.verified, ".aia import with builtBy stores none: " + brief(r).slice(0, 140));
+      if (d1) {
+        const r2 = await packPost(H("aw-ann", annPw), { action: "import-pack", filename: "imp2.aia", pack: { name: "Worker Draft One", id: d1.id, builtBy: { worker: "wk_forged" } } });
+        const p2 = stored(d1.id);
+        check("w2keep", r2.statusCode === 200 && p2 && p2.builtBy && p2.builtBy.worker === A1.w.id, ".aia import over a worker pack keeps stored builtBy: " + brief(r2).slice(0, 120));
+      }
+    }
+
+    // worker-drafts isolation
+    {
+      const r = await packPost(B(A1.key), { action: "worker-drafts" });
+      const ids = ((r.body && r.body.drafts) || []).map(function (d) { return d.id; });
+      check("w2drafts", r.statusCode === 200 && held(r) && !!d1 && ids.indexOf(d1.id) >= 0, "worker-drafts returns this worker's drafts: " + brief(r).slice(0, 160));
+      check("w2drafts", !a2draft || ids.indexOf(a2draft.id) < 0, "worker-drafts never shows another worker's drafts");
+      check("w2drafts", ids.indexOf("ann-own") < 0 && ids.indexOf("imp-forged") < 0, "worker-drafts never shows the sponsor's own packs");
+      check("w2drafts", ((r.body && r.body.drafts) || []).every(function (d) { return d && "review" in d; }), "worker-drafts includes review state");
+      check("w2leak", noSponsor(r, ann) && noSponsor(r, bea), "worker-drafts leaks no sponsor account id or key hash");
+      const rb = await packPost(B(BW.key), { action: "worker-drafts" });
+      check("w2drafts", rb.statusCode === 200 && ((rb.body && rb.body.drafts) || []).length === 0, "Bea's worker sees none of Ann's drafts: " + brief(rb).slice(0, 120));
+    }
+
+    // paused / off / non-human / revoked
+    {
+      await acctPost(H("aw-ann", annPw), { action: "ai-worker-pause", id: A2.w.id });
+      let before = packsJson();
+      let r = await packPost(B(A2.key), { action: "worker-draft-save", name: "Paused save" });
+      check("w2state", r.statusCode === 403 && packsJson() === before, "paused worker key refused 403: " + brief(r).slice(0, 120));
+      r = await packPost(B(A2.key), { action: "worker-drafts" });
+      check("w2state", r.statusCode === 403, "paused worker key cannot read drafts: " + brief(r).slice(0, 120));
+      await acctPost(H("aw-ann", annPw), { action: "ai-worker-resume", id: A2.w.id });
+      const row2 = wrow(ann, A2.w.id);
+      row2.status = "off";
+      before = packsJson();
+      r = await packPost(B(A2.key), { action: "worker-draft-save", name: "Off save" });
+      check("w2state", r.statusCode === 403 && packsJson() === before, "shut-off worker with a live key refused 403: " + brief(r).slice(0, 120));
+      row2.status = "active";
+      const wasKind = ann.kind;
+      ann.kind = "ai";
+      before = packsJson();
+      r = await packPost(B(A2.key), { action: "worker-draft-save", name: "Non human" });
+      check("w2state", r.statusCode === 403 && packsJson() === before, "non-human sponsor's worker key refused 403: " + brief(r).slice(0, 120));
+      if (wasKind === undefined) delete ann.kind; else ann.kind = wasKind;
+      const nk = await acctPost(H("aw-ann", annPw), { action: "ai-worker-new-key", id: A2.w.id });
+      before = packsJson();
+      r = await packPost(B(A2.key), { action: "worker-draft-save", name: "Revoked" });
+      check("w2state", nk.statusCode === 200 && r.statusCode === 401 && packsJson() === before, "revoked key refused 401: " + brief(r).slice(0, 120));
+      A2.key = nk.body && nk.body.key;
+      r = await packPost(B(A2.key), { action: "worker-drafts" });
+      check("w2state", r.statusCode === 200, "the new key works: " + brief(r).slice(0, 120));
+    }
+
+    // open-draft cap 10
+    {
+      const rowB = wrow(bea, BW.w.id);
+      rowB.calls = []; rowB.draftsToday = { day: new Date().toISOString().slice(0, 10), n: 0 };
+      let okN = 0;
+      for (let i = 0; i < 10; i++) {
+        rowB.calls = [];
+        const r = await packPost(B(BW.key), { action: "worker-draft-save", name: "Bea open " + i });
+        if (r.statusCode === 200) okN += 1;
+      }
+      const openN = (mem.packs || []).filter(function (p) { return p && p.builtBy && p.builtBy.worker === BW.w.id; }).length;
+      rowB.calls = [];
+      const r11 = await packPost(B(BW.key), { action: "worker-draft-save", name: "Bea open 11" });
+      check("w2open", okN === 10 && openN === 10 && r11.statusCode === 429 && held(r11), "11th open draft refused 429: " + okN + " " + brief(r11).slice(0, 120));
+      const first = (mem.packs || []).find(function (p) { return p && p.builtBy && p.builtBy.worker === BW.w.id; }) || { id: "bea-missing", name: "Bea missing" };
+      rowB.calls = [];
+      const ru = await packPost(B(BW.key), { action: "worker-draft-save", id: first.id, name: first.name, does: "edit at cap" });
+      check("w2open", ru.statusCode === 200 && (stored(first.id) || {}).does === "edit at cap", "updating an existing open draft still works at the open cap: " + brief(ru).slice(0, 120));
+    }
+
+    // daily cap 20
+    {
+      const rowB = wrow(bea, BW.w.id);
+      const today = new Date().toISOString().slice(0, 10);
+      rowB.draftsToday = { day: today, n: 20 };
+      rowB.calls = [];
+      const first = (mem.packs || []).find(function (p) { return p && p.builtBy && p.builtBy.worker === BW.w.id; }) || { id: "bea-missing", name: "Bea missing" };
+      const before = packsJson();
+      const r = await packPost(B(BW.key), { action: "worker-draft-save", id: first.id, name: first.name, does: "over daily" });
+      check("w2daily", r.statusCode === 429 && held(r) && packsJson() === before, "21st draft save today refused 429: " + brief(r).slice(0, 120));
+      rowB.draftsToday = { day: "2000-01-01", n: 20 };
+      rowB.calls = [];
+      const r2 = await packPost(B(BW.key), { action: "worker-draft-save", id: first.id, name: first.name, does: "new day" });
+      check("w2daily", r2.statusCode === 200 && rowB.draftsToday.day === today && rowB.draftsToday.n === 1, "daily count resets on a new day: " + brief(r2).slice(0, 120));
+    }
+
+    // rate cap 60 / 10 min
+    {
+      const row1 = wrow(ann, A1.w.id);
+      row1.calls = [];
+      for (let i = 0; i < 60; i++) row1.calls.push(Date.now());
+      const before = packsJson();
+      const r = await packPost(B(A1.key), { action: "worker-drafts" });
+      check("w2rate", r.statusCode === 429 && held(r) && packsJson() === before, "61st key call in 10 minutes refused 429: " + brief(r).slice(0, 120));
+      row1.calls = [];
+      for (let i = 0; i < 60; i++) row1.calls.push(Date.now() - 11 * 60 * 1000);
+      const r2 = await packPost(B(A1.key), { action: "worker-drafts" });
+      check("w2rate", r2.statusCode === 200 && row1.calls.length === 1, "calls older than 10 minutes are pruned: " + brief(r2).slice(0, 120));
+    }
+
+    // 80-pack store cap: refuse, never drop
+    {
+      const row1 = wrow(ann, A1.w.id);
+      row1.calls = []; row1.draftsToday = { day: new Date().toISOString().slice(0, 10), n: 0 };
+      // free open-draft slots for A1
+      (mem.packs || []).forEach(function (p) { if (p && p.builtBy && p.builtBy.worker === A1.w.id && p.review) p.review = { state: "sent-back", at: "x" }; });
+      while ((mem.packs || []).length < 80) mem.packs.push({ id: "fill-" + mem.packs.length, name: "fill", workspace: "aw-code", status: "draft", visibility: "private" });
+      const before = packsJson();
+      const oldest = mem.packs[mem.packs.length - 1].id;
+      const r = await packPost(B(A1.key), { action: "worker-draft-save", name: "At eighty" });
+      check("w2full", r.statusCode === 409 && held(r) && mem.packs.length === 80 && packsJson() === before && mem.packs.some(function (p) { return p.id === oldest; }), "new worker draft at 80 packs refused, all 80 kept: " + mem.packs.length + " " + brief(r).slice(0, 120));
+    }
+  }
   try { fs.rmSync(store, { force: true }); } catch (e) {}
 }
 
 function git(args) { return execFileSync("git", args, { cwd: root, encoding: "utf8" }); }
 
 function staticChecks() {
-  const base = "1e47627871f57e3fb91f1be507064da4dc724d36";
+  const base = "986135149e4dc4736964cadfb4ebba4f7ece66d3";
   const pub = fs.readdirSync(path.join(root, "api")).filter(function (f) { return /\.js$/.test(f) && f[0] !== "_"; });
   check("files", pub.length === 13, "13 public api/*.js: " + pub.length);
   const all = git(["ls-files", "api"]).split("\n").filter(function (f) { return /\.js$/.test(f); });
   check("files", all.length === 52, "52 total api js files: " + all.length);
-  const want = { "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7", "api/_packs.js": "c4d4b65a", "api/auth.js": "8d156a73", "api/_myb-ledger.js": "069569bc", "api/_myb-gate.js": "fd60d879", "account.html": "d1c0e70b" };
+  const want = { "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7", "api/auth.js": "8d156a73", "api/_myb-ledger.js": "069569bc", "api/_myb-gate.js": "fd60d879", "account.html": "d1c0e70b" };
   Object.keys(want).forEach(function (f) {
     const h = crypto.createHash("sha1"); const b = fs.readFileSync(path.join(root, f));
     h.update("blob " + b.length + "\0"); h.update(b);
@@ -360,8 +604,9 @@ function staticChecks() {
   let changed = null;
   try { changed = git(["diff", "--name-only", base]).split("\n").filter(Boolean); } catch (e) { changed = null; }
   if (changed) {
-    const allowed = ["api/_account-http.js", "scripts/_api-freeze.js", "scripts/check-ai-workers.js", "package.json"];
-    check("files", changed.every(function (f) { return allowed.indexOf(f) >= 0; }), "only the 4 W1 files differ from 1e476278: " + changed.join(","));
+    const allowed = ["api/_packs.js", "api/_account-http.js", "scripts/_api-freeze.js", "scripts/check-ai-workers.js"];
+    check("files", changed.every(function (f) { return allowed.indexOf(f) >= 0; }), "only the 3 W2 files differ from 98613514: " + changed.join(","));
+    check("files", changed.indexOf("package.json") < 0, "package.json untouched");
   }
   const src = fs.readFileSync(path.join(root, TARGET), "utf8");
   check("source", src.indexOf("_wallets") < 0, "account http does not load the demo wallet module");
@@ -398,13 +643,13 @@ const MUTS = [
   { name: "long names accepted", groups: ["name"], from: "if (!name || name.length > AI_WORKER_NAME_MAX)", to: "if (!name)" },
   { name: "blank names accepted", groups: ["name"], from: "if (!name || name.length > AI_WORKER_NAME_MAX)", to: "if (name.length > AI_WORKER_NAME_MAX)" },
   { name: "any desk accepted", groups: ["desk"], from: "  return owns ? ws : null;\n}\n\nfunction newAiWorkerKey", to: "  return ws;\n}\n\nfunction newAiWorkerKey" },
-  { name: "key stored in plain text", groups: ["key"], from: "    keyHash: aiWorkerHash(key),", to: "    keyHash: key," },
+  { name: "key stored in plain text", groups: ["key", "w2daily", "w2desk", "w2drafts", "w2force", "w2full", "w2key", "w2open", "w2own", "w2rate", "w2save", "w2state", "w2tag"], from: "    keyHash: aiWorkerHash(key),", to: "    keyHash: key," },
   { name: "list leaks keyHash", groups: ["key"], from: "    lastUsedAt: k.lastUsedAt || \"\"\n  };\n}\n\n// Safe view", to: "    lastUsedAt: k.lastUsedAt || \"\",\n    keyHash: k.keyHash\n  };\n}\n\n// Safe view" },
-  { name: "new key leaves the old key live", groups: ["key"], from: "    revokeAiWorkerKeys(hit);\n    const made = newAiWorkerKey(hit);", to: "    const made = newAiWorkerKey(hit);" },
+  { name: "new key leaves the old key live", groups: ["key", "w2state"], from: "    revokeAiWorkerKeys(hit);\n    const made = newAiWorkerKey(hit);", to: "    const made = newAiWorkerKey(hit);" },
   { name: "key rows unbounded", groups: ["key"], from: "  while (worker.keys.length > AI_WORKER_KEYS_CAP) {", to: "  while (false) {" },
   { name: "worker key prefix dropped", groups: ["key"], from: "  const key = AI_WORKER_KEY_PREFIX + crypto.randomBytes(32)", to: "  const key = crypto.randomBytes(32)" },
   { name: "sponsor isolation removed", groups: ["isolation"], from: "  const hit = id ? rows().find((w) => String(w.id) === id) : null;", to: "  const hit = id ? (mem.accounts || []).reduce((f, a) => f || aiWorkerRows(a).find((w) => String(w.id) === id) || null, null) : null;" },
-  { name: "pause does nothing", groups: ["pause"], from: "    hit.status = \"paused\";", to: "" },
+  { name: "pause does nothing", groups: ["pause", "w2state"], from: "    hit.status = \"paused\";", to: "" },
   { name: "resume does nothing", groups: ["pause"], from: "    hit.status = \"active\";", to: "" },
   { name: "shut-off worker can be paused", groups: ["pause"], from: "    if (hit.status === \"off\") return res.status(409).json(Object.assign({ ok: false, error: \"That AI Worker is shut off.\" }, hold));\n    hit.status = \"paused\";", to: "    hit.status = \"paused\";" },
   { name: "shut-off worker can be resumed", groups: ["shut"], from: "    if (hit.status === \"off\") return res.status(409).json(Object.assign({ ok: false, error: \"That AI Worker is shut off and can't be turned back on.\" }, hold));", to: "" },
@@ -413,7 +658,26 @@ const MUTS = [
   { name: "shut off privatizes every listed pack", groups: ["shut"], from: "    if (!p || !p.builtBy || typeof p.builtBy !== \"object\" || p.builtBy.worker !== workerId) return;", to: "    if (!p) return;" },
   { name: "shut off does not set off", groups: ["shut"], from: "  hit.status = \"off\";\n  const revoked", to: "  const revoked" },
   { name: "new key allowed on a shut-off worker", groups: ["shut"], from: "    if (hit.status === \"off\") return res.status(409).json(Object.assign({ ok: false, error: \"That AI Worker is shut off.\" }, hold));\n    revokeAiWorkerKeys(hit);", to: "    revokeAiWorkerKeys(hit);" },
-  { name: "desk.html changed", groups: ["files"], file: "desk.html", from: "<!DOCTYPE", to: "<!doctype" }
+  { name: "desk.html changed", groups: ["files"], file: "desk.html", from: "<!DOCTYPE", to: "<!doctype" },
+  { name: "W2 body builtBy kept on sponsor save", groups: ["w2drafts", "w2forge", "w2own"], file: "api/_packs.js", from: "    else rows.unshift(keepServerOwnedPackFields(row, null));\n    mem.packs = rows.slice(0, 80);\n    const listed", to: "    else { if (body.builtBy) row.builtBy = body.builtBy; rows.unshift(row); }\n    mem.packs = rows.slice(0, 80);\n    const listed" },
+  { name: "W2 .aia import builtBy kept", groups: ["w2drafts", "w2forge"], file: "api/_packs.js", from: "    else rows.unshift(keepServerOwnedPackFields(row, null));\n    mem.packs = rows.slice(0, 80);\n    const added = installPackOnDesk", to: "    else { if (parsed.pack && parsed.pack.builtBy) row.builtBy = parsed.pack.builtBy; rows.unshift(row); }\n    mem.packs = rows.slice(0, 80);\n    const added = installPackOnDesk" },
+  { name: "W2 sponsor edit clears builtBy", groups: ["w2drafts", "w2keep"], file: "api/_packs.js", from: "    if (idx >= 0) rows[idx] = keepServerOwnedPackFields(Object.assign({}, rows[idx], row), priorSaved);", to: "    if (idx >= 0) { rows[idx] = Object.assign({}, rows[idx], row); delete rows[idx].builtBy; }" },
+  { name: "W2 .aia import over worker pack clears builtBy", groups: ["w2drafts", "w2keep"], file: "api/_packs.js", from: "    if (idx >= 0) rows[idx] = keepServerOwnedPackFields(Object.assign({}, rows[idx], row), priorRow);", to: "    if (idx >= 0) { rows[idx] = Object.assign({}, rows[idx], row); delete rows[idx].builtBy; }" },
+  { name: "W2 worker save with visibility listed lists", groups: ["w2force", "w2save"], file: "api/_packs.js", from: "  row.status = \"draft\";\n  row.visibility = \"private\";\n  delete row.builtBy;", to: "  delete row.builtBy;" },
+  { name: "W2 key accepted from URL query", groups: ["w2key"], file: "api/_packs.js", from: "  const key = workerBearerKey(req);", to: "  const key = workerBearerKey(req) || String((req.query && (req.query.key || req.query.workerKey)) || \"\");" },
+  { name: "W2 key accepted from body", groups: ["w2key"], file: "api/_packs.js", from: "  const key = workerBearerKey(req);", to: "  const key = workerBearerKey(req) || String((body && body.key) || \"\");" },
+  { name: "W2 revoked key accepted", groups: ["w2state"], file: "api/_packs.js", from: "  if (!hit || hit.key.revokedAt) return", to: "  if (!hit) return" },
+  { name: "W2 paused or shut-off worker key accepted", groups: ["w2state"], file: "api/_packs.js", from: "  if (worker.status !== \"active\") return", to: "  if (false) return" },
+  { name: "W2 non-human sponsor worker key accepted", groups: ["w2state"], file: "api/_packs.js", from: "  if (require(\"./_account-settings\").kindOf(sponsor) !== \"human\") return", to: "  if (false) return" },
+  { name: "W2 worker updates a pack it did not build", groups: ["w2drafts", "w2own"], file: "api/_packs.js", from: "    if (!b || b.worker !== worker.id) { await save();", to: "    if (false) { await save();" },
+  { name: "W2 worker updates its listed pack", groups: ["w2own"], file: "api/_packs.js", from: "    if (workerPackListed(existing)) { await save();", to: "    if (false) { await save();" },
+  { name: "W2 worker save at 80 packs drops an old pack", groups: ["w2full"], file: "api/_packs.js", from: "    if (rows.length >= PACK_STORE_CAP) { await save();", to: "    if (false) { await save();" },
+  { name: "W2 daily 20 cap removed", groups: ["w2daily"], file: "api/_packs.js", from: "  if ((Number(worker.draftsToday.n) || 0) >= WORKER_DRAFTS_PER_DAY) {", to: "  if (false) {" },
+  { name: "W2 open-draft 10 cap removed", groups: ["w2open"], file: "api/_packs.js", from: "    if (open >= WORKER_OPEN_DRAFTS_CAP) { await save();", to: "    if (false) { await save();" },
+  { name: "W2 60 calls / 10 min cap removed", groups: ["w2rate"], file: "api/_packs.js", from: "  if (recent.length >= WORKER_CALL_CAP) {", to: "  if (false) {" },
+  { name: "W2 worker-drafts returns every pack", groups: ["w2drafts"], file: "api/_packs.js", from: "return b && b.worker === worker.id; }).map(workerDraftView);", to: "return true; }).map(workerDraftView);" },
+  { name: "W2 worker drafts view leaks sponsor id", groups: ["w2leak"], file: "api/_packs.js", from: "builtBy: b ? { worker: String(b.worker), at: b.at || \"\" } : null,", to: "builtBy: b ? { worker: String(b.worker), sponsor: b.sponsor, at: b.at || \"\" } : null," },
+  { name: "W2 worker draft bound to desk named in body", groups: ["w2desk", "w2save", "w2tag"], file: "api/_packs.js", from: "  const desk = String(worker.desk || \"\");", to: "  const desk = String((body && (body.desk || body.workspace)) || worker.desk || \"\");" },
 ];
 
 function applyMutant(dir, m) {
@@ -443,7 +707,7 @@ function mutants() {
   });
   fs.copyFileSync(path.join(root, "scripts/check-ai-workers.js"), path.join(dir, "scripts/check-ai-workers.js"));
   try { execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["add", "-A"], { cwd: dir }); } catch (e) {}
-  const files = [TARGET, "desk.html"];
+  const files = [TARGET, "desk.html", "api/_packs.js"];
   const snaps = {};
   files.forEach(function (f) { snaps[f] = fs.readFileSync(path.join(dir, f), "utf8"); });
   const restore = function () { files.forEach(function (f) { fs.writeFileSync(path.join(dir, f), snaps[f]); }); };
