@@ -11,6 +11,21 @@
 
   var loaded = null;
   var pending = null;
+  var shown = [];
+  // ABL-15 Slice W3: approved lines for worker packs and drafts waiting for the sponsor.
+  var AW_TAG = "Built by an AI Worker";
+  var AW_WAIT = "Waiting for your review";
+  var AW_PUBLISH = "Publish";
+  var AW_BACK = "Send back";
+
+  function workerBuilt(p) {
+    return !!(p && p.builtBy && typeof p.builtBy === "object" && p.builtBy.worker);
+  }
+
+  function waitingReview(p) {
+    if (!workerBuilt(p) || whereOf(p) === "On the public list") return false;
+    return !!(p.review && typeof p.review === "object" && p.review.state === "waiting");
+  }
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -118,14 +133,23 @@
   }
 
   function paintList(rows) {
+    shown = rows;
     if (!rows.length) {
       listEl.innerHTML = "<p>No listings on this desk yet. Write one below, or ask the desk to draft it.</p>";
       return;
     }
     listEl.innerHTML = rows.map(function (p) {
+      var tag = workerBuilt(p) ? "<p class=\"meta\">" + esc(AW_TAG) + "</p>" : "";
+      var wait = waitingReview(p) ? "<p class=\"meta\">" + esc(AW_WAIT) + "</p>" : "";
+      var review = waitingReview(p)
+        ? "<button type=\"button\" class=\"ghost\" data-publish=\"" + esc(p.id) + "\">" + esc(AW_PUBLISH) + "</button>" +
+          "<button type=\"button\" class=\"ghost\" data-sendback=\"" + esc(p.id) + "\">" + esc(AW_BACK) + "</button>"
+        : "";
       return "<article class=\"pack\"><b>" + esc(p.name || p.id) + "</b>" +
+        tag + wait +
         "<p>" + esc(whereOf(p)) + (p.does ? (" · " + esc(p.does)) : "") + "</p>" +
         "<div class=\"row\">" +
+        review +
         "<button type=\"button\" class=\"ghost\" data-edit=\"" + esc(p.id) + "\">Edit</button>" +
         "<button type=\"button\" class=\"ghost\" data-remove=\"" + esc(p.id) + "\">Delete listing</button>" +
         "</div></article>";
@@ -276,7 +300,46 @@
     show("Stopped. Nothing was saved or removed.", true);
   }
 
+  function packById(id) {
+    for (var i = 0; i < shown.length; i++) if (shown[i] && String(shown[i].id) === String(id)) return shown[i];
+    return null;
+  }
+
+  // Publish goes through the existing Yes/Stop step: it stages the existing listed save.
+  // Nothing is listed until the owner taps Yes.
+  async function stagePublish(id) {
+    hideDecide();
+    try {
+      var r = await fetch("/api/desks?packs=1&mine=1&id=" + encodeURIComponent(id), { headers: hdr() });
+      var d = await r.json().catch(function () { return {}; });
+      var pack = d.pack || d.listing;
+      if (!r.ok || !pack) return show((d && d.error) || "Could not open that listing.", false);
+      fill(pack);
+      var share = document.getElementById("share");
+      if (share) share.value = "listed";
+      stageSave();
+    } catch (e) {
+      show("Could not reach the desk.", false);
+    }
+  }
+
+  // Send back keeps the pack private through the existing unlist-pack path, behind Yes/Stop.
+  function stageSendBack(id) {
+    var p = packById(id);
+    stageRemove(id, (p && p.name) || id);
+  }
+
   listEl.addEventListener("click", function (e) {
+    var pub = e.target.closest("[data-publish]");
+    if (pub) {
+      stagePublish(pub.getAttribute("data-publish"));
+      return;
+    }
+    var back = e.target.closest("[data-sendback]");
+    if (back) {
+      stageSendBack(back.getAttribute("data-sendback"));
+      return;
+    }
     var editBtn = e.target.closest("[data-edit]");
     if (editBtn) {
       edit(editBtn.getAttribute("data-edit"));
