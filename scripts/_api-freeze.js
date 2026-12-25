@@ -50,7 +50,7 @@ const PIN = {
   "api/_desk.js": "f4f09898ed35002617d04a5ab6ab67d2b2c2108a",
   "api/_desks-http.js": "c11f0f27c4921cc1c753a956366a86d6cc3e9a6e",
   "api/health.js": "6a343fa31f56bfb4a413176f05ea880027632993",
-  "api/_packs.js": "7c7ff77ad54e736ad30296140f95238a2335f1fb",
+  "api/_packs.js": "f20f2ef82574693e347923862b5d56d4d3707bad",
   "api/_myb-ledger.js": "069569bc22c61e87044e1b5a27e548da259fbb68",
   "api/_myb-gate.js": "fd60d879295fe34708f66017bef7257c4ebfad5f"
 };
