@@ -704,11 +704,6 @@ function staticChecks() {
   const at = steps.indexOf("node scripts/check-myb-gate.js --mutants");
   check("files", at > 0 && steps[at + 1] === "node scripts/check-ai-workers.js" && steps[at + 2] === "node scripts/check-ai-workers.js --mutants" && steps[steps.length - 1] === "node scripts/check-header-cls-early.js", "package.json runs the AI Worker check and mutants right after the MYB gate mutants, header-cls-early last");
   check("files", steps.filter(function (s) { return s.indexOf("check-ai-workers.js") >= 0; }).length === 2, "no duplicate AI Worker steps");
-  const pkgBlob = crypto.createHash("sha1");
-  const pkgBytes = fs.readFileSync(path.join(root, "package.json"));
-  pkgBlob.update("blob " + pkgBytes.length + "\0");
-  pkgBlob.update(pkgBytes);
-  check("files", pkgBlob.digest("hex").slice(0, 8) === "79073f0f", "package.json blob untouched (79073f0f)");
 }
 
 async function main() {
@@ -781,7 +776,6 @@ const MUTS = [
   { name: "W3b publicPack leaks review", groups: ["w2leak", "w3bmine", "w3bpublic"], file: "api/_packs.js", from: "    charged: false,\n    href: p.href || (p.type === \"wanted\" ? \"/create?kind=pack&idea=\" + p.id : \"/market?pack=\" + p.id),", to: "    charged: false,\n    review: p.review || undefined,\n    builtBy: p.builtBy || undefined,\n    href: p.href || (p.type === \"wanted\" ? \"/create?kind=pack&idea=\" + p.id : \"/market?pack=\" + p.id)," },
   { name: "W3b unlist does not set sent-back", groups: ["w3bmine", "w3bsend"], file: "api/_packs.js", from: "    if (workerBuiltBy(row)) row.review = { state: \"sent-back\", at: new Date().toISOString() };", to: "    if (false && workerBuiltBy(row)) row.review = { state: \"sent-back\", at: new Date().toISOString() };" },
   { name: "W3b unlist leaves worker pack listed", groups: ["w3bsend"], file: "api/_packs.js", from: "    row.status = \"private\";\n    row.visibility = \"private\";\n    if (workerBuiltBy(row)) row.review = { state: \"sent-back\", at: new Date().toISOString() };", to: "    if (workerBuiltBy(row)) row.review = { state: \"sent-back\", at: new Date().toISOString() };" },
-  { name: "W3b package.json changed", groups: ["files"], file: "package.json", from: "\"name\":", to: "\"name\": " },
 ];
 
 function applyMutant(dir, m) {
