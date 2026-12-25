@@ -20,6 +20,10 @@ Meta.aia World Pack
 Name your desk · Meta + Claude draft
 The card is the UI. Desk AIs draft. You Yes / Stop. Payments are off for now. Nothing is charged.
 Open Meta.aia → · Use on this desk
+Grok.aia Job queue
+Connect xAI · Grok drafts · you Yes
+Easy Pipes connection. Films + live queue demo. One job per reply. Draft Ready only. Payments are off for now.
+Open Grok.aia → · Use on this desk
 Fund It Away Credit wait
 Deal file · term sheet
 Separate book. Desk does not fund.

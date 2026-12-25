@@ -353,7 +353,7 @@ const RAW_ALLOWED_PHRASES = [
   [PAY_CONSIGN, 1],
   [PAY_QUOTE, 1],
   [PAY_META, 1],
-  ["Payments are off for now.", 4],
+  ["Payments are off for now.", 5],
   ["Switching a plan does not charge.", 1]
 ];
 
