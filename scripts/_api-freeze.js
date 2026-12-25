@@ -52,7 +52,8 @@ const PIN = {
   "api/health.js": "6a343fa31f56bfb4a413176f05ea880027632993",
   "api/_packs.js": "7c7ff77ad54e736ad30296140f95238a2335f1fb",
   "api/_myb-ledger.js": "069569bc22c61e87044e1b5a27e548da259fbb68",
-  "api/_myb-gate.js": "fd60d879295fe34708f66017bef7257c4ebfad5f"
+  "api/_myb-gate.js": "fd60d879295fe34708f66017bef7257c4ebfad5f",
+  "api/_worlds.js": "06697dc2ff3952d3e3dd2464f09dc5cff703aafa"
 };
 
 function lines(text) {
