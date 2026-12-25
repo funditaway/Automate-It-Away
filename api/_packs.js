@@ -799,11 +799,156 @@ function commitPackInstallHistory(opts) {
   return entry;
 }
 
+// ---- ABL-15 Slice W4: server-owned pack counters ----
+// Each stored creator pack row can carry
+//   stats: { since: "YYYY-MM-DD", installs: 0, days: { "YYYY-MM-DD": n } }
+// counted only when an install by another desk saves. The creator's own desk, every desk of the
+// creator's account, and every desk of the sponsor account (builtBy.sponsor) are never counted.
+// The same desk counts again only 7 days after its last counted install. stats.days keeps the
+// last 60 days. statsSeen is the server-only 7-day dedup map: hashed desk keys to the time of
+// that desk's last counted install. It is never copied into any reply or download.
+// Nothing here is shown publicly in W4 (the public scorecard waits for W5). No backfill.
+const PACK_STATS_RECOUNT_MS = 7 * 86400000;
+const PACK_STATS_DAYS_KEEP = 60;
+const PACK_STATS_SEEN_CAP = 500;
+
+function packStatsDay(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function carryStoredPackStats(row, existing) {
+  if (!row || typeof row !== "object") return row;
+  if (existing && existing.stats && typeof existing.stats === "object") row.stats = existing.stats;
+  else delete row.stats;
+  if (existing && existing.statsSeen && typeof existing.statsSeen === "object") row.statsSeen = existing.statsSeen;
+  else delete row.statsSeen;
+  return row;
+}
+
+function storedPackRowFor(pack) {
+  if (!pack || !pack.id || pack.official || pack.wanted) return null;
+  const rows = ensurePacks();
+  const same = rows.find(function (p) { return p === pack; });
+  if (same) return same;
+  return rows.find(function (p) { return p && p.id === pack.id && p.workspace === pack.workspace; }) || null;
+}
+
+function deskSlugsOfAccount(accId) {
+  const out = [];
+  if (!accId) return out;
+  const acc = (mem.accounts || []).find(function (a) { return a && a.id === accId; });
+  if (acc && Array.isArray(acc.desks)) acc.desks.forEach(function (d) { if (d) out.push(String(d)); });
+  (mem.workspaces || []).forEach(function (w) { if (w && w.slug && w.accountId === accId) out.push(String(w.slug)); });
+  return out;
+}
+
+function accountIdsOfDesk(slug, shop) {
+  const out = [];
+  if (!slug) return out;
+  if (shop && shop.accountId) out.push(String(shop.accountId));
+  const ws = (mem.workspaces || []).find(function (w) { return w && w.slug === slug; });
+  if (ws && ws.accountId) out.push(String(ws.accountId));
+  (mem.accounts || []).forEach(function (a) {
+    if (a && a.id && Array.isArray(a.desks) && a.desks.indexOf(slug) >= 0) out.push(String(a.id));
+  });
+  return out;
+}
+
+// True when the installing desk is the pack's own creator desk, or belongs to the creator's
+// account or the sponsor's account.
+function packInstallIsOwnDesk(row, shop, acc) {
+  const desk = String((shop && shop.slug) || "");
+  if (!desk) return true;
+  const creatorDesk = String(row.workspace || "");
+  if (creatorDesk && creatorDesk === desk) return true;
+  const owners = [];
+  if (creatorDesk) accountIdsOfDesk(creatorDesk, null).forEach(function (id) { owners.push(id); });
+  if (row.ownerAccountId) owners.push(String(row.ownerAccountId));
+  const b = row.builtBy && typeof row.builtBy === "object" ? row.builtBy : null;
+  if (b && b.sponsor) owners.push(String(b.sponsor));
+  if (!owners.length) return false;
+  const installers = accountIdsOfDesk(desk, shop);
+  if (acc && acc.id) installers.push(String(acc.id));
+  if (installers.some(function (id) { return owners.indexOf(id) >= 0; })) return true;
+  return owners.some(function (id) {
+    return deskSlugsOfAccount(id).indexOf(desk) >= 0;
+  });
+}
+
+function packStatsSeenKey(desk) {
+  return require("crypto").createHash("sha256").update("pack-stats|" + String(desk || "")).digest("hex").slice(0, 24);
+}
+
+function prunePackStats(row, nowMs) {
+  const stats = row.stats;
+  if (stats && stats.days && typeof stats.days === "object") {
+    const cutoff = packStatsDay(nowMs - (PACK_STATS_DAYS_KEEP - 1) * 86400000);
+    Object.keys(stats.days).forEach(function (k) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || k < cutoff) delete stats.days[k];
+    });
+  } else if (stats) {
+    stats.days = {};
+  }
+  const seen = row.statsSeen;
+  if (seen && typeof seen === "object") {
+    Object.keys(seen).forEach(function (k) {
+      const t = Number(seen[k]);
+      if (!(t > 0) || nowMs - t >= PACK_STATS_RECOUNT_MS) delete seen[k];
+    });
+    const keys = Object.keys(seen);
+    if (keys.length > PACK_STATS_SEEN_CAP) {
+      keys.sort(function (a, b) { return Number(seen[a]) - Number(seen[b]); });
+      keys.slice(0, keys.length - PACK_STATS_SEEN_CAP).forEach(function (k) { delete seen[k]; });
+    }
+  }
+}
+
+// Count one saved install. Returns an undo function, or null when nothing was counted.
+function notePackInstallCount(pack, shop, acc, nowMs) {
+  const row = storedPackRowFor(pack);
+  if (!row || !shop || !shop.slug) return null;
+  const now = Number(nowMs) || Date.now();
+  if (packInstallIsOwnDesk(row, shop, acc)) return null;
+  const beforeStats = row.stats && typeof row.stats === "object" ? JSON.stringify(row.stats) : null;
+  const beforeSeen = row.statsSeen && typeof row.statsSeen === "object" ? JSON.stringify(row.statsSeen) : null;
+  const undo = function () {
+    if (beforeStats == null) delete row.stats; else row.stats = JSON.parse(beforeStats);
+    if (beforeSeen == null) delete row.statsSeen; else row.statsSeen = JSON.parse(beforeSeen);
+  };
+  if (!row.stats || typeof row.stats !== "object" || Array.isArray(row.stats)) {
+    row.stats = { since: packStatsDay(now), installs: 0, days: {} };
+  }
+  if (!row.statsSeen || typeof row.statsSeen !== "object" || Array.isArray(row.statsSeen)) row.statsSeen = {};
+  prunePackStats(row, now);
+  const key = packStatsSeenKey(shop.slug);
+  const last = Number(row.statsSeen[key]);
+  if (last > 0 && now - last < PACK_STATS_RECOUNT_MS) {
+    // Same desk again within 7 days: not counted, and its time is not moved.
+    return undo;
+  }
+  const day = packStatsDay(now);
+  if (!row.stats.since) row.stats.since = day;
+  row.stats.installs = (Number(row.stats.installs) || 0) + 1;
+  if (!row.stats.days || typeof row.stats.days !== "object") row.stats.days = {};
+  row.stats.days[day] = (Number(row.stats.days[day]) || 0) + 1;
+  row.statsSeen[key] = now;
+  prunePackStats(row, now);
+  return undo;
+}
+
 async function finishPackInstall(opts) {
   const shop = opts.shop;
   const previous = opts.previous || installHistory.deskPackSnapshot(shop);
   const entry = commitPackInstallHistory(Object.assign({}, opts, { previous: previous }));
-  const saved = await saveKept(opts.acc, opts.was);
+  const counted = notePackInstallCount(opts.pack, shop, opts.acc);
+  let saved = false;
+  try {
+    saved = await saveKept(opts.acc, opts.was);
+  } catch (e) {
+    if (counted) counted();
+    throw e;
+  }
+  if (!saved && counted) counted();
   if (!saved) {
     installHistory.markFailed(entry, "State did not save.");
     if (opts.revertOnFail !== false) installHistory.restoreDeskPack(shop, previous);
@@ -900,6 +1045,13 @@ function keepServerOwnedPackFields(stored, prior) {
   else delete stored.review;
   delete stored.aiWorker;
   delete stored.verified;
+  // W4 counters: a stored stats / statsSeen is put back on top after any merge, so an edit,
+  // publish, import, unlist or worker save can never set, inflate or clear it. A row that had
+  // none never gains one from the request.
+  if (prior && prior.stats && typeof prior.stats === "object") stored.stats = prior.stats;
+  else delete stored.stats;
+  if (prior && prior.statsSeen && typeof prior.statsSeen === "object") stored.statsSeen = prior.statsSeen;
+  else delete stored.statsSeen;
   return stored;
 }
 
@@ -1022,6 +1174,8 @@ async function workerDraftAction(req, res, body, action) {
     const open = rows.filter(function (p) { return workerOpenDraft(p, worker.id); }).length;
     if (open >= WORKER_OPEN_DRAFTS_CAP) { await save(); return reply(429, { ok: false, error: "Up to 10 drafts waiting for review." }); }
   }
+  if (existing) carryStoredPackStats(row, existing);
+  else { delete row.stats; delete row.statsSeen; }
   const priorBuilt = existing ? workerBuiltBy(existing) : null;
   row.builtBy = priorBuilt
     ? { worker: priorBuilt.worker, sponsor: priorBuilt.sponsor, at: priorBuilt.at || at }
