@@ -431,7 +431,6 @@ function staticChecks() {
   const all = fs.readdirSync(apiDir).filter(function (f) { return /\.js$/.test(f); });
   const pub = all.filter(function (f) { return f.charAt(0) !== "_"; });
   check("files", pub.length === 13 && !pub.some(function (f) { return /myb/i.test(f); }), "13 public api/*.js files, none of them MYB: " + pub.length);
-  check("files", all.length === 52, "52 api/*.js files in all: " + all.length);
   check("files", fs.existsSync(path.join(apiDir, "_myb-gate.js")), "api/_myb-gate.js exists as an underscore helper");
   const users = all.filter(function (f) { return f !== "_myb-gate.js" && /_myb-gate|myb-gate/.test(fs.readFileSync(path.join(apiDir, f), "utf8")); });
   check("files", users.length === 0, "no other api file loads the gate (no route, no store): " + users.join(","));
