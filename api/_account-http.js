@@ -122,6 +122,206 @@ async function voiceKeyAction(req, res, body, action) {
   return res.status(200).json({ ok: true, message: VOICE_KEY_OFF, voiceKey: publicVoiceKey(hit), voiceKeys: rows().filter(Boolean).map(publicVoiceKey) });
 }
 
+// ---- ABL-15 Slice W1: AI Worker records, hashed draft-only keys, pause / resume / shut off ----
+// An AI Worker is not a login. It is a record on its human sponsor's own account row
+// (acc.aiWorkers, inside accounts) plus a draft-only key. It has no password, no session and no
+// seat. Only the sponsor, on a session its own password sign-in proved (provenFor), and only a
+// human-kind account (kindOf === "human"), may add, list, pause, resume, shut off or re-key a
+// worker. The key is "aia_wk_" + random, stored only as keyHash = hashPin("ai-worker|" + key),
+// returned once in the add / new-key reply, and never stored, logged or listed. personOf and the
+// seat checks never read it. Up to 3 AI Workers per sponsor that are not shut off. Shut off is
+// final: status "off", every key revoked (revokedAt), and every listed pack that worker built
+// (builtBy.worker === worker.id) goes private right away, the same change as unlist-pack.
+const AI_WORKER_ACTIONS = ["ai-worker-add", "ai-worker-list", "ai-worker-pause", "ai-worker-resume", "ai-worker-shut-off", "ai-worker-new-key"];
+const AI_WORKER_CAP = 3;
+const AI_WORKER_STORED_CAP = 30;
+const AI_WORKER_KEYS_CAP = 10;
+const AI_WORKER_NAME_MAX = 40;
+const AI_WORKER_KEY_PREFIX = "aia_wk_";
+const AI_WORKER_LISTED = ["listed", "published", "submitted"];
+
+function aiWorkerRows(acc) {
+  return acc && Array.isArray(acc.aiWorkers) ? acc.aiWorkers.filter(Boolean) : [];
+}
+
+function aiWorkerHash(key) {
+  return lib.hashPin("ai-worker|" + String(key || ""));
+}
+
+function publicAiWorkerKey(k) {
+  return {
+    id: String(k.id || ""),
+    createdAt: k.createdAt || "",
+    revokedAt: k.revokedAt || "",
+    lastUsedAt: k.lastUsedAt || ""
+  };
+}
+
+// Safe view: key ids and dates only. Never keyHash, never the raw key.
+function publicAiWorker(w) {
+  const today = w.draftsToday && typeof w.draftsToday === "object" ? w.draftsToday : {};
+  return {
+    id: String(w.id || ""),
+    name: String(w.name || ""),
+    desk: String(w.desk || ""),
+    sponsorId: String(w.sponsorId || ""),
+    createdAt: w.createdAt || "",
+    status: String(w.status || "active"),
+    keys: (Array.isArray(w.keys) ? w.keys : []).filter(Boolean).map(publicAiWorkerKey),
+    draftsToday: { day: String(today.day || ""), n: Number(today.n) || 0 }
+  };
+}
+
+// The sponsor's own Studio desk: a desk this account owns. Never a desk it only holds a seat on.
+function aiWorkerDesk(acc, found, want) {
+  const asked = String(want == null ? "" : want).trim();
+  const slug = lib.slugify(asked || (found && found.workspace && found.workspace.slug) || "");
+  if (asked && slug !== asked.toLowerCase()) return null;
+  const ws = slug ? (mem.workspaces || []).find((w) => w && w.slug === slug) : null;
+  if (!ws || !acc) return null;
+  const owns = lib.deskAccountIdOf(ws) === acc.id || (acc.desks || []).indexOf(ws.slug) >= 0;
+  return owns ? ws : null;
+}
+
+function newAiWorkerKey(worker) {
+  const key = AI_WORKER_KEY_PREFIX + crypto.randomBytes(32).toString("base64url");
+  const row = {
+    id: "wkk_" + crypto.randomBytes(8).toString("hex"),
+    keyHash: aiWorkerHash(key),
+    createdAt: new Date().toISOString(),
+    lastUsedAt: "",
+    revokedAt: ""
+  };
+  if (!Array.isArray(worker.keys)) worker.keys = [];
+  worker.keys.push(row);
+  // Keep the key list bounded: drop the oldest revoked rows first, never a live key.
+  while (worker.keys.length > AI_WORKER_KEYS_CAP) {
+    const i = worker.keys.findIndex((k) => k && k.revokedAt);
+    if (i < 0) break;
+    worker.keys.splice(i, 1);
+  }
+  return { key, row };
+}
+
+function revokeAiWorkerKeys(worker) {
+  const at = new Date().toISOString();
+  let n = 0;
+  (Array.isArray(worker.keys) ? worker.keys : []).forEach((k) => { if (k && !k.revokedAt) { k.revokedAt = at; n += 1; } });
+  return n;
+}
+
+// Same change as unlist-pack (api/_packs.js): status and visibility "private". Only listed packs
+// this worker built; nothing else is touched.
+function privatizeAiWorkerPacks(workerId) {
+  const packs = Array.isArray(mem.packs) ? mem.packs : [];
+  let n = 0;
+  packs.forEach((p) => {
+    if (!p || !p.builtBy || typeof p.builtBy !== "object" || p.builtBy.worker !== workerId) return;
+    const st = String(p.status || "").toLowerCase();
+    const vis = String(p.visibility || "").toLowerCase();
+    if (vis === "private" || st === "private") return;
+    if (AI_WORKER_LISTED.indexOf(st) < 0 && AI_WORKER_LISTED.indexOf(vis) < 0) return;
+    p.status = "private";
+    p.visibility = "private";
+    n += 1;
+  });
+  return n;
+}
+
+async function aiWorkerAction(req, res, body, action) {
+  const hold = { charged: false, collect: "hold" };
+  const { found, account } = authAccount(req);
+  if (!found.workspace || !found.person || !account) {
+    return res.status(401).json(Object.assign({ ok: false, error: "Sign in first." }, hold));
+  }
+  const acc = account;
+  const accountMod = require("./_account");
+  // Every worker management call, list included, needs this account's own password sign-in.
+  if (!accountMod.provenFor(req, acc)) return res.status(403).json(Object.assign(accountMod.signInAgain(), hold));
+  if (!acc.password) return res.status(403).json(Object.assign(accountMod.signInAgain(), hold));
+  // Human sponsors only.
+  if (require("./_account-settings").kindOf(acc) !== "human") {
+    return res.status(403).json(Object.assign({ ok: false, error: "Only a human account can sponsor an AI Worker." }, hold));
+  }
+  const rows = () => aiWorkerRows(acc);
+
+  if (action === "ai-worker-list") {
+    refreshSession(req, res);
+    return res.status(200).json(Object.assign({ ok: true, aiWorkers: rows().map(publicAiWorker) }, hold));
+  }
+
+  if (action === "ai-worker-add") {
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > AI_WORKER_NAME_MAX) {
+      return res.status(400).json(Object.assign({ ok: false, error: "Name the AI Worker, up to 40 characters." }, hold));
+    }
+    const ws = aiWorkerDesk(acc, found, body.desk || body.workspace || body.slug);
+    if (!ws) return res.status(404).json(Object.assign({ ok: false, error: "No desk with that name." }, hold));
+    const live = rows().filter((w) => w.status !== "off").length;
+    if (live >= AI_WORKER_CAP) {
+      return res.status(409).json(Object.assign({ ok: false, error: "Up to 3 AI Workers per sponsor." }, hold));
+    }
+    if (rows().length >= AI_WORKER_STORED_CAP) {
+      return res.status(409).json(Object.assign({ ok: false, error: "This account has too many AI Worker records." }, hold));
+    }
+    const worker = {
+      id: "wk_" + crypto.randomBytes(8).toString("hex"),
+      name: name,
+      desk: ws.slug,
+      sponsorId: acc.id,
+      createdAt: new Date().toISOString(),
+      status: "active",
+      keys: [],
+      draftsToday: { day: new Date().toISOString().slice(0, 10), n: 0 },
+      calls: []
+    };
+    const made = newAiWorkerKey(worker);
+    if (!Array.isArray(acc.aiWorkers)) acc.aiWorkers = [];
+    acc.aiWorkers.push(worker);
+    refreshSession(req, res);
+    await save();
+    return res.status(200).json(Object.assign({ ok: true, key: made.key, aiWorker: publicAiWorker(worker), hint: "Copy this key now. It won't be shown again." }, hold));
+  }
+
+  // Only a worker on this sponsor's own account. Another sponsor's worker id is simply not found.
+  const id = String(body.id || body.workerId || body.worker || "").trim();
+  const hit = id ? rows().find((w) => String(w.id) === id) : null;
+  if (!hit) return res.status(404).json(Object.assign({ ok: false, error: "No AI Worker with that id." }, hold));
+
+  if (action === "ai-worker-pause") {
+    if (hit.status === "off") return res.status(409).json(Object.assign({ ok: false, error: "That AI Worker is shut off." }, hold));
+    hit.status = "paused";
+    refreshSession(req, res);
+    await save();
+    return res.status(200).json(Object.assign({ ok: true, aiWorker: publicAiWorker(hit) }, hold));
+  }
+
+  if (action === "ai-worker-resume") {
+    if (hit.status === "off") return res.status(409).json(Object.assign({ ok: false, error: "That AI Worker is shut off and can't be turned back on." }, hold));
+    hit.status = "active";
+    refreshSession(req, res);
+    await save();
+    return res.status(200).json(Object.assign({ ok: true, aiWorker: publicAiWorker(hit) }, hold));
+  }
+
+  if (action === "ai-worker-new-key") {
+    if (hit.status === "off") return res.status(409).json(Object.assign({ ok: false, error: "That AI Worker is shut off." }, hold));
+    revokeAiWorkerKeys(hit);
+    const made = newAiWorkerKey(hit);
+    refreshSession(req, res);
+    await save();
+    return res.status(200).json(Object.assign({ ok: true, key: made.key, aiWorker: publicAiWorker(hit), hint: "Copy this key now. It won't be shown again." }, hold));
+  }
+
+  // ai-worker-shut-off: final. Keys revoked now, listed packs it built go private now.
+  hit.status = "off";
+  const revoked = revokeAiWorkerKeys(hit);
+  const privatized = privatizeAiWorkerPacks(String(hit.id));
+  refreshSession(req, res);
+  await save();
+  return res.status(200).json(Object.assign({ ok: true, aiWorker: publicAiWorker(hit), revokedKeys: revoked, privatizedPacks: privatized, message: "Shut off. Its key no longer works, and its public packs are private again." }, hold));
+}
+
 function refreshSession(req, res) {
   if (req && req.__aiaSessionToken && typeof lib.sessionCookie === "function") {
     res.setHeader("Set-Cookie", lib.sessionCookie(req.__aiaSessionToken));
@@ -340,6 +540,7 @@ module.exports = async function handler(req, res) {
     if (!require("./_account-settings").accountKindFrom(body.accountKind)) return res.status(400).json({ ok: false, error: "Account kind must be human, ai, or si." });
   }
   if (VOICE_KEY_ACTIONS.indexOf(action) >= 0) return voiceKeyAction(req, res, body, action);
+  if (AI_WORKER_ACTIONS.indexOf(action) >= 0) return aiWorkerAction(req, res, body, action);
   if (ACCOUNT_WRITES.indexOf(action) >= 0) {
     const w = authAccount(req);
     const refused = w.found.person ? require("./_account").writeRefused(req, w.account, action, body) : null;
