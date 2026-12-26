@@ -322,6 +322,213 @@ async function aiWorkerAction(req, res, body, action) {
   return res.status(200).json(Object.assign({ ok: true, aiWorker: publicAiWorker(hit), revokedKeys: revoked, privatizedPacks: privatized, message: "Shut off. Its key no longer works, and its public packs are private again." }, hold));
 }
 
+// ---- ABL-18 Slice AW1b: AI Worlds route on POST/GET /api/account + persisted mem.worlds ----
+// Worlds live in mem.worlds, which api/_lib.js saves and loads with the rest of the store.
+// Every id, owner, status, lineage, audit entry and time is set by api/_worlds.js on the server.
+// Reads: anyone may list / read / export public and observable Worlds that are not sunset.
+// invite-only Worlds, and sunset Worlds, are only for their owner sponsor or the official AIA team.
+// Writes (create, update, fork, freeze, sunset, import) need a signed-in human sponsor (or the
+// official AIA team) on a session that account's own password sign-in proved. Fork, freeze and
+// sunset rules are the core's (api/_worlds.js): non-owners fork only public Worlds, and only the
+// owner or the team freezes or sunsets. Every reply carries Collect HOLD.
+const WORLD_ACTIONS = ["world-list", "world-get", "world-export", "world-create", "world-update", "world-fork", "world-freeze", "world-sunset", "world-import"];
+const WORLD_HOLD = Object.freeze({ charged: false, collect: "hold" });
+
+function worldReply(res, status, body) {
+  return res.status(status).json(Object.assign({}, body, WORLD_HOLD));
+}
+
+// The signed-in account on this request, only when its own password sign-in proved the session.
+function worldViewer(req) {
+  const { found, account } = authAccount(req);
+  if (!found || !found.workspace || !found.person || !account) return { signedIn: false, proven: false, account: null };
+  const proven = require("./_account").provenFor(req, account) && !!account.password;
+  return { signedIn: true, proven: proven, account: account };
+}
+
+function worldActor(acc) {
+  return { sponsorId: String(acc.id || ""), team: require("./_aia-admin").isPlatformAccount(acc) === true };
+}
+
+function worldIsTeam(acc) {
+  return !!acc && require("./_aia-admin").isPlatformAccount(acc) === true;
+}
+
+function worldOwns(w, acc) {
+  if (!w || !acc) return false;
+  if (worldIsTeam(acc)) return true;
+  return !!acc.id && w.ownerSponsorId === acc.id;
+}
+
+// What a viewer may read. acc is the proven account or null (anonymous / unproven).
+function worldCanRead(w, acc) {
+  if (!w || typeof w !== "object") return false;
+  if (worldOwns(w, acc)) return true;
+  if (w.status === "sunset") return false;
+  return w.visibility === "public" || w.visibility === "observable";
+}
+
+// Safe view: publicWorld (no owner id, no audit) and no lineage pointer to a World this viewer
+// may not read, so a public fork never reveals a private parent's id.
+function worldView(W, w, acc) {
+  const v = W.publicWorld(w);
+  if (!v) return null;
+  const hide = (id) => {
+    if (typeof id !== "string" || !id) return false;
+    const p = W.getWorld(mem, id);
+    return !p || !worldCanRead(p, acc);
+  };
+  if (v.lineage) {
+    if (hide(v.lineage.forkedFrom)) v.lineage.forkedFrom = null;
+    if (v.lineage.rootWorldId !== w.id && hide(v.lineage.rootWorldId)) v.lineage.rootWorldId = null;
+  }
+  if (worldOwns(w, acc)) {
+    v.audit = (Array.isArray(w.audit) ? w.audit : []).map((e) => ({
+      at: e && e.at || "",
+      action: e && e.action || "",
+      byYou: !!(e && acc && e.actorSponsorId === acc.id),
+      note: e && typeof e.note === "string" ? e.note : ""
+    }));
+  }
+  return v;
+}
+
+function worldStatus(code) {
+  if (code === "world_not_found") return 404;
+  if (code === "not_owner" || code === "world_not_forkable" || code === "no_sponsor") return 403;
+  if (code === "world_frozen" || code === "world_sunset" || code === "world_not_active" || code === "world_cap") return 409;
+  return 400;
+}
+
+function worldFail(res, r) {
+  return worldReply(res, worldStatus(r && r.code), { ok: false, code: (r && r.code) || "bad_request", error: (r && r.error) || "That World request was refused." });
+}
+
+function worldHoldRefused(src) {
+  if (!src || typeof src !== "object") return false;
+  if (Object.prototype.hasOwnProperty.call(src, "collect") && src.collect !== "hold") return true;
+  if (Object.prototype.hasOwnProperty.call(src, "charged") && src.charged !== false) return true;
+  if (Object.prototype.hasOwnProperty.call(src, "mint") && src.mint !== false) return true;
+  return false;
+}
+
+function worldsQuery(req) {
+  const q = (req && req.query) || {};
+  if (q.worlds === "1" || q.worlds === 1) return q;
+  const url = String((req && req.url) || "");
+  if (/[?&]worlds=1(?:&|$)/.test(url)) {
+    const out = {};
+    url.split("?").slice(1).join("?").split("&").forEach((kv) => {
+      const i = kv.indexOf("=");
+      const k = i < 0 ? kv : kv.slice(0, i);
+      try { out[decodeURIComponent(k)] = i < 0 ? "" : decodeURIComponent(kv.slice(i + 1)); } catch (e) { out[k] = ""; }
+    });
+    return out;
+  }
+  return null;
+}
+
+function worldRows(W) {
+  W.ensureWorldsStore(mem);
+  return mem.worlds;
+}
+
+// GET /api/account?worlds=1[&id=wld_...][&mine=1][&export=1][&sunset=1]
+async function worldsGet(req, res, q) {
+  const W = require("./_worlds");
+  const viewer = worldViewer(req);
+  const acc = viewer.proven ? viewer.account : null;
+  const rows = worldRows(W);
+  const id = typeof q.id === "string" ? q.id.trim() : "";
+  if (id) {
+    const w = W.getWorld(mem, id);
+    if (!worldCanRead(w, acc)) return worldReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+    if (q.export === "1") {
+      const rb = Object.assign(W.exportWorldRulebook(w), WORLD_HOLD);
+      return worldReply(res, 200, { ok: true, world: w.id, rulebook: rb });
+    }
+    return worldReply(res, 200, { ok: true, world: worldView(W, w, acc) });
+  }
+  if (q.mine === "1") {
+    if (!viewer.signedIn) return worldReply(res, 401, { ok: false, error: "Sign in first." });
+    if (!acc) return worldReply(res, 403, require("./_account").signInAgain());
+    const mine = rows.filter((w) => w && typeof w === "object" && (worldIsTeam(acc) || w.ownerSponsorId === acc.id) && (q.sunset === "1" || w.status !== "sunset"));
+    return worldReply(res, 200, { ok: true, worlds: mine.map((w) => worldView(W, w, acc)) });
+  }
+  const list = rows.filter((w) => w && typeof w === "object" && w.status !== "sunset" && (w.visibility === "public" || w.visibility === "observable"));
+  return worldReply(res, 200, { ok: true, worlds: list.map((w) => worldView(W, w, acc)) });
+}
+
+async function worldsAction(req, res, body, action) {
+  const W = require("./_worlds");
+  const b = body && typeof body === "object" ? body : {};
+  const viewer = worldViewer(req);
+  const readOnly = action === "world-list" || action === "world-get" || action === "world-export";
+  if (!readOnly) {
+    if (!viewer.signedIn) return worldReply(res, 401, { ok: false, error: "Sign in first." });
+    if (!viewer.proven) return worldReply(res, 403, require("./_account").signInAgain());
+    const team = worldIsTeam(viewer.account);
+    if (!team && require("./_account-settings").kindOf(viewer.account) !== "human") {
+      return worldReply(res, 403, { ok: false, code: "not_human_sponsor", error: "Only a human sponsor or the official AIA team can change Worlds." });
+    }
+  }
+  const acc = viewer.proven ? viewer.account : null;
+  const rows = worldRows(W);
+  const id = typeof b.id === "string" ? b.id.trim() : (typeof b.worldId === "string" ? b.worldId.trim() : "");
+
+  if (action === "world-list") {
+    if (b.mine === true || b.mine === "1") {
+      if (!viewer.signedIn) return worldReply(res, 401, { ok: false, error: "Sign in first." });
+      if (!acc) return worldReply(res, 403, require("./_account").signInAgain());
+      const mine = rows.filter((w) => w && typeof w === "object" && (worldIsTeam(acc) || w.ownerSponsorId === acc.id) && (b.sunset === true || w.status !== "sunset"));
+      return worldReply(res, 200, { ok: true, worlds: mine.map((w) => worldView(W, w, acc)) });
+    }
+    const list = rows.filter((w) => w && typeof w === "object" && w.status !== "sunset" && (w.visibility === "public" || w.visibility === "observable"));
+    return worldReply(res, 200, { ok: true, worlds: list.map((w) => worldView(W, w, acc)) });
+  }
+
+  if (action === "world-get" || action === "world-export") {
+    const w = id ? W.getWorld(mem, id) : null;
+    if (!worldCanRead(w, acc)) return worldReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+    if (action === "world-export") return worldReply(res, 200, { ok: true, world: w.id, rulebook: Object.assign(W.exportWorldRulebook(w), WORLD_HOLD) });
+    return worldReply(res, 200, { ok: true, world: worldView(W, w, acc) });
+  }
+
+  const actor = worldActor(viewer.account);
+  let r;
+  if (action === "world-create") {
+    r = W.createWorld(mem, b.world && typeof b.world === "object" ? b.world : b, actor);
+  } else if (action === "world-import") {
+    const raw = b.rulebook !== undefined ? b.rulebook : b;
+    let parsed = raw;
+    if (typeof raw === "string") { try { parsed = JSON.parse(raw); } catch (e) { parsed = null; } }
+    if (worldHoldRefused(b) || worldHoldRefused(parsed)) {
+      return worldReply(res, 400, { ok: false, code: "collect_hold", error: "A World rulebook stays on Collect HOLD." });
+    }
+    r = W.importWorldRulebook(mem, raw, actor);
+  } else {
+    const w = id ? W.getWorld(mem, id) : null;
+    if (!w) return worldReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+    if (action === "world-fork") {
+      r = W.forkWorld(mem, id, b.world && typeof b.world === "object" ? b.world : (b.overrides && typeof b.overrides === "object" ? b.overrides : undefined), actor);
+    } else if (action === "world-update") {
+      if (!worldCanRead(w, viewer.account) && !worldOwns(w, viewer.account)) return worldReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+      r = W.updateWorldRulebook(mem, id, b.world && typeof b.world === "object" ? b.world : b.patch, actor);
+    } else if (action === "world-freeze") {
+      if (!worldCanRead(w, viewer.account) && w.visibility === "invite-only") return worldReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+      r = W.freezeWorld(mem, id, actor, typeof b.note === "string" ? b.note : "");
+    } else {
+      if (!worldCanRead(w, viewer.account) && w.visibility === "invite-only") return worldReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+      r = W.sunsetWorld(mem, id, actor, typeof b.note === "string" ? b.note : "");
+    }
+  }
+  if (!r || !r.ok) return worldFail(res, r);
+  refreshSession(req, res);
+  await save();
+  const out = { ok: true, world: worldView(W, r.world, viewer.account) };
+  return worldReply(res, 200, out);
+}
+
 function refreshSession(req, res) {
   if (req && req.__aiaSessionToken && typeof lib.sessionCookie === "function") {
     res.setHeader("Set-Cookie", lib.sessionCookie(req.__aiaSessionToken));
@@ -487,6 +694,8 @@ module.exports = async function handler(req, res) {
   if (await require("./_account-settings").handle(req, res)) return;
 
   if (req.method === "GET") {
+    const wq = worldsQuery(req);
+    if (wq) return worldsGet(req, res, wq);
     if (require("./_account-doors").handleGet(req, res)) return;
     const slug = workspaceOf(req);
     const found = personOf(req, slug);
@@ -541,6 +750,7 @@ module.exports = async function handler(req, res) {
   }
   if (VOICE_KEY_ACTIONS.indexOf(action) >= 0) return voiceKeyAction(req, res, body, action);
   if (AI_WORKER_ACTIONS.indexOf(action) >= 0) return aiWorkerAction(req, res, body, action);
+  if (WORLD_ACTIONS.indexOf(action) >= 0) return worldsAction(req, res, body, action);
   if (ACCOUNT_WRITES.indexOf(action) >= 0) {
     const w = authAccount(req);
     const refused = w.found.person ? require("./_account").writeRefused(req, w.account, action, body) : null;
