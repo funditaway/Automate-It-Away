@@ -18,6 +18,7 @@ const EMPTY = {
   installHistory: [],
   moves: [], trash: [],
   worlds: [],
+  worldLineage: { entities: [], guestPasses: [], partnerships: [], lineageConfig: {} },
   migrations: {}
 };
 const SESSION_DAYS = 14;
@@ -58,6 +59,18 @@ function storePath() {
   }
 }
 
+// ABL-18 Slice AW2b: Guest Passes, paired partnerships, lineage entities and team caps
+// (mem.worldLineage). Worlds stay in mem.worlds; the route joins them at call time.
+function shapeWorldLineage(v) {
+  const src = v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  return {
+    entities: Array.isArray(src.entities) ? src.entities : [],
+    guestPasses: Array.isArray(src.guestPasses) ? src.guestPasses : [],
+    partnerships: Array.isArray(src.partnerships) ? src.partnerships : [],
+    lineageConfig: src.lineageConfig && typeof src.lineageConfig === "object" && !Array.isArray(src.lineageConfig) ? src.lineageConfig : {}
+  };
+}
+
 function shape(parsed) {
   parsed = parsed && typeof parsed === "object" ? parsed : {};
   return {
@@ -80,6 +93,7 @@ function shape(parsed) {
     moves: Array.isArray(parsed.moves) ? parsed.moves : [],
     trash: Array.isArray(parsed.trash) ? parsed.trash : [],
     worlds: Array.isArray(parsed.worlds) ? parsed.worlds : [],
+    worldLineage: shapeWorldLineage(parsed.worldLineage),
     migrations: parsed.migrations && typeof parsed.migrations === "object" && !Array.isArray(parsed.migrations) ? parsed.migrations : {}
   };
 }
@@ -105,6 +119,7 @@ function payload() {
     moves: Array.isArray(mem.moves) ? mem.moves : [],
     trash: Array.isArray(mem.trash) ? mem.trash : [],
     worlds: Array.isArray(mem.worlds) ? mem.worlds : [],
+    worldLineage: shapeWorldLineage(mem.worldLineage),
     migrations: mem.migrations && typeof mem.migrations === "object" ? mem.migrations : {}
   };
 }
@@ -1322,6 +1337,7 @@ function applyStore(parsed) {
   mem.moves = next.moves;
   mem.trash = next.trash;
   mem.worlds = next.worlds;
+  mem.worldLineage = next.worldLineage;
   mem.migrations = next.migrations;
   return mem;
 }

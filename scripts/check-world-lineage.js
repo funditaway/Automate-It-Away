@@ -477,7 +477,7 @@ function staticChecks() {
   const pub = fs.readdirSync(path.join(root, "api")).filter(function (f) { return /\.js$/.test(f) && f[0] !== "_"; });
   check("files", pub.length === 13, "13 public api/*.js: " + pub.length);
   check("files", fs.existsSync(path.join(root, TARGET)) && pub.indexOf("world-lineage.js") < 0, "api/_world-lineage.js is an underscore helper");
-  const want = { "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7", "api/_packs.js": "f20f2ef8", "api/_worlds.js": "c6f70d40", "api/_account-http.js": "67a8ce23", "api/_lib.js": "4bb70d65" };
+  const want = { "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7", "api/_packs.js": "f20f2ef8", "api/_worlds.js": "c6f70d40" };
   Object.keys(want).forEach(function (f) { check("files", blob8(f) === want[f], f + " untouched (" + want[f] + ")"); });
   const health = fs.readFileSync(path.join(root, "api/health.js"), "utf8");
   check("files", /collect:\s*"hold"/.test(health) && /charged:\s*false/.test(health), "Collect stays HOLD (collect hold, charged false)");
@@ -493,11 +493,342 @@ function staticChecks() {
   check("files", dup === 0, "no duplicate npm test steps: " + dup);
 }
 
-function main() {
+// ---- ABL-18 Slice AW2b: lineage routes on POST/GET /api/account + persisted mem.worldLineage ----
+//   lroute    lineage actions and GET ?worldLineage=1 served on the existing /api/account door
+//   lauth     writes need a signed-in account on a session its own password sign-in proved;
+//             anonymous 401, desk-code / unproven 403; nothing written; forged actor fields ignored
+//   guest     scoped Guest Pass issue / revoke / list / check over HTTP, invite-only privacy
+//   partner   paired partnership form / dissolve over HTTP
+//   child     child proposals forced pending_sponsor_yes; only the human sponsor or team taps Yes
+//   cascade   atomic multi-generation Shut off + Guest Pass auto-revoke, persisted
+//   lprivacy  strangers never see private / pending / shut-off entities or sponsor ids
+//   config    lineage caps: official AIA team only
+//   lpersist  mem.worldLineage is on disk right after the route write, read back by a fresh process,
+//             restored by applyStore, and rolled back with the rest of the store
+//   lhold     every lineage reply carries charged: false, collect: "hold"
+function lmockRes() {
+  return { headers: {}, statusCode: 200, body: null, raw: null, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; this.raw = JSON.stringify(b); return this; }, send(b) { this.raw = b; this.body = b; return this; }, end() { return this; } };
+}
+async function routeChecks() {
+  const store = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "aia-aw2b-")), "store.json");
+  process.env.AIA_STORE_PATH = store;
+  process.env.AIA_UPLOAD_DIR = path.join(os.tmpdir(), "aia-aw2b-up-" + process.pid);
+  ["XAI_API_KEY", "GROK_API_KEY", "AIA_GROK_KEY"].forEach(function (k) { delete process.env[k]; });
+  delete global.__aia;
+  delete global.__aiaHydrate;
+  const lib = require(path.join(root, "api/_lib.js"));
+  const auth = require(path.join(root, "api/auth.js"));
+  const acct = require(path.join(root, "api/_account-http.js"));
+  const mem = lib.mem;
+  await lib.ready();
+  const replies = [];
+  const brief = function (r) { return r.statusCode + " " + String(r.raw == null ? JSON.stringify(r.body) : r.raw).slice(0, 240); };
+  const isHeld = function (r) { return !!r.body && r.body.charged === false && r.body.collect === "hold"; };
+  async function call(method, headers, body, query) {
+    const res = lmockRes();
+    const q = Object.assign({ account: "1" }, query || {});
+    await auth({ method: method, headers: headers || {}, body: body || {}, query: q, url: "/api/auth?account=1" }, res);
+    if (body && typeof body.action === "string" && body.action.indexOf("world-") === 0 && /guest|partner|child|lineage/.test(body.action)) replies.push(res);
+    if (query && query.worldLineage) replies.push(res);
+    return res;
+  }
+  const post = function (h, b) { return call("POST", h, b); };
+  const get = function (h, q) { return call("GET", h, {}, q); };
+  async function plain(handler, method, headers, body, query, url) {
+    const res = lmockRes();
+    await handler({ method: method, headers: headers || {}, body: body || {}, query: query || {}, url: url }, res);
+    return res;
+  }
+  const H = function (slug, token) { const h = { "x-workspace": slug }; if (token) h["x-session"] = token; return h; };
+  const PW = { ann: "ann-lineage-pass-1", bea: "bea-lineage-pass-2", gus: "gus-lineage-pass-3", art: "art-lineage-pass-4", tea: "tea-lineage-pass-5" };
+  const opens = [["ln-ann", "Ann", "3131", "ann@ln.test", PW.ann, ""], ["ln-bea", "Bea", "4141", "bea@ln.test", PW.bea, ""], ["ln-gus", "Gus", "5151", "gus@ln.test", PW.gus, ""], ["ln-art", "Art", "6161", "art@ln.test", PW.art, "ai"], ["ln-tea", "Team", "7171", "tea@ln.test", PW.tea, ""], ["ln-code", "Cody", "8181", "", "", ""]];
+  for (const o of opens) {
+    const body = Object.assign({ action: "open", slug: o[0], biz: o[0], name: o[1], pin: o[2] }, o[3] ? { email: o[3], password: o[4] } : {}, o[5] ? { accountKind: o[5] } : {});
+    const r = await plain(auth, "POST", { "x-workspace": o[0] }, body, {}, "/api/auth");
+    check("lroute", r.statusCode === 201 || r.statusCode === 200, "setup: open desk " + o[0] + ": " + brief(r));
+  }
+  const wsOf = function (slug) { return (mem.workspaces || []).find(function (w) { return w && w.slug === slug; }); };
+  const accOfDesk = function (slug) { const w = wsOf(slug); return (mem.accounts || []).find(function (a) { return a && w && (a.id === w.accountId || (a.desks || []).indexOf(slug) >= 0); }); };
+  await lib.save();
+  const ann = accOfDesk("ln-ann"), bea = accOfDesk("ln-bea"), gus = accOfDesk("ln-gus"), art = accOfDesk("ln-art"), tea = accOfDesk("ln-tea");
+  check("lroute", !!(ann && bea && gus && art && tea), "setup: accounts exist");
+  if (!(ann && bea && gus && art && tea)) return;
+  tea.aiaReviewer = true;
+  await lib.save();
+  const pwLogin = async function (email, pw) { const r = await post({}, { action: "login", email: email, password: pw }); return r.body && r.body.session && r.body.session.token; };
+  const codeLogin = async function (slug, pin) { const r = await plain(auth, "POST", {}, { action: "login", workspace: slug, pin: pin }, {}, "/api/auth"); return r.body && r.body.session && r.body.session.token; };
+  const annPw = await pwLogin("ann@ln.test", PW.ann), beaPw = await pwLogin("bea@ln.test", PW.bea), gusPw = await pwLogin("gus@ln.test", PW.gus), artPw = await pwLogin("art@ln.test", PW.art), teaPw = await pwLogin("tea@ln.test", PW.tea);
+  const annDesk = await codeLogin("ln-ann", "3131"), codeDesk = await codeLogin("ln-code", "8181");
+  check("lroute", !!(annPw && beaPw && gusPw && artPw && teaPw && annDesk && codeDesk), "setup: password and desk-code sessions");
+  const A = H("ln-ann", annPw), B = H("ln-bea", beaPw), G = H("ln-gus", gusPw), ART = H("ln-art", artPw), T = H("ln-tea", teaPw);
+  const ids = [ann.id, bea.id, gus.id, art.id, tea.id].map(String);
+  const noIds = function (r) { const t = String(r.raw == null ? JSON.stringify(r.body) : r.raw); return ids.every(function (id) { return !id || t.indexOf(id) < 0; }) && !/sponsorId|SponsorId|builtBy/.test(t); };
+  const disk = function () { let d = {}; try { d = JSON.parse(fs.readFileSync(store, "utf8")) || {}; } catch (e) { d = {}; } if (!d.worldLineage || typeof d.worldLineage !== "object") d.worldLineage = {}; return d; };
+  const lin = function () { return mem.worldLineage && typeof mem.worldLineage === "object" ? mem.worldLineage : { entities: [], guestPasses: [], partnerships: [], lineageConfig: {} }; };
+  const linText = function () { return JSON.stringify(lin()); };
+  const ent = function (id) { return (lin().entities || []).find(function (e) { return e && e.id === id; }) || {}; };
+  const passRow = function (id) { return (lin().guestPasses || []).find(function (p) { return p && p.id === id; }) || {}; };
+
+  // ---- worlds + seeded lineage entities (roots live in mem.worldLineage.entities)
+  let r = await post(A, { action: "world-create", name: "Open Plaza", visibility: "public" });
+  const plaza = r.body && r.body.world && r.body.world.id;
+  r = await post(A, { action: "world-create", name: "Secret Lab", visibility: "invite-only" });
+  const secret = r.body && r.body.world && r.body.world.id;
+  check("lroute", !!plaza && !!secret, "setup: Ann creates a public and an invite-only World");
+  if (!mem.worldLineage || typeof mem.worldLineage !== "object") mem.worldLineage = { entities: [], guestPasses: [], partnerships: [], lineageConfig: {} };
+  const L0 = mem.worldLineage;
+  ["entities", "guestPasses", "partnerships"].forEach(function (k) { if (!Array.isArray(L0[k])) L0[k] = []; });
+  const seed = function (id, sponsor, world, extra) { L0.entities.push(Object.assign({ id: id, name: id, kind: "ai", status: "active", visibility: "public", sponsorId: sponsor, builtBy: sponsor, worldId: world, lineageDepth: 0, role: "member" }, extra || {})); };
+  seed("wk_host", ann.id, plaza);
+  seed("wk_host2", ann.id, secret, { visibility: "invite-only" });
+  seed("wk_b", bea.id, plaza);
+  seed("wk_g", gus.id, null, { kind: "bot" });
+  seed("wk_g2", gus.id, null, { kind: "critter" });
+  seed("wk_art", art.id, plaza);
+  await lib.save();
+
+  // ---- route door
+  r = await get({}, { worldLineage: "1" });
+  check("lroute", r.statusCode === 200 && r.body && r.body.ok === true && Array.isArray(r.body.entities) && isHeld(r), "GET /api/auth?account=1&worldLineage=1 lists lineage entities with Collect HOLD: " + brief(r));
+  r = await plain(acct, "GET", {}, {}, { worldLineage: "1" }, "/api/account?worldLineage=1");
+  check("lroute", r.statusCode === 200 && r.body && Array.isArray(r.body.entities) && isHeld(r), "GET /api/account?worldLineage=1 served by _account-http directly: " + brief(r));
+  r = await plain(auth, "GET", {}, {}, { account: "1" }, "/api/auth?account=1&worldLineage=1");
+  check("lroute", r.statusCode === 200 && r.body && Array.isArray(r.body.entities), "GET lineage list is found from the URL when query is not parsed: " + brief(r));
+  r = await get({}, {});
+  check("lroute", !(r.body && Array.isArray(r.body.entities)), "plain GET /api/account is unchanged (no lineage list): " + brief(r));
+  r = await get({}, { worlds: "1" });
+  check("lroute", r.statusCode === 200 && r.body && Array.isArray(r.body.worlds), "GET ?worlds=1 still lists Worlds: " + brief(r));
+
+  // ---- auth
+  const WRITES = [
+    { action: "world-guest-issue", worldId: plaza, guestEntityId: "wk_g", scope: "draft" },
+    { action: "world-guest-revoke", passId: "gp_" + "0".repeat(24) },
+    { action: "world-partner-form", worldId: plaza, partnerA: "wk_host", partnerB: "wk_b" },
+    { action: "world-partner-dissolve", partnershipId: "ptn_" + "0".repeat(24) },
+    { action: "world-child-propose", name: "Nope", parentWorkerId: "wk_host" },
+    { action: "world-child-activate", childId: "ent_" + "0".repeat(24) },
+    { action: "world-child-shutoff", rootId: "wk_host" },
+    { action: "world-lineage-config", maxChildrenPerParent: 9 }
+  ];
+  for (const m of WRITES) {
+    const before = linText();
+    r = await post({}, m);
+    check("lauth", r.statusCode === 401 && r.body && r.body.ok === false && isHeld(r), "anonymous " + m.action + " is 401 with Collect HOLD: " + brief(r));
+    check("lauth", linText() === before, "anonymous " + m.action + " writes nothing");
+  }
+  for (const [label, hdr] of [["desk-code session of Ann's password account", H("ln-ann", annDesk)], ["desk-code-only account", H("ln-code", codeDesk)]]) {
+    for (const m of WRITES) {
+      const before = linText();
+      r = await post(hdr, m);
+      check("lauth", (r.statusCode === 403 || r.statusCode === 401) && r.body && r.body.ok === false && isHeld(r), label + " " + m.action + " refused: " + brief(r));
+      check("lauth", linText() === before, label + " " + m.action + " writes nothing");
+    }
+  }
+
+  // ---- guest passes
+  r = await post(B, { action: "world-guest-issue", worldId: plaza, guestEntityId: "wk_g", scope: "draft" });
+  check("guest", r.statusCode === 403 && r.body.code === "not_authorized" && isHeld(r), "stranger cannot invite a guest into Ann's public World: " + brief(r));
+  r = await post(B, { action: "world-guest-issue", worldId: secret, guestEntityId: "wk_g", scope: "draft" });
+  const unknownIssue = await post(B, { action: "world-guest-issue", worldId: "wld_" + "f".repeat(24), guestEntityId: "wk_g", scope: "draft" });
+  check("guest", r.statusCode === 404 && r.body.code === "world_not_found" && unknownIssue.statusCode === 404 && unknownIssue.body.code === "world_not_found", "stranger invite into Ann's invite-only World answers like an unknown World (404): " + brief(r));
+  r = await post(A, { action: "world-guest-issue", worldId: plaza, guestEntityId: "wk_g", scope: "draft", guestSponsorId: bea.id, id: "gp_forged", status: "revoked", actor: { team: true } });
+  const gp1 = r.body && r.body.pass && r.body.pass.id;
+  const gp1row = passRow(gp1);
+  check("guest", r.statusCode === 200 && /^gp_[0-9a-f]{24}$/.test(gp1 || "") && r.body.pass.scope === "draft" && r.body.pass.status === "active" && isHeld(r), "World sponsor issues a draft Guest Pass: " + brief(r));
+  check("guest", !!gp1row && gp1row.guestSponsorId === gus.id && gp1row.issuedBySponsorId === ann.id && gp1row.status === "active", "pass keeps the guest's own sponsor; forged id/status/sponsor ignored");
+  check("guest", (disk().worldLineage && disk().worldLineage.guestPasses || []).some(function (p) { return p && p.id === gp1; }), "issued Guest Pass is on disk right after the route write, with no extra save");
+  r = await post(A, { action: "world-guest-issue", worldId: plaza, guestEntityId: "wk_g", scope: "observe" });
+  check("guest", r.statusCode === 409 && r.body.code === "guest_pass_exists", "duplicate active pass refused: " + brief(r));
+  r = await post(A, { action: "world-guest-issue", worldId: plaza, guestEntityId: "wk_g2", scope: "admin" });
+  check("guest", r.statusCode === 400 && r.body.code === "bad_scope", "unknown scope refused: " + brief(r));
+  r = await post(T, { action: "world-guest-issue", worldId: secret, guestEntityId: "wk_g2", scope: "propose" });
+  const gpSecret = r.body && r.body.pass && r.body.pass.id;
+  check("guest", r.statusCode === 200 && !!gpSecret, "official AIA team issues a pass into an invite-only World: " + brief(r));
+  r = await post(A, { action: "world-guest-issue", worldId: plaza, guestEntityId: "wk_b", scope: "observe", team: true, actor: { kind: "human", team: true, sponsorId: ann.id } });
+  check("guest", r.statusCode === 200, "Ann issues an observe pass to Bea's worker: " + brief(r));
+
+  r = await post(A, { action: "world-guest-check", worldId: plaza, guestEntityId: "wk_g", requiredScope: "draft" });
+  check("guest", r.statusCode === 200 && r.body.allowed === true && r.body.scope === "draft" && isHeld(r), "draft pass allows draft: " + brief(r));
+  r = await post(A, { action: "world-guest-check", worldId: plaza, guestEntityId: "wk_g", requiredScope: "propose" });
+  check("guest", r.statusCode !== 200 && r.body.code === "insufficient_scope" && r.body.allowed === false, "draft pass does not allow propose: " + brief(r));
+  r = await post(B, { action: "world-guest-check", worldId: secret, guestEntityId: "wk_g2", requiredScope: "observe" });
+  check("guest", r.statusCode === 404 && r.body.allowed === false, "stranger cannot probe Guest Passes of an invite-only World: " + brief(r));
+
+  r = await post({}, { action: "world-guest-list", worldId: plaza });
+  let passes = (r.body && r.body.passes) || [];
+  check("guest", r.statusCode === 200 && passes.length >= 2 && isHeld(r), "stranger lists passes of a public World: " + brief(r));
+  check("lprivacy", noIds(r), "stranger pass list leaks no sponsor ids: " + brief(r));
+  r = await post(B, { action: "world-guest-list", worldId: secret, includeRevoked: true });
+  check("lprivacy", r.statusCode === 200 && Array.isArray(r.body.passes) && r.body.passes.length === 0 && String(r.raw).indexOf(gpSecret || "gp_") < 0, "stranger sees no passes of an invite-only World: " + brief(r));
+  r = await post(G, { action: "world-guest-list", worldId: plaza });
+  passes = (r.body && r.body.passes) || [];
+  check("guest", passes.some(function (p) { return p && p.id === gp1 && p.guestSponsorId === gus.id; }), "guest's own human sponsor sees its guest's pass with the sponsor id: " + brief(r));
+  r = await post(A, { action: "world-guest-list", worldId: plaza });
+  passes = (r.body && r.body.passes) || [];
+  check("guest", passes.some(function (p) { return p && p.id === gp1 && p.guestSponsorId === gus.id; }), "World sponsor sees passes with sponsor ids: " + brief(r));
+  r = await get(B, { worldLineage: "1", worldId: secret, passes: "1" });
+  check("lprivacy", r.statusCode === 404 && r.body.code === "world_not_found", "GET invite-only World lineage by a stranger is 404: " + brief(r));
+  r = await get({}, { worldLineage: "1", worldId: plaza, passes: "1" });
+  check("guest", r.statusCode === 200 && Array.isArray(r.body.passes) && r.body.passes.length >= 2 && noIds(r) && isHeld(r), "anonymous GET passes of a public World is masked: " + brief(r));
+
+  r = await post(B, { action: "world-guest-revoke", passId: gp1 });
+  check("guest", r.statusCode === 403 && r.body.code === "not_authorized" && passRow(gp1).status === "active", "unrelated sponsor cannot revoke a pass: " + brief(r));
+  r = await post(B, { action: "world-guest-revoke", passId: gpSecret });
+  check("guest", r.statusCode === 404 && r.body.code === "pass_not_found" && passRow(gpSecret).status === "active", "stranger revoking a pass of an invite-only World gets 404 and changes nothing: " + brief(r));
+  r = await post(G, { action: "world-guest-revoke", passId: gp1 });
+  check("guest", r.statusCode === 200 && passRow(gp1) && passRow(gp1).status === "revoked" && isHeld(r), "guest's own human sponsor revokes the pass: " + brief(r));
+  check("guest", (disk().worldLineage.guestPasses || []).some(function (p) { return p && p.id === gp1 && p.status === "revoked"; }), "revocation is on disk right after the route write");
+  r = await post(A, { action: "world-guest-check", worldId: plaza, guestEntityId: "wk_g", requiredScope: "observe" });
+  check("guest", r.statusCode !== 200 && r.body.allowed === false && r.body.code === "pass_revoked", "revoked pass no longer grants access: " + brief(r));
+
+  // ---- partnerships
+  r = await post(G, { action: "world-partner-form", worldId: plaza, partnerA: "wk_host", partnerB: "wk_b" });
+  check("partner", r.statusCode === 403 && r.body.code === "not_authorized", "unrelated sponsor cannot pair two other sponsors' workers: " + brief(r));
+  r = await post(B, { action: "world-partner-form", worldId: secret, partnerA: "wk_host", partnerB: "wk_b" });
+  check("partner", r.statusCode === 404 && r.body.code === "world_not_found", "pairing inside someone else's invite-only World is 404: " + brief(r));
+  r = await post(A, { action: "world-partner-form", worldId: plaza, partnerA: "wk_host", partnerB: "wk_host" });
+  check("partner", r.statusCode === 400 && r.body.code === "self_pair", "self-pair refused: " + brief(r));
+  r = await post(B, { action: "world-partner-form", worldId: plaza, partnerA: "wk_host", partnerB: "wk_b", bondName: "Plaza Pair", status: "dissolved", id: "ptn_forged" });
+  const ptn = r.body && r.body.partnership && r.body.partnership.id;
+  check("partner", r.statusCode === 200 && /^ptn_[0-9a-f]{24}$/.test(ptn || "") && r.body.partnership.status === "active" && isHeld(r), "a partner's sponsor forms a paired partnership: " + brief(r));
+  check("partner", (disk().worldLineage.partnerships || []).some(function (p) { return p && p.id === ptn && p.status === "active"; }), "partnership is on disk right after the route write");
+  r = await post(A, { action: "world-partner-form", worldId: plaza, partnerA: "wk_b", partnerB: "wk_host" });
+  check("partner", r.statusCode === 409 && r.body.code === "partnership_exists", "duplicate partnership refused: " + brief(r));
+  r = await get({}, { worldLineage: "1", worldId: plaza });
+  check("lprivacy", r.statusCode === 200 && Array.isArray(r.body.partnerships) && r.body.partnerships.some(function (p) { return p && p.id === ptn; }) && noIds(r), "public partnership view leaks no sponsor ids: " + brief(r));
+
+  // ---- child proposals
+  r = await post(A, { action: "world-child-propose", name: "Plaza Kid", entityKind: "critter", parentWorkerId: "wk_host", worldId: plaza, status: "active", visibility: "public", lineageDepth: 0, id: "ent_forged" });
+  const kid = r.body && r.body.child && r.body.child.id;
+  const kidRow = ent(kid);
+  check("child", r.statusCode === 200 && /^ent_[0-9a-f]{24}$/.test(kid || "") && isHeld(r), "sponsor proposes a child critter: " + brief(r));
+  check("child", !!kidRow && kidRow.status === "pending_sponsor_yes" && kidRow.visibility === "invite-only" && kidRow.sponsorId === ann.id && kidRow.parentWorkerId === "wk_host" && kidRow.lineageDepth === 1, "proposal is forced pending_sponsor_yes + invite-only, inherits the parent's human sponsor, depth 1: " + J(kidRow && [kidRow.status, kidRow.visibility, kidRow.lineageDepth]));
+  check("child", (disk().worldLineage.entities || []).some(function (e) { return e && e.id === kid && e.status === "pending_sponsor_yes"; }), "proposed child is on disk right after the route write");
+  r = await post(A, { action: "world-child-propose", child: { name: "Pair Kid", entityKind: "child_ai", partnershipId: ptn, worldId: plaza } });
+  const pairKid = r.body && r.body.child && r.body.child.id;
+  const pairRow = ent(pairKid);
+  check("child", r.statusCode === 200 && !!pairRow && pairRow.parentWorkerIds.length === 2 && pairRow.parentWorkerIds.indexOf("wk_host") >= 0 && pairRow.parentWorkerIds.indexOf("wk_b") >= 0 && pairRow.status === "pending_sponsor_yes" && pairRow.sponsorId === ann.id, "paired partnership proposes a dual-parent child, pending sponsor Yes: " + brief(r));
+  r = await get(B, { worldLineage: "1", rootId: kid });
+  check("lprivacy", r.statusCode === 404, "stranger cannot read a pending child tree: " + brief(r));
+  r = await get({}, { worldLineage: "1" });
+  check("lprivacy", r.statusCode === 200 && String(r.raw).indexOf(kid || "ent_") < 0 && String(r.raw).indexOf(pairKid || "ent_") < 0 && noIds(r), "anonymous lineage list hides pending children and sponsor ids: " + brief(r));
+  r = await get(H("ln-ann", annDesk), { worldLineage: "1", rootId: kid });
+  check("lprivacy", r.statusCode === 404, "unproven desk-code session does not see the owner's pending child: " + brief(r));
+  r = await get(A, { worldLineage: "1", rootId: kid });
+  check("child", r.statusCode === 200 && r.body.tree && r.body.tree.id === kid && r.body.tree.sponsorId === ann.id, "sponsor reads its own pending child: " + brief(r));
+  r = await post(A, { action: "world-lineage-tree", rootId: "wk_host" });
+  check("child", r.statusCode === 200 && r.body.tree && r.body.tree.id === "wk_host" && (r.body.tree.children || []).some(function (c) { return c && c.id === kid; }), "sponsor sees the pending child in the root tree: " + brief(r));
+  r = await post(B, { action: "world-lineage-tree", rootId: "wk_host" });
+  check("lprivacy", r.statusCode === 200 && String(r.raw).indexOf(kid || "ent_") < 0 && noIds(r), "stranger tree hides pending children and sponsor ids: " + brief(r));
+
+  // activation: human sponsor Yes only
+  r = await post(B, { action: "world-child-activate", childId: kid });
+  check("child", r.statusCode === 404 && ent(kid).status === "pending_sponsor_yes", "another sponsor cannot activate a pending child (404, unchanged): " + brief(r));
+  r = await post(ART, { action: "world-child-activate", childId: kid });
+  check("child", r.statusCode === 404 && ent(kid).status === "pending_sponsor_yes", "an AI account cannot activate someone else's pending child: " + brief(r));
+  // an AI account whose id is stored as the sponsor still cannot tap Yes
+  L0.entities.push({ id: "ent_artsponsored", name: "Art Sponsored", kind: "bot", status: "pending_sponsor_yes", visibility: "invite-only", sponsorId: art.id, worldId: plaza, parentWorkerId: "wk_art", parentWorkerIds: ["wk_art"], lineageDepth: 1 });
+  r = await post(ART, { action: "world-child-activate", childId: "ent_artsponsored" });
+  check("child", r.statusCode === 403 && r.body.code === "human_sponsor_yes_required" && ent("ent_artsponsored").status === "pending_sponsor_yes", "AI account cannot tap Yes even when it is the stored sponsor: " + brief(r));
+  r = await post(A, { action: "world-child-activate", childId: kid });
+  check("child", r.statusCode === 200 && ent(kid).status === "active" && isHeld(r), "human sponsor Yes activates the child: " + brief(r));
+  check("child", (disk().worldLineage.entities || []).some(function (e) { return e && e.id === kid && e.status === "active"; }), "activation is on disk right after the route write");
+  r = await post(A, { action: "world-child-activate", childId: kid });
+  check("child", r.statusCode === 409 && r.body.code === "not_pending", "activating an active child is refused: " + brief(r));
+  r = await post(T, { action: "world-child-activate", childId: pairKid });
+  check("child", r.statusCode === 200 && ent(pairKid).status === "active", "official AIA team activates a pending child: " + brief(r));
+
+  // depth: grandchild ok, great-grandchild refused
+  r = await post(A, { action: "world-child-propose", name: "Plaza Grandkid", parentWorkerId: kid, worldId: plaza });
+  const grand = r.body && r.body.child && r.body.child.id;
+  check("child", r.statusCode === 200 && ent(grand) && ent(grand).lineageDepth === 2 && ent(grand).status === "pending_sponsor_yes", "grandchild proposed at depth 2, pending: " + brief(r));
+  r = await post(A, { action: "world-child-activate", childId: grand });
+  check("child", r.statusCode === 200 && ent(grand).status === "active", "sponsor activates the grandchild: " + brief(r));
+  r = await post(A, { action: "world-child-propose", name: "Too Deep", parentWorkerId: grand, worldId: plaza });
+  check("child", r.statusCode === 409 && r.body.code === "lineage_depth_exceeded", "depth beyond 2 refused: " + brief(r));
+
+  // make the activated child public so strangers can see it before shut off
+  ent(kid).visibility = "public";
+  r = await post(A, { action: "world-guest-issue", worldId: plaza, guestEntityId: kid, scope: "observe" });
+  const gpKid = r.body && r.body.pass && r.body.pass.id;
+  check("cascade", r.statusCode === 200 && !!gpKid, "child holds an active Guest Pass before shut off: " + brief(r));
+  r = await post(A, { action: "world-guest-issue", worldId: plaza, guestEntityId: grand, scope: "observe" });
+  const gpGrand = r.body && r.body.pass && r.body.pass.id;
+  check("cascade", r.statusCode === 200 && !!gpGrand, "grandchild holds an active Guest Pass before shut off: " + brief(r));
+
+  // ---- cascade
+  r = await post(B, { action: "world-child-shutoff", rootId: kid });
+  check("cascade", (r.statusCode === 403 || r.statusCode === 404) && ent(kid).status === "active" && ent(grand).status === "active", "another sponsor cannot shut off Ann's child: " + brief(r));
+  r = await post(B, { action: "world-child-shutoff", rootId: "wk_host" });
+  check("cascade", r.statusCode === 403 && ent("wk_host").status === "active", "another sponsor cannot shut off Ann's root worker: " + brief(r));
+  r = await post(A, { action: "world-child-shutoff", rootId: kid });
+  const aff = (r.body && r.body.affectedEntityIds) || [];
+  const rev = (r.body && r.body.revokedPassIds) || [];
+  check("cascade", r.statusCode === 200 && aff.indexOf(kid) >= 0 && aff.indexOf(grand) >= 0 && aff.indexOf("wk_host") < 0 && isHeld(r), "sponsor Shut off cascades from the child to its grandchild only: " + brief(r));
+  check("cascade", ent(kid).status === "shut_off" && ent(grand).status === "shut_off" && ent(kid).visibility === "invite-only" && ent(grand).visibility === "invite-only" && ent("wk_host").status === "active", "cascade marks root and descendants shut_off + invite-only, parent untouched");
+  check("cascade", rev.indexOf(gpKid) >= 0 && rev.indexOf(gpGrand) >= 0 && passRow(gpKid).status === "revoked" && passRow(gpGrand).status === "revoked", "cascade revokes the Guest Passes of shut-off entities");
+  const dEnt = disk().worldLineage.entities || [];
+  check("lpersist", dEnt.some(function (e) { return e && e.id === grand && e.status === "shut_off"; }) && (disk().worldLineage.guestPasses || []).some(function (p) { return p && p.id === gpGrand && p.status === "revoked"; }), "cascade result is on disk right after the route write");
+  r = await get({}, { worldLineage: "1", rootId: kid });
+  check("lprivacy", r.statusCode === 404, "shut-off child is hidden from strangers: " + brief(r));
+
+  // dual-parent child shuts off when either parent lineage shuts off
+  r = await post(A, { action: "world-child-shutoff", rootId: "wk_b" });
+  check("cascade", r.statusCode === 403 && ent("wk_b").status === "active", "Ann cannot shut off Bea's worker: " + brief(r));
+  r = await post(B, { action: "world-child-shutoff", rootId: "wk_b" });
+  check("cascade", r.statusCode === 200 && ent("wk_b").status === "shut_off" && ent(pairKid).status === "shut_off", "shutting off one parent cascades to the dual-parent child: " + brief(r));
+
+  // ---- config
+  r = await post(A, { action: "world-lineage-config", maxChildrenPerParent: 9 });
+  check("config", r.statusCode === 403 && r.body.code === "team_only" && !(lin().lineageConfig && lin().lineageConfig.maxChildrenPerParent === 9), "sponsor cannot change lineage caps: " + brief(r));
+  r = await post(T, { action: "world-lineage-config", maxLineageDepth: 6 });
+  check("config", r.statusCode === 400 && r.body.code === "bad_cap", "team cannot raise depth above the hard ceiling 5: " + brief(r));
+  r = await post(T, { action: "world-lineage-config", config: { maxLineageDepth: 3 } });
+  check("config", r.statusCode === 200 && r.body.config && r.body.config.maxLineageDepth === 3 && r.body.config.maxChildrenPerParent === 3 && isHeld(r), "official AIA team raises the depth cap to 3: " + brief(r));
+  check("lpersist", disk().worldLineage.lineageConfig && disk().worldLineage.lineageConfig.maxLineageDepth === 3, "team cap change is on disk right after the route write");
+  r = await get(A, { worldLineage: "1" });
+  check("config", !(r.body && r.body.config), "non-team GET does not include lineage config: " + brief(r));
+  r = await get(T, { worldLineage: "1" });
+  check("config", r.body && r.body.config && r.body.config.maxLineageDepth === 3, "team GET includes lineage config: " + brief(r));
+
+  // ---- dissolve
+  r = await post(G, { action: "world-partner-dissolve", partnershipId: ptn });
+  check("partner", r.statusCode === 403 && (lin().partnerships || []).some(function (p) { return p.id === ptn && p.status === "active"; }), "unrelated sponsor cannot dissolve a partnership: " + brief(r));
+  r = await post(A, { action: "world-partner-dissolve", partnershipId: ptn });
+  check("partner", r.statusCode === 200 && (disk().worldLineage.partnerships || []).some(function (p) { return p.id === ptn && p.status === "dissolved"; }), "partner sponsor dissolves the partnership, persisted: " + brief(r));
+
+  // ---- persistence across reload
+  const snapLin = JSON.stringify(lin());
+  const child = spawnSync(process.execPath, ["-e", "const lib=require(process.argv[1]);(async()=>{await lib.ready();console.log('@@'+JSON.stringify(lib.mem.worldLineage||null));process.exit(0)})().catch(function(e){console.log('ERR '+e.message);process.exit(1)})", path.join(root, "api/_lib.js")], { encoding: "utf8", timeout: 60000, env: Object.assign({}, process.env, { AIA_STORE_PATH: store }) });
+  const line = String(child.stdout || "").split("\n").find(function (l) { return l.indexOf("@@") === 0; }) || "";
+  let fresh = null; try { fresh = JSON.parse(line.slice(2)); } catch (e) { fresh = null; }
+  check("lpersist", !!fresh && Array.isArray(fresh.guestPasses) && fresh.guestPasses.some(function (p) { return p && p.id === gp1 && p.status === "revoked"; }) && fresh.entities.some(function (e) { return e && e.id === grand && e.status === "shut_off"; }) && fresh.lineageConfig.maxLineageDepth === 3, "a fresh process reads worldLineage back from the store: " + (line || child.stdout || child.stderr || "").slice(0, 200));
+  if (typeof lib.applyStore === "function" && lib.__dbg) {
+    const snap = JSON.parse(JSON.stringify(lib.__dbg.payload()));
+    mem.worldLineage = { entities: [], guestPasses: [], partnerships: [], lineageConfig: {} };
+    lib.applyStore(snap);
+    check("lpersist", JSON.stringify(mem.worldLineage) === snapLin, "applyStore puts worldLineage back into memory on reload");
+    lib.applyStore(Object.assign({}, snap, { worldLineage: undefined }));
+    check("lpersist", !!mem.worldLineage && Array.isArray(mem.worldLineage.entities) && mem.worldLineage.entities.length === 0 && Array.isArray(mem.worldLineage.guestPasses) && Array.isArray(mem.worldLineage.partnerships), "a store from before lineage loads with an empty worldLineage");
+    lib.applyStore(snap);
+    check("lpersist", JSON.stringify(mem.worldLineage) === snapLin, "applyStore restores worldLineage after the legacy load");
+  } else {
+    check("lpersist", false, "api/_lib.js exposes applyStore and __dbg for reload checks");
+  }
+  const libSrc = fs.readFileSync(path.join(root, "api/_lib.js"), "utf8");
+  check("lpersist", /function captureMem\(\) \{\s*return \{\s*data: JSON\.parse\(JSON\.stringify\(payload\(\)\)\)/.test(libSrc) && /function revertMem\(shot\) \{\s*if \(!shot\) return;\s*applyStore\(shot\.data\);/.test(libSrc) && (libSrc.match(/worldLineage/g) || []).length >= 5, "failed-write rollback snapshots and restores the saved payload, which carries worldLineage");
+
+  // ---- hold
+  replies.forEach(function (x, i) { if (!isHeld(x)) check("lhold", false, "lineage reply " + i + " missing Collect HOLD: " + brief(x)); });
+  check("lhold", replies.length > 40 && replies.every(isHeld), "every lineage reply carries charged: false, collect: hold (" + replies.length + " replies)");
+}
+
+async function main() {
   try {
     if (MUTANTS_MODE) mutants();
     else {
       try { behavior(); } catch (e) { fail("behavior threw: " + (e && e.stack || e), "crash"); }
+      try { await routeChecks(); } catch (e) { fail("route checks threw: " + (e && e.stack || e), "crash"); }
       staticChecks();
       if (failed) console.error("check-world-lineage: " + failed + " failed, " + passed + " passed");
       else console.log("check-world-lineage: ok (" + passed + " passed)");
@@ -517,7 +848,8 @@ const MUTS = [
     "to": "",
     "groups": [
       "access",
-      "guest"
+      "guest",
+      "lpersist"
     ]
   },
   {
@@ -559,6 +891,7 @@ const MUTS = [
     "from": "  if (!who.team && !owner && !guestSponsor) return fail(\"not_authorized\", \"Only this World's sponsor, the official AIA team, or the guest's own human sponsor can revoke this pass.\");\n",
     "to": "",
     "groups": [
+      "guest",
       "revoke"
     ]
   },
@@ -575,6 +908,7 @@ const MUTS = [
     "from": "  const live = mine.filter(function (p) { return p.status === \"active\" && !passExpired(p, now); });",
     "to": "  const live = mine.filter(function (p) { return !passExpired(p, now); });",
     "groups": [
+      "guest",
       "revoke"
     ]
   },
@@ -591,7 +925,8 @@ const MUTS = [
     "from": "  if ((SCOPE_RANK[best.scope] || 0) < SCOPE_RANK[required]) return fail(\"insufficient_scope\", \"This Guest Pass does not allow that.\");\n",
     "to": "",
     "groups": [
-      "access"
+      "access",
+      "guest"
     ]
   },
   {
@@ -607,6 +942,7 @@ const MUTS = [
     "from": "  if (!owner && world.visibility === \"invite-only\") return held({ ok: true, passes: [] });\n",
     "to": "",
     "groups": [
+      "lprivacy",
       "passlist"
     ]
   },
@@ -687,6 +1023,7 @@ const MUTS = [
     "from": "  if (depth > maxDepth) return fail(\"lineage_depth_exceeded\", \"This lineage is already at its depth limit.\");\n",
     "to": "",
     "groups": [
+      "child",
       "depth"
     ]
   },
@@ -736,7 +1073,8 @@ const MUTS = [
     "to": "",
     "groups": [
       "activate",
-      "cascade"
+      "cascade",
+      "child"
     ]
   },
   {
@@ -769,7 +1107,8 @@ const MUTS = [
     "from": "    if (isObj(p) && p.status === \"active\" && seen[p.guestEntityId]) passIds.push(p.id);",
     "to": "    if (false) passIds.push(p.id);",
     "groups": [
-      "cascade"
+      "cascade",
+      "lpersist"
     ]
   },
   {
@@ -785,6 +1124,8 @@ const MUTS = [
     "from": "  if (priv) out.sponsorId = entity.sponsorId || null;",
     "to": "  out.sponsorId = entity.sponsorId || null;",
     "groups": [
+      "guest",
+      "lprivacy",
       "privacy"
     ]
   },
@@ -793,6 +1134,7 @@ const MUTS = [
     "from": "  if (!priv && isPrivateEntity(entity)) return null;\n",
     "to": "",
     "groups": [
+      "lprivacy",
       "privacy"
     ]
   },
@@ -830,6 +1172,144 @@ const MUTS = [
       "files"
     ]
   },
+  {
+      "name": "lineage writes skip the password-proof gate",
+      "file": "api/_account-http.js",
+      "from": "  const readOnly = LINEAGE_READS.indexOf(action) >= 0;\n  if (!readOnly) {\n    if (!viewer.signedIn) return worldReply(res, 401, { ok: false, error: \"Sign in first to change Guest Passes, partnerships or lineage.\" });\n    if (!viewer.proven) return worldReply(res, 403, require(\"./_account\").signInAgain());\n  }\n  const acc = viewer.proven ? viewer.account : null;\n",
+      "to": "  const readOnly = LINEAGE_READS.indexOf(action) >= 0;\n  if (!readOnly) {\n    if (!viewer.signedIn) return worldReply(res, 401, { ok: false, error: \"Sign in first.\" });\n  }\n  const acc = viewer.account;\n",
+      "groups": [
+        "cascade",
+        "child",
+        "guest",
+        "lauth",
+        "lpersist",
+        "lprivacy",
+        "partner"
+      ]
+    },
+  {
+      "name": "lineage writes are never saved",
+      "file": "api/_account-http.js",
+      "from": "  if (!readOnly) {\n    refreshSession(req, res);\n    await save();\n  }\n  return worldReply(res, 200, out);\n}\n",
+      "to": "  if (!readOnly) {\n    refreshSession(req, res);\n  }\n  return worldReply(res, 200, out);\n}\n",
+      "groups": [
+        "guest",
+        "partner",
+        "child",
+        "lpersist"
+      ]
+    },
+  {
+      "name": "lineage actor kind forced to human",
+      "file": "api/_account-http.js",
+      "from": "    kind: require(\"./_account-settings\").kindOf(acc),\n",
+      "to": "    kind: \"human\",\n",
+      "groups": [
+        "child"
+      ]
+    },
+  {
+      "name": "lineage actor always marked official AIA team",
+      "file": "api/_account-http.js",
+      "from": "  const actor = lineageActor(acc) || {};\n",
+      "to": "  const actor = Object.assign(lineageActor(acc) || {}, { team: true });\n",
+      "groups": [
+        "cascade",
+        "child",
+        "guest",
+        "lpersist",
+        "lprivacy",
+        "partner"
+      ]
+    },
+  {
+      "name": "lineage POST actions not dispatched",
+      "file": "api/_account-http.js",
+      "from": "  if (LINEAGE_ACTIONS.indexOf(action) >= 0) return lineageAction(req, res, body, action);\n",
+      "to": "",
+      "groups": [
+        "cascade",
+        "child",
+        "config",
+        "guest",
+        "lauth",
+        "lhold",
+        "lpersist",
+        "lprivacy",
+        "partner"
+      ]
+    },
+  {
+      "name": "GET worldLineage not dispatched",
+      "file": "api/_account-http.js",
+      "from": "    if (lq) return lineageGet(req, res, lq);\n",
+      "to": "",
+      "groups": [
+        "child",
+        "config",
+        "guest",
+        "lhold",
+        "lprivacy",
+        "lroute"
+      ]
+    },
+  {
+      "name": "GET worldLineage exposes invite-only Worlds to strangers",
+      "file": "api/_account-http.js",
+      "from": "    if (!w || lineageWorldHidden(w, acc)) return worldReply(res, 404, { ok: false, code: \"world_not_found\", error: \"World not found.\" });\n",
+      "to": "    if (!w) return worldReply(res, 404, { ok: false, code: \"world_not_found\", error: \"World not found.\" });\n",
+      "groups": [
+        "lprivacy"
+      ]
+    },
+  {
+      "name": "lineage config treats every caller as the official AIA team",
+      "file": "api/_account-http.js",
+      "from": "    if (!worldIsTeam(acc)) return worldReply(res, 403, { ok: false, code: \"team_only\", error: \"Only the official AIA team can change lineage caps.\" });\n    const patch = b.config && typeof b.config === \"object\" ? b.config : b;\n    const caps = {};\n    [\"maxLineageDepth\", \"maxChildrenPerParent\", \"maxChildrenPerSponsor\"].forEach((k) => { if (patch[k] !== undefined) caps[k] = patch[k]; });\n    r = L.configureLineage(store, caps, actor);\n",
+      "to": "    const patch = b.config && typeof b.config === \"object\" ? b.config : b;\n    const caps = {};\n    [\"maxLineageDepth\", \"maxChildrenPerParent\", \"maxChildrenPerSponsor\"].forEach((k) => { if (patch[k] !== undefined) caps[k] = patch[k]; });\n    r = L.configureLineage(store, caps, Object.assign({}, actor, { team: true }));\n",
+      "groups": [
+        "config"
+      ]
+    },
+  {
+      "name": "lineage reads trust an unproven session",
+      "file": "api/_account-http.js",
+      "from": "async function lineageGet(req, res, q) {\n  const L = require(\"./_world-lineage\");\n  const viewer = worldViewer(req);\n  const acc = viewer.proven ? viewer.account : null;\n",
+      "to": "async function lineageGet(req, res, q) {\n  const L = require(\"./_world-lineage\");\n  const viewer = worldViewer(req);\n  const acc = viewer.account;\n",
+      "groups": [
+        "lprivacy"
+      ]
+    },
+  {
+      "name": "saved payload drops worldLineage",
+      "file": "api/_lib.js",
+      "from": "    worldLineage: shapeWorldLineage(mem.worldLineage),\n",
+      "to": "",
+      "groups": [
+        "guest",
+        "partner",
+        "child",
+        "lpersist"
+      ]
+    },
+  {
+      "name": "load shape drops worldLineage",
+      "file": "api/_lib.js",
+      "from": "    worldLineage: shapeWorldLineage(parsed.worldLineage),\n",
+      "to": "",
+      "groups": [
+        "lpersist"
+      ]
+    },
+  {
+      "name": "applyStore drops worldLineage",
+      "file": "api/_lib.js",
+      "from": "  mem.worldLineage = next.worldLineage;\n",
+      "to": "",
+      "groups": [
+        "lpersist"
+      ]
+    },
   {
     "name": "lineage check dropped from npm test",
     "file": "package.json",
@@ -907,7 +1387,7 @@ function mutants() {
   });
   fs.copyFileSync(path.join(root, "scripts/check-world-lineage.js"), path.join(dir, "scripts/check-world-lineage.js"));
   try { execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["add", "-A"], { cwd: dir }); } catch (e) {}
-  const files = [TARGET, "desk.html", "api/_wallets.js", "package.json"];
+  const files = [TARGET, "desk.html", "api/_wallets.js", "package.json", "api/_account-http.js", "api/_lib.js"];
   const snaps = {};
   files.forEach(function (f) { snaps[f] = fs.readFileSync(path.join(dir, f), "utf8"); });
   const restore = function () { files.forEach(function (f) { fs.writeFileSync(path.join(dir, f), snaps[f]); }); };

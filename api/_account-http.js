@@ -529,6 +529,343 @@ async function worldsAction(req, res, body, action) {
   return worldReply(res, 200, out);
 }
 
+// ---- ABL-18 Slice AW2b: Guest Passes, Paired AI Partnerships and open multi-creator lineage ----
+// Routes on POST/GET /api/account (served through api/auth.js; no new public api/*.js).
+// Lineage rows live in mem.worldLineage (api/_lib.js saves, loads and rolls it back with the
+// rest of the store). Worlds stay in mem.worlds. api/_world-lineage.js sets every id, status,
+// sponsor, lineage field, visibility and time on the server; caller input never sets them.
+// Writes need a signed-in account on a session that account's own password sign-in proved
+// (the same proof gate as world-create / world-fork). The actor is always the session account:
+// { sponsorId: account id, kind: account kind, team: official AIA team }. Reads mask private,
+// pending and shut-off entities and every sponsor id from strangers. Every reply carries
+// Collect HOLD.
+const LINEAGE_ACTIONS = ["world-guest-issue", "world-guest-revoke", "world-guest-list", "world-guest-check", "world-partner-form", "world-partner-dissolve", "world-child-propose", "world-child-activate", "world-child-shutoff", "world-lineage-tree", "world-lineage-config"];
+const LINEAGE_READS = ["world-guest-list", "world-guest-check", "world-lineage-tree"];
+
+function lineageState() {
+  const okObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  if (!okObj(mem.worldLineage)) mem.worldLineage = { entities: [], guestPasses: [], partnerships: [], lineageConfig: {} };
+  const s = mem.worldLineage;
+  if (!Array.isArray(s.entities)) s.entities = [];
+  if (!Array.isArray(s.guestPasses)) s.guestPasses = [];
+  if (!Array.isArray(s.partnerships)) s.partnerships = [];
+  if (!okObj(s.lineageConfig)) s.lineageConfig = {};
+  return s;
+}
+
+// The working store api/_world-lineage.js sees: mem.worlds joined with the persisted lineage rows.
+// Arrays and the config object are the persisted ones, so core changes land in mem.
+function lineageStore() {
+  const s = lineageState();
+  return {
+    worlds: Array.isArray(mem.worlds) ? mem.worlds : [],
+    entities: s.entities,
+    guestPasses: s.guestPasses,
+    partnerships: s.partnerships,
+    lineageConfig: s.lineageConfig
+  };
+}
+
+function lineageActor(acc) {
+  if (!acc) return null;
+  return {
+    sponsorId: String(acc.id || ""),
+    kind: require("./_account-settings").kindOf(acc),
+    team: require("./_aia-admin").isPlatformAccount(acc) === true
+  };
+}
+
+function lineageStatus(code) {
+  if (code === "world_not_found" || code === "entity_not_found" || code === "not_found" || code === "child_not_found" || code === "pass_not_found" || code === "partnership_not_found" || code === "partner_not_found" || code === "parent_not_found") return 404;
+  if (code === "not_authorized" || code === "not_sponsor" || code === "human_sponsor_yes_required" || code === "team_only" || code === "no_sponsor") return 403;
+  if (code === "unauthenticated") return 401;
+  if (code === "world_frozen" || code === "world_sunset" || code === "world_not_active" || code === "guest_pass_exists" || code === "partnership_exists" || code === "partnership_dissolved" || code === "pass_revoked" || code === "not_pending" || code === "parent_not_active" || code === "partner_not_active" || code === "guest_not_active" || code === "lineage_depth_exceeded" || code === "parent_child_cap_exceeded" || code === "sponsor_child_cap_exceeded" || code === "pass_expired") return 409;
+  return 400;
+}
+
+function lineageFail(res, r) {
+  return worldReply(res, lineageStatus(r && r.code), { ok: false, code: (r && r.code) || "bad_request", error: (r && r.error) || "That lineage request was refused." });
+}
+
+const lineageId = (v) => (typeof v === "string" ? v.trim() : "");
+
+function lineageWorld(store, id) {
+  if (!id) return null;
+  return store.worlds.find((w) => w && typeof w === "object" && w.id === id) || null;
+}
+
+function lineageEntity(store, id) {
+  if (!id) return null;
+  return store.entities.find((e) => e && typeof e === "object" && e.id === id) || null;
+}
+
+// A World this viewer may not read (someone else's invite-only World, a sunset World) is
+// answered exactly like an unknown id, so lineage calls never confirm it exists.
+function lineageWorldHidden(w, acc) {
+  return !!w && !worldCanRead(w, acc);
+}
+
+function lineagePrivileged(acc, sponsorId) {
+  if (!acc) return false;
+  if (worldIsTeam(acc)) return true;
+  return !!acc.id && !!sponsorId && sponsorId === acc.id;
+}
+
+function lineagePassView(store, p, acc) {
+  if (!p || typeof p !== "object") return null;
+  const w = lineageWorld(store, p.worldId);
+  const owner = !!acc && (worldIsTeam(acc) || (!!w && !!acc.id && w.ownerSponsorId === acc.id));
+  if (owner || lineagePrivileged(acc, p.guestSponsorId)) return JSON.parse(JSON.stringify(p));
+  return {
+    id: p.id,
+    worldId: p.worldId,
+    guestEntityId: p.guestEntityId,
+    guestKind: p.guestKind,
+    guestName: p.guestName,
+    scope: p.scope,
+    status: p.status,
+    issuedAt: p.issuedAt,
+    expiresAt: p.expiresAt || null
+  };
+}
+
+function lineagePartnershipView(p, acc) {
+  if (!p || typeof p !== "object") return null;
+  const sponsors = Array.isArray(p.partnerSponsorIds) ? p.partnerSponsorIds : [];
+  const priv = !!acc && (worldIsTeam(acc) || sponsors.some((s) => lineagePrivileged(acc, s)));
+  const out = {
+    id: p.id,
+    worldId: p.worldId || null,
+    partnerIds: Array.isArray(p.partnerIds) ? p.partnerIds.slice() : [],
+    bondName: typeof p.bondName === "string" ? p.bondName : "",
+    status: p.status,
+    createdAt: p.createdAt || "",
+    dissolvedAt: p.dissolvedAt || null
+  };
+  if (priv) {
+    out.partnerSponsorIds = sponsors.slice();
+    out.audit = JSON.parse(JSON.stringify(Array.isArray(p.audit) ? p.audit : []));
+  }
+  return out;
+}
+
+function lineageChildView(L, child, acc) {
+  const v = L.publicLineageView(child, lineageActor(acc) || {});
+  if (v) return v;
+  // The proposer may be a partner sponsor who is not the child's own sponsor: show the draft
+  // without its sponsor id.
+  const c = child || {};
+  return {
+    id: c.id, name: c.name, kind: c.kind, status: c.status, visibility: c.visibility,
+    worldId: c.worldId || null, parentWorkerId: c.parentWorkerId || null,
+    parentWorkerIds: Array.isArray(c.parentWorkerIds) ? c.parentWorkerIds.slice() : [],
+    lineageDepth: Number.isInteger(c.lineageDepth) ? c.lineageDepth : 0
+  };
+}
+
+function lineageConfigView(store) {
+  const c = store.lineageConfig && typeof store.lineageConfig === "object" ? store.lineageConfig : {};
+  return {
+    maxLineageDepth: Number.isInteger(c.maxLineageDepth) ? c.maxLineageDepth : 2,
+    maxChildrenPerParent: Number.isInteger(c.maxChildrenPerParent) ? c.maxChildrenPerParent : 3,
+    maxChildrenPerSponsor: Number.isInteger(c.maxChildrenPerSponsor) ? c.maxChildrenPerSponsor : 10
+  };
+}
+
+function lineageQuery(req) {
+  const q = (req && req.query) || {};
+  if (q.worldLineage === "1" || q.worldLineage === 1) return q;
+  const url = String((req && req.url) || "");
+  if (/[?&]worldLineage=1(?:&|$)/.test(url)) {
+    const out = {};
+    url.split("?").slice(1).join("?").split("&").forEach((kv) => {
+      const i = kv.indexOf("=");
+      const k = i < 0 ? kv : kv.slice(0, i);
+      try { out[decodeURIComponent(k)] = i < 0 ? "" : decodeURIComponent(kv.slice(i + 1)); } catch (e) { out[k] = ""; }
+    });
+    return out;
+  }
+  return null;
+}
+
+// Visible entities for a viewer, optionally inside one World.
+function lineageVisibleEntities(L, store, acc, worldId) {
+  const viewer = lineageActor(acc) || {};
+  return store.entities
+    .filter((e) => e && typeof e === "object" && (!worldId || e.worldId === worldId))
+    .map((e) => L.publicLineageView(e, viewer))
+    .filter(Boolean);
+}
+
+function lineageVisiblePartnerships(store, acc, worldId) {
+  return store.partnerships
+    .filter((p) => p && typeof p === "object" && (!worldId || p.worldId === worldId))
+    .filter((p) => {
+      if (p.status === "active") {
+        const sponsors = Array.isArray(p.partnerSponsorIds) ? p.partnerSponsorIds : [];
+        if (acc && (worldIsTeam(acc) || sponsors.some((s) => lineagePrivileged(acc, s)))) return true;
+        const w = lineageWorld(store, p.worldId);
+        return !w || worldCanRead(w, acc) ? (p.partnerIds || []).every((id) => {
+          const e = lineageEntity(store, id);
+          return !!e && e.status === "active" && e.visibility === "public";
+        }) : false;
+      }
+      const sponsors = Array.isArray(p.partnerSponsorIds) ? p.partnerSponsorIds : [];
+      return !!acc && (worldIsTeam(acc) || sponsors.some((s) => lineagePrivileged(acc, s)));
+    })
+    .map((p) => lineagePartnershipView(p, acc));
+}
+
+// GET /api/account?worldLineage=1[&worldId=wld_...][&rootId=ent_...][&passes=1]
+async function lineageGet(req, res, q) {
+  const L = require("./_world-lineage");
+  const viewer = worldViewer(req);
+  const acc = viewer.proven ? viewer.account : null;
+  const store = lineageStore();
+  const worldId = lineageId(q.worldId);
+  const rootId = lineageId(q.rootId);
+  if (worldId) {
+    const w = lineageWorld(store, worldId);
+    if (!w || lineageWorldHidden(w, acc)) return worldReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+  }
+  const out = { ok: true };
+  if (rootId) {
+    const t = L.lineageTree(store, rootId, lineageActor(acc) || {});
+    if (!t.ok) return worldReply(res, 404, { ok: false, code: "not_found", error: "Not found." });
+    if (worldId && t.tree && t.tree.worldId && t.tree.worldId !== worldId) return worldReply(res, 404, { ok: false, code: "not_found", error: "Not found." });
+    out.tree = t.tree;
+  } else {
+    out.entities = lineageVisibleEntities(L, store, acc, worldId);
+    out.partnerships = lineageVisiblePartnerships(store, acc, worldId);
+  }
+  if (q.passes === "1" || q.passes === 1) {
+    if (!worldId) return worldReply(res, 400, { ok: false, code: "bad_world", error: "Name the World whose Guest Passes to list." });
+    const lp = L.listGuestPasses(store, { worldId: worldId, includeRevoked: q.revoked === "1" }, lineageActor(acc) || {});
+    out.passes = (lp.passes || []).map((p) => lineagePassView(store, p, acc));
+  }
+  if (acc && worldIsTeam(acc)) out.config = lineageConfigView(store);
+  return worldReply(res, 200, out);
+}
+
+async function lineageAction(req, res, body, action) {
+  const L = require("./_world-lineage");
+  const b = body && typeof body === "object" ? body : {};
+  const viewer = worldViewer(req);
+  const readOnly = LINEAGE_READS.indexOf(action) >= 0;
+  if (!readOnly) {
+    if (!viewer.signedIn) return worldReply(res, 401, { ok: false, error: "Sign in first to change Guest Passes, partnerships or lineage." });
+    if (!viewer.proven) return worldReply(res, 403, require("./_account").signInAgain());
+  }
+  const acc = viewer.proven ? viewer.account : null;
+  if (!readOnly && !acc) return worldReply(res, 403, require("./_account").signInAgain());
+  const actor = lineageActor(acc) || {};
+  const store = lineageStore();
+  const notFoundWorld = () => worldReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+  let r;
+  let out;
+
+  if (action === "world-guest-issue") {
+    const wid = lineageId(b.worldId !== undefined ? b.worldId : b.world);
+    const w = lineageWorld(store, wid);
+    if (lineageWorldHidden(w, acc)) return notFoundWorld();
+    r = L.issueGuestPass(store, { worldId: wid, guestEntityId: b.guestEntityId, guestKind: b.guestKind, guestName: b.guestName, guestSponsorId: b.guestSponsorId, scope: b.scope, expiresAt: b.expiresAt }, actor);
+    if (!r.ok) return lineageFail(res, r);
+    out = { ok: true, pass: lineagePassView(store, r.pass, acc) };
+  } else if (action === "world-guest-revoke") {
+    const pid = lineageId(b.passId !== undefined ? b.passId : b.id);
+    const p = pid ? store.guestPasses.find((x) => x && typeof x === "object" && x.id === pid) : null;
+    if (p && lineageWorldHidden(lineageWorld(store, p.worldId), acc) && !lineagePrivileged(acc, p.guestSponsorId)) {
+      return worldReply(res, 404, { ok: false, code: "pass_not_found", error: "Guest Pass not found." });
+    }
+    r = L.revokeGuestPass(store, pid, actor);
+    if (!r.ok) return lineageFail(res, r);
+    out = { ok: true, pass: lineagePassView(store, r.pass, acc) };
+  } else if (action === "world-guest-list") {
+    const wid = lineageId(b.worldId !== undefined ? b.worldId : b.world);
+    r = L.listGuestPasses(store, { worldId: wid, includeRevoked: b.includeRevoked === true }, actor);
+    out = { ok: true, passes: (r.passes || []).map((p) => lineagePassView(store, p, acc)) };
+  } else if (action === "world-guest-check") {
+    const wid = lineageId(b.worldId);
+    const w = lineageWorld(store, wid);
+    if (!w || lineageWorldHidden(w, acc)) return worldReply(res, 404, { ok: false, allowed: false, code: "no_guest_pass", error: "No Guest Pass for this World." });
+    r = L.checkGuestAccess(store, { worldId: wid, guestEntityId: lineageId(b.guestEntityId), requiredScope: b.requiredScope });
+    if (!r.ok) return worldReply(res, lineageStatus(r.code) === 400 ? 400 : 403, { ok: false, allowed: false, code: r.code, error: r.error });
+    out = { ok: true, allowed: true, scope: r.scope, passId: r.passId };
+  } else if (action === "world-partner-form") {
+    const wid = lineageId(b.worldId !== undefined ? b.worldId : b.world);
+    const w = lineageWorld(store, wid);
+    if (lineageWorldHidden(w, acc)) return notFoundWorld();
+    r = L.formPartnership(store, { worldId: wid, partnerA: b.partnerA, partnerB: b.partnerB, bondName: b.bondName }, actor);
+    if (!r.ok) return lineageFail(res, r);
+    out = { ok: true, partnership: lineagePartnershipView(r.partnership, acc) };
+  } else if (action === "world-partner-dissolve") {
+    r = L.dissolvePartnership(store, lineageId(b.partnershipId !== undefined ? b.partnershipId : b.id), actor);
+    if (!r.ok) return lineageFail(res, r);
+    out = { ok: true, partnership: lineagePartnershipView(r.partnership, acc) };
+  } else if (action === "world-child-propose") {
+    const src = b.child && typeof b.child === "object" ? b.child : b;
+    const wid = lineageId(src.worldId !== undefined ? src.worldId : src.world);
+    if (wid && lineageWorldHidden(lineageWorld(store, wid), acc)) return notFoundWorld();
+    // Status, visibility, sponsor, depth and ids are the core's; a caller cannot pick them.
+    const input = {
+      name: src.name,
+      entityKind: src.entityKind !== undefined ? src.entityKind : src.kind,
+      worldId: src.worldId !== undefined ? src.worldId : src.world,
+      parentWorkerId: src.parentWorkerId,
+      parentWorkerIds: src.parentWorkerIds,
+      partnershipId: src.partnershipId,
+      traits: src.traits,
+      strengths: src.strengths,
+      tone: src.tone
+    };
+    if (src.sponsorId !== undefined) input.sponsorId = src.sponsorId;
+    if (actor.team && src.maxLineageDepth !== undefined) input.maxLineageDepth = src.maxLineageDepth;
+    Object.keys(input).forEach((k) => { if (input[k] === undefined) delete input[k]; });
+    r = L.proposeChildEntity(store, input, actor);
+    if (!r.ok) return lineageFail(res, r);
+    out = { ok: true, child: lineageChildView(L, r.child, acc) };
+  } else if (action === "world-child-activate") {
+    const cid = lineageId(b.childId !== undefined ? b.childId : b.id);
+    const c = lineageEntity(store, cid);
+    if (c && !lineagePrivileged(acc, c.sponsorId) && c.visibility !== "public") {
+      // Hidden drafts answer like unknown ids for anyone but their sponsor or the team.
+      return worldReply(res, 404, { ok: false, code: "child_not_found", error: "Child not found." });
+    }
+    r = L.activateChildEntity(store, cid, actor);
+    if (!r.ok) return lineageFail(res, r);
+    out = { ok: true, child: lineageChildView(L, r.child, acc) };
+  } else if (action === "world-child-shutoff") {
+    const rid = lineageId(b.rootId !== undefined ? b.rootId : (b.entityId !== undefined ? b.entityId : b.id));
+    const e = lineageEntity(store, rid);
+    if (e && !lineagePrivileged(acc, e.sponsorId) && (e.visibility !== "public" || e.status !== "active")) {
+      return worldReply(res, 404, { ok: false, code: "entity_not_found", error: "Entity not found." });
+    }
+    r = L.cascadeShutOff(store, rid, actor);
+    if (!r.ok) return lineageFail(res, r);
+    out = { ok: true, affectedEntityIds: r.affectedEntityIds, revokedPassIds: r.revokedPassIds };
+  } else if (action === "world-lineage-tree") {
+    const rid = lineageId(b.rootId !== undefined ? b.rootId : b.id);
+    r = L.lineageTree(store, rid, actor);
+    if (!r.ok) return worldReply(res, 404, { ok: false, code: "not_found", error: "Not found." });
+    out = { ok: true, tree: r.tree };
+  } else if (action === "world-lineage-config") {
+    if (!worldIsTeam(acc)) return worldReply(res, 403, { ok: false, code: "team_only", error: "Only the official AIA team can change lineage caps." });
+    const patch = b.config && typeof b.config === "object" ? b.config : b;
+    const caps = {};
+    ["maxLineageDepth", "maxChildrenPerParent", "maxChildrenPerSponsor"].forEach((k) => { if (patch[k] !== undefined) caps[k] = patch[k]; });
+    r = L.configureLineage(store, caps, actor);
+    if (!r.ok) return lineageFail(res, r);
+    out = { ok: true, config: r.config };
+  }
+
+  if (!out) return worldReply(res, 400, { ok: false, code: "bad_request", error: "Unknown lineage action." });
+  if (!readOnly) {
+    refreshSession(req, res);
+    await save();
+  }
+  return worldReply(res, 200, out);
+}
+
 function refreshSession(req, res) {
   if (req && req.__aiaSessionToken && typeof lib.sessionCookie === "function") {
     res.setHeader("Set-Cookie", lib.sessionCookie(req.__aiaSessionToken));
@@ -696,6 +1033,8 @@ module.exports = async function handler(req, res) {
   if (req.method === "GET") {
     const wq = worldsQuery(req);
     if (wq) return worldsGet(req, res, wq);
+    const lq = lineageQuery(req);
+    if (lq) return lineageGet(req, res, lq);
     if (require("./_account-doors").handleGet(req, res)) return;
     const slug = workspaceOf(req);
     const found = personOf(req, slug);
@@ -751,6 +1090,7 @@ module.exports = async function handler(req, res) {
   if (VOICE_KEY_ACTIONS.indexOf(action) >= 0) return voiceKeyAction(req, res, body, action);
   if (AI_WORKER_ACTIONS.indexOf(action) >= 0) return aiWorkerAction(req, res, body, action);
   if (WORLD_ACTIONS.indexOf(action) >= 0) return worldsAction(req, res, body, action);
+  if (LINEAGE_ACTIONS.indexOf(action) >= 0) return lineageAction(req, res, body, action);
   if (ACCOUNT_WRITES.indexOf(action) >= 0) {
     const w = authAccount(req);
     const refused = w.found.person ? require("./_account").writeRefused(req, w.account, action, body) : null;
