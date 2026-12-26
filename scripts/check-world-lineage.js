@@ -147,6 +147,27 @@ function behavior() {
   r = rec(L.checkGuestAccess(s, { worldId: "wld_pub", guestEntityId: "wk_guest", requiredScope: "root", now: T0 }));
   check("access", r.code === "bad_scope", "unknown required scope refused: " + code(r));
 
+  // Probe #667: a live pass stops working once its World is frozen or sunset.
+  ["frozen", "world_frozen", "sunset", "world_sunset"].forEach(function () {});
+  const ws = fresh();
+  L.issueGuestPass(ws, { world: "wld_pub", guestEntityId: "wk_guest", scope: "draft" }, HUMAN_A, NOW);
+  r = rec(L.checkGuestAccess(ws, { worldId: "wld_pub", guestEntityId: "wk_guest", requiredScope: "draft", now: T0 }));
+  check("access", r.ok === true && r.allowed === true, "live pass works while the World is active: " + code(r));
+  ws.worlds.find(function (w) { return w.id === "wld_pub"; }).status = "frozen";
+  r = rec(L.checkGuestAccess(ws, { worldId: "wld_pub", guestEntityId: "wk_guest", requiredScope: "draft", now: T0 }));
+  check("access", r.ok === false && r.allowed === false && r.code === "world_frozen", "live pass refused after the World is frozen: " + J(r));
+  ws.worlds.find(function (w) { return w.id === "wld_pub"; }).status = "sunset";
+  r = rec(L.checkGuestAccess(ws, { worldId: "wld_pub", guestEntityId: "wk_guest", requiredScope: "observe", now: T0 }));
+  check("access", r.ok === false && r.allowed === false && r.code === "world_sunset", "live pass refused after the World is sunset: " + J(r));
+  ws.worlds.find(function (w) { return w.id === "wld_pub"; }).status = "paused";
+  r = rec(L.checkGuestAccess(ws, { worldId: "wld_pub", guestEntityId: "wk_guest", requiredScope: "observe", now: T0 }));
+  check("access", r.ok === false && r.allowed === false && r.code === "world_not_active", "live pass refused when the World is otherwise non-active: " + J(r));
+  ws.worlds.find(function (w) { return w.id === "wld_pub"; }).status = "active";
+  r = rec(L.checkGuestAccess(ws, { worldId: "wld_pub", guestEntityId: "wk_guest", requiredScope: "draft", now: T0 }));
+  check("access", r.ok === true, "pass works again if the World is active: " + code(r));
+  r = rec(L.checkGuestAccess(ws, { worldId: "wld_missing", guestEntityId: "wk_guest", requiredScope: "observe", now: T0 }));
+  check("access", r.ok === false && r.allowed === false, "unknown World refused: " + J(r));
+
   // ---- revoke
   const before = J(s.guestPasses);
   r = rec(L.revokeGuestPass(s, p1.id, HUMAN_X, NOW));
@@ -242,7 +263,7 @@ function behavior() {
   });
   r = rec(L.proposeChildEntity(s, { name: "Bad kind", entityKind: "human", parentWorkerId: "wk_host" }, { kind: "ai", entityId: "wk_host" }, NOW));
   check("propose", r.code === "bad_entity_kind", "unknown child kind refused: " + code(r));
-  const pair = rec(L.proposeChildEntity(s, { name: "Pair child", parentWorkerIds: ["wk_host", "wk_b"], status: "active", visibility: "public" }, { kind: "partnership", partnershipId: bond2.id }, NOW));
+  const pair = rec(L.proposeChildEntity(s, { name: "Pair child", parentWorkerIds: ["wk_host", "wk_b"], status: "active", visibility: "public" }, { kind: "partnership", partnershipId: bond2.id, entityId: "wk_host" }, NOW));
   check("propose", pair.ok === true && J(pair.child.parentWorkerIds) === J(["wk_host", "wk_b"]) && pair.child.partnershipId === bond2.id && pair.child.status === "pending_sponsor_yes", "partnership proposes a dual-parent child: " + code(pair));
   check("propose", pair.ok === true && J(pair.child.traits) === J(["careful", "curious", "bold"]) && J(pair.child.strengths) === J(["review", "speed"]) && pair.child.tone === "calm + playful", "dual-parent child blends traits, strengths and tone: " + J(pair.child && [pair.child.traits, pair.child.strengths, pair.child.tone]));
   r = rec(L.proposeChildEntity(s, { name: "Pair via ids", parentWorkerIds: ["wk_host", "wk_b"] }, HUMAN_A, NOW));
@@ -275,6 +296,30 @@ function behavior() {
   check("propose", r.code === "not_authorized", "unrelated human cannot propose for another's parent: " + code(r));
   r = rec(L.proposeChildEntity(s, { name: "No auth", parentWorkerId: "wk_host" }, null, NOW));
   check("propose", r.code === "unauthenticated", "unauthenticated proposal refused: " + code(r));
+
+  // Probe #667: a non-human actor must identify itself and may only propose as itself / its partnership.
+  const nBefore = s.entities.length;
+  [
+    [{ kind: "ai", sponsorId: SPX }, { name: "Sneak ai", parentWorkerId: "wk_b" }, "ai with only sponsorId, solo"],
+    [{ kind: "bot", sponsorId: SPX }, { name: "Sneak bot", parentWorkerId: "wk_b" }, "bot with only sponsorId, solo"],
+    [{ kind: "si", partnershipId: "ptn_none" }, { name: "Sneak si", parentWorkerId: "wk_b" }, "si with made-up partnershipId, solo"],
+    [{ kind: "critter", sponsorId: SPX }, { name: "Sneak critter", parentWorkerId: "wk_b" }, "critter with only sponsorId, solo"],
+    [{ kind: "ai", entityId: "wk_host" }, { name: "Mismatch", parentWorkerId: "wk_b" }, "mismatched entityId, solo"],
+    [{ kind: "ai", entityId: "wk_guest" }, { name: "Mismatch guest", parentWorkerId: "wk_b" }, "other entityId, solo"],
+    [{ kind: "ai", entityId: "wk_off" }, { name: "Shut actor", parentWorkerId: "wk_off" }, "shut-off actor entity"],
+    [{ kind: "ai", sponsorId: SPA }, { name: "Sneak pair", parentWorkerIds: ["wk_host", "wk_b"] }, "ai with only sponsorId, paired"],
+    [{ kind: "partnership", partnershipId: bond2.id }, { name: "Sneak ptn", partnershipId: bond2.id }, "partnership actor without entityId"],
+    [{ kind: "si", partnershipId: "ptn_none" }, { name: "Sneak si pair", parentWorkerIds: ["wk_host", "wk_b"] }, "si with made-up partnershipId, paired"],
+    [{ kind: "bot", entityId: "wk_guest" }, { name: "Outsider pair", parentWorkerIds: ["wk_host", "wk_b"] }, "non-partner entityId, paired"],
+    [{ kind: "ai", entityId: "wk_guest2" }, { name: "Outsider ptn", partnershipId: bond2.id }, "non-partner entityId via partnershipId"]
+  ].forEach(function (row) {
+    const c = rec(L.proposeChildEntity(s, row[1], row[0], NOW));
+    check("propose", c.ok === false && (c.code === "not_authorized" || row[2] === "shut-off actor entity") && s.entities.length === nBefore, row[2] + " refused and writes nothing: " + code(c));
+  });
+  let okp = rec(L.proposeChildEntity(s, { name: "Partner proposes", parentWorkerIds: ["wk_host", "wk_b"] }, { kind: "ai", entityId: "wk_b" }, NOW));
+  check("propose", okp.ok === true && okp.child.parentWorkerIds.length === 2 && okp.child.status === "pending_sponsor_yes", "a partner's own entityId may propose a paired child: " + code(okp));
+  okp = rec(L.proposeChildEntity(s, { name: "Self proposes" }, { kind: "bot", entityId: "wk_b" }, NOW));
+  check("propose", okp.ok === true && okp.child.parentWorkerId === "wk_b", "a non-human actor proposing as itself (no parent named) still works: " + code(okp));
 
   // ---- depth
   s = fresh();
@@ -369,7 +414,7 @@ function behavior() {
   L.activateChildEntity(s, k1.id, HUMAN_A, NOW);
   const k2 = L.proposeChildEntity(s, { name: "K2", parentWorkerId: k1.id }, { kind: "child_ai", entityId: k1.id }, NOW).child;
   L.activateChildEntity(s, k2.id, HUMAN_A, NOW);
-  const kp = L.proposeChildEntity(s, { name: "KP", parentWorkerIds: ["wk_b", "wk_host"] }, { kind: "partnership", partnershipId: bd.id }, NOW).child;
+  const kp = L.proposeChildEntity(s, { name: "KP", parentWorkerIds: ["wk_b", "wk_host"] }, { kind: "partnership", partnershipId: bd.id, entityId: "wk_b" }, NOW).child;
   const kx = L.proposeChildEntity(s, { name: "KX", parentWorkerId: "wk_b" }, { kind: "ai", entityId: "wk_b" }, NOW).child;
   L.activateChildEntity(s, kx.id, HUMAN_B, NOW);
   // cycle: wk_host lists k2 as a parent too (corrupt data must not loop forever)
@@ -793,6 +838,46 @@ const MUTS = [
     "groups": [
       "files"
     ]
+  },
+  {
+    "name": "guest access ignores World status",
+    "groups": [
+      "access"
+    ],
+    "from": "  const worldStop = worldRefusal(world);\n  if (worldStop) { worldStop.allowed = false; return worldStop; }\n",
+    "to": ""
+  },
+  {
+    "name": "guest access allows frozen World only",
+    "groups": [
+      "access"
+    ],
+    "from": "  const worldStop = worldRefusal(world);\n",
+    "to": "  const worldStop = world && world.status === \"frozen\" ? null : worldRefusal(world);\n"
+  },
+  {
+    "name": "solo proposal entityId match dropped",
+    "groups": [
+      "propose"
+    ],
+    "from": "    } else if (parents.length !== 1 || parentIds[0] !== who.entityId) {\n",
+    "to": "    } else if (false) {\n"
+  },
+  {
+    "name": "paired proposal partner membership dropped",
+    "groups": [
+      "propose"
+    ],
+    "from": "      if (!partnership || partnership.status !== \"active\" || !Array.isArray(partnership.partnerIds) || partnership.partnerIds.indexOf(who.entityId) < 0) {",
+    "to": "      if (!partnership || partnership.status !== \"active\" || !Array.isArray(partnership.partnerIds)) {"
+  },
+  {
+    "name": "non-human proposer identity guard dropped",
+    "groups": [
+      "propose"
+    ],
+    "from": "  if (!who.team && creatorKind !== \"human\") {\n    if (!who.entityId) return",
+    "to": "  if (false) {\n    if (!who.entityId) return"
   }
 ];
 

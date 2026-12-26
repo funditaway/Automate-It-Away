@@ -54,7 +54,7 @@ const PIN = {
   "api/_myb-ledger.js": "069569bc22c61e87044e1b5a27e548da259fbb68",
   "api/_myb-gate.js": "fd60d879295fe34708f66017bef7257c4ebfad5f",
   "api/_worlds.js": "c6f70d40a1dcc0daa728583308bb19deab215618",
-  "api/_world-lineage.js": "a7af76cb6d516605e7249393dad24e9898b843c6"
+  "api/_world-lineage.js": "3cf7d6ace23a918e0b06a63697f19ce7ca8d99ae"
 };
 
 function lines(text) {

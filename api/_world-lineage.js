@@ -323,6 +323,11 @@ function checkGuestAccess(store, query) {
   const required = q.requiredScope === undefined || q.requiredScope === null ? "observe" : (typeof q.requiredScope === "string" ? q.requiredScope.trim() : "");
   if (GUEST_SCOPES.indexOf(required) < 0) return fail("bad_scope", "Required scope must be observe, draft, or propose.");
   const now = q.now !== undefined ? (Number.isFinite(toMs(q.now)) ? toMs(q.now) : Date.now()) : Date.now();
+  // A pass only works while its World is active: freezing or sunsetting a World stops every guest.
+  const world = findWorld(store, worldId);
+  if (!world) { const nf = fail("world_not_found", "World not found."); nf.allowed = false; return nf; }
+  const worldStop = worldRefusal(world);
+  if (worldStop) { worldStop.allowed = false; return worldStop; }
   const rows = Array.isArray(store.guestPasses) ? store.guestPasses : [];
   const mine = rows.filter(function (p) { return isObj(p) && p.worldId === worldId && p.guestEntityId === guestEntityId; });
   if (!mine.length) return fail("no_guest_pass", "No Guest Pass for this World.");
@@ -553,11 +558,18 @@ function proposeChildEntity(store, input, actor, opts) {
     parents.push(p);
   }
   if (creatorKind !== "human" && !who.team && !parents.length) return fail("parent_not_found", "Parent not found.");
-  // A non-human creator may only propose as itself (or its own partnership).
+  // A non-human creator must name itself (entityId) and may only propose as itself
+  // (solo parent) or as a partner of the active partnership (paired parents).
   if (!who.team && creatorKind !== "human") {
-    if (creatorKind === "partnership") {
-      if (who.partnershipId && partnership && who.partnershipId !== partnership.id) return fail("not_authorized", "A partnership can only propose its own children.");
-    } else if (who.entityId && parents.length && parentsOf(parents[0]).length >= 0 && parentIds.indexOf(who.entityId) < 0) {
+    if (!who.entityId) return fail("not_authorized", "An AI, SI, bot, critter, or partnership must identify itself to propose a child.");
+    const actorEntity = findEntity(store, who.entityId);
+    if (!actorEntity || actorEntity.status !== "active") return fail("not_authorized", "Only an active AI, SI, bot, critter, or partner can propose a child.");
+    if (parents.length === 2 || partnership) {
+      if (!partnership || partnership.status !== "active" || !Array.isArray(partnership.partnerIds) || partnership.partnerIds.indexOf(who.entityId) < 0) {
+        return fail("not_authorized", "Only a partner of this active partnership can propose its children.");
+      }
+      if (who.partnershipId && who.partnershipId !== partnership.id) return fail("not_authorized", "A partnership can only propose its own children.");
+    } else if (parents.length !== 1 || parentIds[0] !== who.entityId) {
       return fail("not_authorized", "An AI can only propose its own children.");
     }
   }
