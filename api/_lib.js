@@ -17,6 +17,7 @@ const EMPTY = {
   connections: [], jobs: [], audit: [], money: [], workspaces: [], inbox: [], files: [], tickets: [], packs: [], mail: [],
   installHistory: [],
   moves: [], trash: [],
+  worlds: [],
   migrations: {}
 };
 const SESSION_DAYS = 14;
@@ -78,6 +79,7 @@ function shape(parsed) {
     installHistory: Array.isArray(parsed.installHistory) ? parsed.installHistory : [],
     moves: Array.isArray(parsed.moves) ? parsed.moves : [],
     trash: Array.isArray(parsed.trash) ? parsed.trash : [],
+    worlds: Array.isArray(parsed.worlds) ? parsed.worlds : [],
     migrations: parsed.migrations && typeof parsed.migrations === "object" && !Array.isArray(parsed.migrations) ? parsed.migrations : {}
   };
 }
@@ -102,6 +104,7 @@ function payload() {
     installHistory: Array.isArray(mem.installHistory) ? mem.installHistory : [],
     moves: Array.isArray(mem.moves) ? mem.moves : [],
     trash: Array.isArray(mem.trash) ? mem.trash : [],
+    worlds: Array.isArray(mem.worlds) ? mem.worlds : [],
     migrations: mem.migrations && typeof mem.migrations === "object" ? mem.migrations : {}
   };
 }
@@ -1318,6 +1321,7 @@ function applyStore(parsed) {
   mem.installHistory = next.installHistory;
   mem.moves = next.moves;
   mem.trash = next.trash;
+  mem.worlds = next.worlds;
   mem.migrations = next.migrations;
   return mem;
 }

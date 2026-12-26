@@ -36,7 +36,7 @@ const path = require("path");
 // BASE = api/ on main for this PR. PIN = files this branch may change.
 const BASE = "21a1a0864ef99d9ea2945b674ba16e3c5cef59cc";
 const PIN = {
-  "api/_account-http.js": "13d61e00a31f36bc90c7623f821785fce4f986e8",
+  "api/_account-http.js": "67a8ce233f67211ef5517822fa5fd1b1e7b61289",
   "api/_mcp-tools.js": "63849b59d004502c2ebb5d0e8981ea8fc7a97359",
   "api/mcp.js": "bb9aed8f14e4e467b29e9baca3993dd149c7b36c",
   "api/auth.js": "8d156a73a035470446006c2d2c3e1367c8fe3470",
@@ -46,7 +46,7 @@ const PIN = {
   "api/hook.js": "c2a9c9848e21ad81fc1b9c620f6ddb78f5aee48a",
   "api/intake.js": "3089bfb02ad7978072e39884a75e0ce9496768a6",
   "api/_grok.js": "23e22bb6ba7c6c76a10e0bae4013e848f7be4cf9",
-  "api/_lib.js": "56f6308de88ffda70f71dd49b55037d49ac3bf2f",
+  "api/_lib.js": "4bb70d650e242512641b9aabe63d252fff87851e",
   "api/_desk.js": "f4f09898ed35002617d04a5ab6ab67d2b2c2108a",
   "api/_desks-http.js": "c11f0f27c4921cc1c753a956366a86d6cc3e9a6e",
   "api/health.js": "6a343fa31f56bfb4a413176f05ea880027632993",

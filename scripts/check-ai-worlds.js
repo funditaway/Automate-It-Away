@@ -291,6 +291,296 @@ function behavior() {
   check("import", rt.ok && rt.world.name === w1.name && J(rt.world.laws) === J(w1.laws) && rt.world.tone === w1.tone, "export -> import round trip keeps the rulebook");
 }
 
+// ---- ABL-18 Slice AW1b: AI Worlds route (POST/GET /api/account) + persisted mem.worlds ----
+//   route     world actions and GET ?worlds=1 are served on the existing /api/account door (api/auth.js ->
+//             api/_account-http.js); 13 public api/*.js; every reply carries Collect HOLD
+//   auth      writes need a signed-in human sponsor or the official AIA team on a session its own password
+//             sign-in proved; anonymous 401, desk-code / unproven 403, ai / si accounts 403; nothing written
+//   read      public list / get / export: only public + observable, non-sunset Worlds; invite-only and sunset
+//             only for owner or team; no ownerSponsorId, sponsor ids, audit of others, or private lineage ids
+//   forkgate  non-owner forks only public Worlds (invite-only / observable -> world_not_forkable); owner and
+//             team may fork their invite-only / observable; sunset refused for everyone
+//   manage    only owner or team updates, freezes, sunsets; frozen refuses edits; sunset keeps audit + lineage
+//   pack      .aiapack export kind "world" + Collect HOLD; import kind strict, spoofed metadata ignored,
+//             collect other than hold / charged true refused
+//   persist   mem.worlds is saved to the store file and read back by a fresh process
+function mockRes() {
+  return { headers: {}, statusCode: 200, body: null, raw: null, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; this.raw = JSON.stringify(b); return this; }, send(b) { this.raw = b; this.body = b; return this; }, end() { return this; } };
+}
+async function routeChecks() {
+  const store = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "aia-aw1b-")), "store.json");
+  process.env.AIA_STORE_PATH = store;
+  process.env.AIA_UPLOAD_DIR = path.join(os.tmpdir(), "aia-aw1b-up-" + process.pid);
+  ["XAI_API_KEY", "GROK_API_KEY", "AIA_GROK_KEY"].forEach(function (k) { delete process.env[k]; });
+  delete global.__aia;
+  delete global.__aiaHydrate;
+  const lib = require(path.join(root, "api/_lib.js"));
+  const auth = require(path.join(root, "api/auth.js"));
+  const acct = require(path.join(root, "api/_account-http.js"));
+  const mem = lib.mem;
+  await lib.ready();
+  const brief = function (r) { return r.statusCode + " " + String(r.raw == null ? JSON.stringify(r.body) : r.raw).slice(0, 220); };
+  const held = function (r) { return !!r.body && r.body.charged === false && r.body.collect === "hold"; };
+  async function call(method, headers, body, query) {
+    const res = mockRes();
+    const q = Object.assign({ account: "1" }, query || {});
+    await auth({ method: method, headers: headers || {}, body: body || {}, query: q, url: "/api/auth?account=1" }, res);
+    return res;
+  }
+  const post = function (h, b) { return call("POST", h, b); };
+  const get = function (h, q) { return call("GET", h, {}, q); };
+  async function plain(handler, method, headers, body, query, url) {
+    const res = mockRes();
+    await handler({ method: method, headers: headers || {}, body: body || {}, query: query || {}, url: url }, res);
+    return res;
+  }
+  const H = function (slug, token) { const h = { "x-workspace": slug }; if (token) h["x-session"] = token; return h; };
+
+  const PW = { ann: "ann-world-pass-1", bea: "bea-world-pass-2", art: "art-world-pass-3", sia: "sia-world-pass-4", tea: "tea-world-pass-5" };
+  const opens = [["wr-ann", "Ann", "3131", "ann@wr.test", PW.ann, ""], ["wr-bea", "Bea", "4141", "bea@wr.test", PW.bea, ""], ["wr-art", "Art", "5151", "art@wr.test", PW.art, "ai"], ["wr-sia", "Sia", "6161", "sia@wr.test", PW.sia, "si"], ["wr-tea", "Team", "7171", "tea@wr.test", PW.tea, ""], ["wr-code", "Cody", "8181", "", "", ""]];
+  for (const o of opens) {
+    const body = Object.assign({ action: "open", slug: o[0], biz: o[0], name: o[1], pin: o[2] }, o[3] ? { email: o[3], password: o[4] } : {}, o[5] ? { accountKind: o[5] } : {});
+    const r = await plain(auth, "POST", { "x-workspace": o[0] }, body, {}, "/api/auth");
+    check("route", r.statusCode === 201 || r.statusCode === 200, "setup: open desk " + o[0] + ": " + brief(r));
+  }
+  const wsOf = function (slug) { return (mem.workspaces || []).find(function (w) { return w && w.slug === slug; }); };
+  const accOfDesk = function (slug) { const w = wsOf(slug); return (mem.accounts || []).find(function (a) { return a && w && (a.id === w.accountId || (a.desks || []).indexOf(slug) >= 0); }); };
+  await lib.save();
+  const ann = accOfDesk("wr-ann"), bea = accOfDesk("wr-bea"), art = accOfDesk("wr-art"), sia = accOfDesk("wr-sia"), tea = accOfDesk("wr-tea");
+  check("route", !!(ann && bea && art && sia && tea), "setup: accounts exist");
+  if (!(ann && bea && art && sia && tea)) return;
+  tea.aiaReviewer = true; // official AIA team account
+  await lib.save();
+  const pwLogin = async function (email, pw) { const r = await post({}, { action: "login", email: email, password: pw }); return r.body && r.body.session && r.body.session.token; };
+  const codeLogin = async function (slug, pin) { const r = await plain(auth, "POST", {}, { action: "login", workspace: slug, pin: pin }, {}, "/api/auth"); return r.body && r.body.session && r.body.session.token; };
+  const annPw = await pwLogin("ann@wr.test", PW.ann), beaPw = await pwLogin("bea@wr.test", PW.bea), artPw = await pwLogin("art@wr.test", PW.art), siaPw = await pwLogin("sia@wr.test", PW.sia), teaPw = await pwLogin("tea@wr.test", PW.tea);
+  const annDesk = await codeLogin("wr-ann", "3131"), codeDesk = await codeLogin("wr-code", "8181");
+  check("route", !!(annPw && beaPw && artPw && siaPw && teaPw && annDesk && codeDesk), "setup: password and desk-code sessions");
+  const A = H("wr-ann", annPw), B = H("wr-bea", beaPw), T = H("wr-tea", teaPw);
+  const ids = [ann.id, bea.id, art.id, sia.id, tea.id].map(String);
+  const worldsText = function () { return JSON.stringify(mem.worlds || []); };
+  const noSponsor = function (r) { const t = String(r.raw == null ? JSON.stringify(r.body) : r.raw); return ids.every(function (id) { return !id || t.indexOf(id) < 0; }) && t.indexOf("ownerSponsorId") < 0 && t.indexOf("actorSponsorId") < 0 && t.indexOf("@wr.test") < 0; };
+  const W = function (r) { return (r.body && r.body.world) || {}; };
+  const listIds = function (r) { return ((r.body && r.body.worlds) || []).map(function (w) { return w && w.id; }); };
+
+  // ---- route: served through the public /api/account door, also via _account-http directly
+  let r = await plain(acct, "GET", {}, {}, { worlds: "1" }, "/api/account?worlds=1");
+  check("route", r.statusCode === 200 && r.body && r.body.ok === true && Array.isArray(r.body.worlds) && held(r), "GET /api/account?worlds=1 lists Worlds with Collect HOLD: " + brief(r));
+  r = await get({}, { worlds: "1" });
+  check("route", r.statusCode === 200 && r.body && Array.isArray(r.body.worlds) && r.body.worlds.length === 0 && held(r), "GET /api/auth?account=1&worlds=1 reaches the Worlds list: " + brief(r));
+  r = await plain(auth, "GET", {}, {}, { account: "1" }, "/api/auth?account=1&worlds=1");
+  check("route", r.statusCode === 200 && r.body && Array.isArray(r.body.worlds), "GET Worlds list is found from the URL when query is not parsed: " + brief(r));
+  r = await get({}, {});
+  check("route", !(r.body && Array.isArray(r.body.worlds)), "plain GET /api/account is unchanged (no Worlds list): " + brief(r));
+  r = await post({}, { action: "world-list" });
+  check("route", r.statusCode === 200 && r.body && Array.isArray(r.body.worlds) && held(r), "POST world-list is a Worlds action: " + brief(r));
+
+  // ---- create
+  r = await post(A, { action: "world-create", name: "Secret Lab", visibility: "invite-only", laws: ["private law"], id: "wld_" + "0".repeat(24), ownerSponsorId: bea.id, status: "sunset" });
+  const secret = W(r).id;
+  check("route", r.statusCode === 200 && /^wld_[0-9a-f]{24}$/.test(secret || "") && W(r).status === "active" && W(r).visibility === "invite-only" && held(r), "owner creates an invite-only World: " + brief(r));
+  const storedSecret = (mem.worlds || []).find(function (w) { return w && w.id === secret; });
+  check("route", !!storedSecret && storedSecret.ownerSponsorId === ann.id && storedSecret.id !== "wld_" + "0".repeat(24), "created World owner is the session sponsor; forged id/owner/status ignored");
+  check("read", noSponsor(r) && Array.isArray(W(r).audit), "owner create reply has no sponsor id and shows the owner its audit");
+  r = await post(A, { action: "world-create", world: { name: "Open Plaza", visibility: "public", laws: ["be kind"] } });
+  const plaza = W(r).id;
+  check("route", r.statusCode === 200 && W(r).visibility === "public", "owner creates a public World: " + brief(r));
+  r = await post(A, { action: "world-create", name: "Watch Deck", visibility: "observable" });
+  const watch = W(r).id;
+  check("route", r.statusCode === 200 && W(r).visibility === "observable", "owner creates an observable World: " + brief(r));
+  r = await post(A, { action: "world-create", name: "" });
+  check("route", r.statusCode === 400 && r.body.code === "bad_name" && held(r), "invalid create is 400 bad_name with Collect HOLD: " + brief(r));
+  r = await post(T, { action: "world-create", name: "Team World", visibility: "public" });
+  check("auth", r.statusCode === 200 && W(r).visibility === "public", "official AIA team can create a World: " + brief(r));
+
+  // ---- auth: writes refused for anonymous, unproven, non-human
+  const MUT = [
+    { action: "world-create", name: "Nope" },
+    { action: "world-update", id: plaza, world: { name: "Nope" } },
+    { action: "world-fork", id: plaza },
+    { action: "world-freeze", id: plaza },
+    { action: "world-sunset", id: plaza },
+    { action: "world-import", rulebook: { kind: "world", version: 1, name: "Nope" } }
+  ];
+  for (const m of MUT) {
+    const before = worldsText();
+    r = await post({}, m);
+    check("auth", r.statusCode === 401 && r.body && r.body.ok === false && held(r), "anonymous " + m.action + " is 401 with Collect HOLD: " + brief(r));
+    check("auth", worldsText() === before, "anonymous " + m.action + " writes nothing");
+  }
+  for (const [label, hdr] of [["desk-code session of Ann's password account", H("wr-ann", annDesk)], ["desk-code-only account", H("wr-code", codeDesk)]]) {
+    for (const m of MUT) {
+      const before = worldsText();
+      r = await post(hdr, m);
+      check("auth", (r.statusCode === 403 || r.statusCode === 401) && r.body && r.body.ok === false && held(r), label + " " + m.action + " refused: " + brief(r));
+      check("auth", worldsText() === before, label + " " + m.action + " writes nothing");
+    }
+  }
+  for (const [label, hdr] of [["ai account", H("wr-art", artPw)], ["si account", H("wr-sia", siaPw)]]) {
+    for (const m of MUT) {
+      const before = worldsText();
+      r = await post(hdr, m);
+      check("auth", r.statusCode === 403 && r.body && r.body.ok === false && held(r), label + " " + m.action + " refused 403: " + brief(r));
+      check("auth", worldsText() === before, label + " " + m.action + " writes nothing");
+    }
+  }
+
+  // ---- read
+  r = await get({}, { worlds: "1" });
+  let got = listIds(r);
+  check("read", r.statusCode === 200 && got.indexOf(plaza) >= 0 && got.indexOf(watch) >= 0 && got.indexOf(secret) < 0 && held(r), "public GET list has public + observable, never invite-only: " + brief(r));
+  check("read", noSponsor(r) && ((r.body && r.body.worlds) || []).every(function (w) { return !("audit" in w); }), "public GET list leaks no sponsor id, email or audit");
+  r = await post(B, { action: "world-list" });
+  got = listIds(r);
+  check("read", got.indexOf(secret) < 0 && got.indexOf(plaza) >= 0, "another sponsor's POST world-list never shows invite-only Worlds");
+  r = await get(B, { worlds: "1", id: secret });
+  check("read", r.statusCode === 404 && r.body.code === "world_not_found" && held(r) && JSON.stringify(r.body).indexOf("private law") < 0, "another sponsor cannot read an invite-only World (404): " + brief(r));
+  r = await post(B, { action: "world-get", id: secret });
+  check("read", r.statusCode === 404, "another sponsor POST world-get invite-only is 404: " + brief(r));
+  r = await get({}, { worlds: "1", id: secret });
+  check("read", r.statusCode === 404, "anonymous cannot read an invite-only World: " + brief(r));
+  r = await get(B, { worlds: "1", id: watch });
+  check("read", r.statusCode === 200 && W(r).id === watch && !("audit" in W(r)) && noSponsor(r), "another sponsor reads an observable World without audit or sponsor ids: " + brief(r));
+  r = await get(A, { worlds: "1", id: secret });
+  check("read", r.statusCode === 200 && W(r).id === secret && Array.isArray(W(r).audit), "owner reads its invite-only World with its audit: " + brief(r));
+  r = await get(T, { worlds: "1", id: secret });
+  check("read", r.statusCode === 200 && W(r).id === secret, "official AIA team reads an invite-only World: " + brief(r));
+  r = await get(B, { worlds: "1", mine: "1" });
+  check("read", r.statusCode === 200 && listIds(r).indexOf(secret) < 0 && listIds(r).indexOf(plaza) < 0, "mine=1 lists only the caller's own Worlds: " + brief(r));
+  r = await get(A, { worlds: "1", mine: "1" });
+  check("read", r.statusCode === 200 && listIds(r).indexOf(secret) >= 0 && listIds(r).indexOf(plaza) >= 0, "owner mine=1 lists its invite-only World: " + brief(r));
+  r = await get({}, { worlds: "1", mine: "1" });
+  check("read", r.statusCode === 401 && held(r), "anonymous mine=1 is 401: " + brief(r));
+  r = await get(H("wr-ann", annDesk), { worlds: "1", id: secret });
+  check("read", r.statusCode === 404, "unproven desk-code session does not read the owner's invite-only World: " + brief(r));
+
+  // ---- forkgate
+  const forkCount = function () { return (mem.worlds || []).length; };
+  let n = forkCount();
+  r = await post(B, { action: "world-fork", id: secret });
+  check("forkgate", r.statusCode === 403 && r.body.code === "world_not_forkable" && held(r) && forkCount() === n, "cross-sponsor fork of an active invite-only World is refused world_not_forkable: " + brief(r));
+  r = await post(B, { action: "world-fork", id: watch });
+  check("forkgate", r.statusCode === 403 && r.body.code === "world_not_forkable" && forkCount() === n, "cross-sponsor fork of an observable World is refused world_not_forkable: " + brief(r));
+  r = await post(B, { action: "world-fork", id: plaza });
+  const beaFork = W(r).id;
+  check("forkgate", r.statusCode === 200 && W(r).lineage && W(r).lineage.forkedFrom === plaza && forkCount() === n + 1, "cross-sponsor fork of a public World succeeds with lineage: " + brief(r));
+  const beaForkRow = (mem.worlds || []).find(function (w) { return w && w.id === beaFork; });
+  check("forkgate", !!beaForkRow && beaForkRow.ownerSponsorId === bea.id, "fork is owned by the forking sponsor");
+  r = await post(A, { action: "world-fork", id: secret, world: { visibility: "public", name: "Secret Lab Remix" } });
+  const remix = W(r).id;
+  check("forkgate", r.statusCode === 200 && W(r).visibility === "public", "owner forks its invite-only World: " + brief(r));
+  r = await post(A, { action: "world-fork", id: watch });
+  check("forkgate", r.statusCode === 200, "owner forks its observable World: " + brief(r));
+  r = await post(T, { action: "world-fork", id: secret });
+  check("forkgate", r.statusCode === 200, "official AIA team forks an invite-only World: " + brief(r));
+  r = await get({}, { worlds: "1", id: remix });
+  check("read", r.statusCode === 200 && W(r).lineage && W(r).lineage.forkedFrom === null && W(r).lineage.rootWorldId === null && JSON.stringify(r.body).indexOf(secret) < 0, "public fork hides its invite-only parent's id from strangers: " + brief(r));
+  r = await get(A, { worlds: "1", id: remix });
+  check("read", r.statusCode === 200 && W(r).lineage && W(r).lineage.forkedFrom === secret, "owner still sees its own lineage: " + brief(r));
+  r = await get({}, { worlds: "1", id: beaFork });
+  check("read", r.statusCode === 200 && W(r).lineage && W(r).lineage.forkedFrom === plaza, "public fork of a public World keeps lineage for strangers: " + brief(r));
+
+  // ---- manage
+  n = forkCount();
+  const plazaBefore = JSON.stringify((mem.worlds || []).find(function (w) { return w && w.id === plaza; }));
+  r = await post(B, { action: "world-freeze", id: plaza });
+  check("manage", r.statusCode === 403 && r.body.code === "not_owner" && JSON.stringify((mem.worlds || []).find(function (w) { return w && w.id === plaza; })) === plazaBefore, "non-owner cannot freeze a World: " + brief(r));
+  r = await post(B, { action: "world-sunset", id: plaza });
+  check("manage", r.statusCode === 403 && r.body.code === "not_owner", "non-owner cannot sunset a World: " + brief(r));
+  r = await post(B, { action: "world-update", id: plaza, world: { name: "Hijack" } });
+  check("manage", r.statusCode === 403 && r.body.code === "not_owner" && JSON.stringify((mem.worlds || []).find(function (w) { return w && w.id === plaza; })) === plazaBefore, "non-owner cannot update a World: " + brief(r));
+  r = await post(B, { action: "world-freeze", id: secret });
+  check("manage", r.statusCode === 404 && JSON.stringify((mem.worlds || []).find(function (w) { return w && w.id === secret; })).indexOf('"status":"active"') >= 0, "non-owner freeze of an invite-only World is 404 and changes nothing: " + brief(r));
+  r = await post(A, { action: "world-update", id: watch, world: { tone: "calm" } });
+  check("manage", r.statusCode === 200 && W(r).tone === "calm", "owner updates its World: " + brief(r));
+  r = await post(A, { action: "world-freeze", id: watch, note: "archive" });
+  check("manage", r.statusCode === 200 && W(r).status === "frozen", "owner freezes its World: " + brief(r));
+  r = await post(A, { action: "world-update", id: watch, world: { tone: "loud" } });
+  check("manage", r.statusCode === 409 && r.body.code === "world_frozen" && held(r), "frozen World refuses edits: " + brief(r));
+  r = await get({}, { worlds: "1", id: watch });
+  check("manage", r.statusCode === 200 && W(r).status === "frozen" && W(r).tone === "calm", "frozen World stays readable: " + brief(r));
+  r = await post(B, { action: "world-fork", id: watch });
+  check("forkgate", r.statusCode === 403 && r.body.code === "world_not_forkable", "cross-sponsor fork of a frozen observable World is refused: " + brief(r));
+  r = await post(A, { action: "world-freeze", id: secret });
+  check("manage", r.statusCode === 200 && W(r).status === "frozen", "owner freezes its invite-only World: " + brief(r));
+  r = await post(B, { action: "world-fork", id: secret });
+  check("forkgate", r.statusCode === 403 && r.body.code === "world_not_forkable", "cross-sponsor fork of a frozen invite-only World is refused: " + brief(r));
+  r = await post(T, { action: "world-freeze", id: plaza });
+  check("manage", r.statusCode === 200 && W(r).status === "frozen", "official AIA team freezes a sponsor's World: " + brief(r));
+  const plazaRow = function () { return (mem.worlds || []).find(function (w) { return w && w.id === plaza; }) || { audit: [], lineage: null }; };
+  const auditBefore = JSON.stringify(plazaRow().audit), lineageBefore = JSON.stringify(plazaRow().lineage);
+  r = await post(A, { action: "world-sunset", id: plaza, note: "done" });
+  check("manage", r.statusCode === 200 && W(r).status === "sunset", "owner sunsets a frozen World: " + brief(r));
+  check("manage", plazaRow().audit.length >= JSON.parse(auditBefore).length + 1 && JSON.stringify(plazaRow().lineage) === lineageBefore && JSON.stringify(plazaRow().audit).indexOf(auditBefore.slice(1, -1)) >= 0, "sunset keeps audit history and lineage");
+  r = await get({}, { worlds: "1" });
+  check("read", listIds(r).indexOf(plaza) < 0, "public GET list hides sunset Worlds");
+  r = await get({}, { worlds: "1", id: plaza });
+  check("read", r.statusCode === 404, "anonymous cannot read a sunset World: " + brief(r));
+  r = await get(A, { worlds: "1", id: plaza });
+  check("read", r.statusCode === 200 && W(r).status === "sunset", "owner reads its sunset World: " + brief(r));
+  r = await get(A, { worlds: "1", mine: "1" });
+  check("read", listIds(r).indexOf(plaza) < 0, "owner mine=1 hides sunset unless asked");
+  r = await get(A, { worlds: "1", mine: "1", sunset: "1" });
+  check("read", listIds(r).indexOf(plaza) >= 0, "owner mine=1&sunset=1 shows sunset Worlds");
+  for (const [label, hdr] of [["owner", A], ["other sponsor", B], ["team", T]]) {
+    r = await post(hdr, { action: "world-fork", id: plaza });
+    check("forkgate", r.statusCode === 409 && r.body.code === "world_sunset", label + " fork of a sunset World is refused world_sunset: " + brief(r));
+  }
+
+  // ---- pack
+  r = await post(A, { action: "world-export", id: secret });
+  const rb = (r.body && r.body.rulebook) || {};
+  check("pack", r.statusCode === 200 && rb.kind === "world" && rb.version === 1 && rb.collect === "hold" && rb.charged === false && held(r), "owner exports an invite-only .aiapack World rulebook with kind world and Collect HOLD: " + brief(r));
+  check("pack", noSponsor(r) && !("id" in rb) && !("audit" in rb) && !("lineage" in rb) && !("status" in rb), "exported rulebook carries no id, owner, audit, lineage or status");
+  r = await get(B, { worlds: "1", id: secret, export: "1" });
+  check("pack", r.statusCode === 404, "another sponsor cannot export an invite-only World: " + brief(r));
+  r = await get(B, { worlds: "1", id: watch, export: "1" });
+  check("pack", r.statusCode === 200 && r.body.rulebook && r.body.rulebook.kind === "world" && r.body.rulebook.collect === "hold", "another sponsor exports an observable World: " + brief(r));
+  r = await get({}, { worlds: "1", id: secret, export: "1" });
+  check("pack", r.statusCode === 404, "anonymous cannot export an invite-only World: " + brief(r));
+  const forged = { kind: "world", version: 1, name: "Imported", laws: ["rule"], id: secret, ownerSponsorId: ann.id, status: "sunset", audit: [{ action: "forged" }], lineage: { forkedFrom: plaza, rootWorldId: plaza } };
+  r = await post(B, { action: "world-import", rulebook: forged });
+  const imported = W(r).id;
+  const impRow = (mem.worlds || []).find(function (w) { return w && w.id === imported; });
+  check("pack", r.statusCode === 200 && !!impRow && impRow.ownerSponsorId === bea.id && impRow.id !== secret && impRow.status === "active" && impRow.lineage.forkedFrom === null && impRow.audit.length === 1 && impRow.audit[0].action === "import" && held(r), "import ignores spoofed id/owner/status/audit/lineage and sets fresh server metadata: " + brief(r));
+  r = await post(B, { action: "world-import", rulebook: JSON.stringify(rb) });
+  check("pack", r.statusCode === 200 && W(r).name === "Secret Lab", "exported rulebook (with Collect HOLD fields) imports from a JSON string: " + brief(r));
+  n = forkCount();
+  r = await post(B, { action: "world-import", rulebook: Object.assign({}, forged, { kind: "pack" }) });
+  check("pack", r.statusCode === 400 && r.body.code === "bad_kind" && forkCount() === n && held(r), "import of a non-world kind is refused: " + brief(r));
+  r = await post(B, { action: "world-import", rulebook: Object.assign({}, forged, { collect: "live" }) });
+  check("pack", r.statusCode === 400 && r.body.code === "collect_hold" && forkCount() === n && held(r), "import with collect other than hold is refused: " + brief(r));
+  r = await post(B, { action: "world-import", rulebook: Object.assign({}, forged, { charged: true }) });
+  check("pack", r.statusCode === 400 && r.body.code === "collect_hold" && forkCount() === n, "import with charged true is refused: " + brief(r));
+  r = await post(B, { action: "world-import", rulebook: "{bad json" });
+  check("pack", r.statusCode === 400 && forkCount() === n, "malformed rulebook import is refused: " + brief(r));
+
+  // ---- persist
+  // No explicit save here: the route write itself must have persisted mem.worlds.
+  const routeWrite = await post(A, { action: "world-create", name: "Persisted World", visibility: "invite-only" });
+  const persistedId = W(routeWrite).id;
+  check("persist", routeWrite.statusCode === 200 && !!persistedId, "route write for the persistence check succeeds: " + brief(routeWrite));
+  let disk = {};
+  try { disk = JSON.parse(fs.readFileSync(store, "utf8")); } catch (e) { disk = {}; }
+  const memIds = (mem.worlds || []).map(function (w) { return w.id; }).sort().join(",");
+  check("persist", !!persistedId && Array.isArray(disk.worlds) && disk.worlds.some(function (w) { return w && w.id === persistedId; }), "the store file holds the World right after the route write, with no extra save");
+  check("persist", Array.isArray(disk.worlds) && disk.worlds.length === (mem.worlds || []).length && disk.worlds.length >= 8 && disk.worlds.map(function (w) { return w.id; }).sort().join(",") === memIds, "the store file holds mem.worlds: " + (disk.worlds ? disk.worlds.length : "none"));
+  const child = spawnSync(process.execPath, ["-e", "const lib=require(process.argv[1]);(async()=>{await lib.ready();console.log('@@'+JSON.stringify((lib.mem.worlds||[]).map(function(w){return w.id}).sort()));process.exit(0)})().catch(function(e){console.log('ERR '+e.message);process.exit(1)})", path.join(root, "api/_lib.js")], { encoding: "utf8", timeout: 60000, env: Object.assign({}, process.env, { AIA_STORE_PATH: store }) });
+  const line = String(child.stdout || "").split("\n").find(function (l) { return l.indexOf("@@") === 0; }) || "";
+  check("persist", line.slice(2) === JSON.stringify(memIds.split(",")), "a fresh process reads the same Worlds back from the store: " + (line || child.stdout || child.stderr || "").slice(0, 200));
+  const shaped = typeof lib.applyStore === "function";
+  check("persist", shaped, "api/_lib.js exposes applyStore for reload");
+  if (shaped) {
+    const snap = JSON.parse(JSON.stringify(lib.__dbg.payload()));
+    mem.worlds = [];
+    lib.applyStore(snap);
+    check("persist", (mem.worlds || []).map(function (w) { return w.id; }).sort().join(",") === memIds, "applyStore puts Worlds back into memory on reload");
+    lib.applyStore(Object.assign({}, snap, { worlds: undefined }));
+    check("persist", Array.isArray(mem.worlds) && mem.worlds.length === 0, "a store from before Worlds loads with an empty Worlds list");
+    lib.applyStore(snap);
+  }
+}
+
 function staticChecks() {
   const src = fs.existsSync(path.join(root, TARGET)) ? fs.readFileSync(path.join(root, TARGET), "utf8") : "";
   check("words", src.length > 0 && !/\b(money|financ\w*|securit\w*|wallet\w*|pay|pays|paid|payment\w*|price\w*|cash|coins?|dollars?|bank\w*|invest\w*|stocks?|funds?|credit\w*|fees?|revenue|profit\w*|buy|sell|charge[ds]?|cost\w*|earn\w*|balance|ledger)\b/i.test(src), "api/_worlds.js has no money/finance/securities words");
@@ -298,7 +588,7 @@ function staticChecks() {
   const pub = fs.readdirSync(path.join(root, "api")).filter(function (f) { return /\.js$/.test(f) && f[0] !== "_"; });
   check("files", pub.length === 13, "13 public api/*.js: " + pub.length);
   check("files", fs.existsSync(path.join(root, TARGET)) && pub.indexOf("worlds.js") < 0, "api/_worlds.js is an underscore helper");
-  const want = { "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7" };
+  const want = { "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7", "api/_packs.js": "f20f2ef8", "account.html": "d1c0e70b", "account-settings.js": "9dc322b6", "creators.js": "12df9356", "api/auth.js": "8d156a73" };
   Object.keys(want).forEach(function (f) { check("files", blob8(f) === want[f], f + " untouched (" + want[f] + ")"); });
   const health = fs.readFileSync(path.join(root, "api/health.js"), "utf8");
   check("files", /collect:\s*"hold"/.test(health) && /charged:\s*false/.test(health), "Collect stays HOLD (collect hold, charged false)");
@@ -314,11 +604,12 @@ function staticChecks() {
   check("files", dup === 0, "no duplicate npm test steps: " + dup);
 }
 
-function main() {
+async function main() {
   try {
     if (MUTANTS_MODE) mutants();
     else {
       behavior();
+      await routeChecks();
       staticChecks();
       if (failed) console.error("check-ai-worlds: " + failed + " failed, " + passed + " passed");
       else console.log("check-ai-worlds: ok (" + passed + " passed)");
@@ -334,31 +625,19 @@ function main() {
 const MUTS = [
   {
     "name": "create takes the owner from input",
-    "groups": [
-      "create",
-      "fork",
-      "update"
-    ],
+    "groups": ["create", "fork", "forkgate", "manage", "pack", "read", "route", "update"],
     "from": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"create\", isObj(input) ? \"\" : \"\");\n",
     "to": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"create\", isObj(input) ? \"\" : \"\");\n  if (isObj(input) && typeof input.ownerSponsorId === \"string\") world.ownerSponsorId = input.ownerSponsorId;\n"
   },
   {
     "name": "create takes the id from input",
-    "groups": [
-      "create",
-      "fork",
-      "update"
-    ],
+    "groups": ["create", "fork", "route", "update"],
     "from": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"create\", isObj(input) ? \"\" : \"\");\n",
     "to": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"create\", isObj(input) ? \"\" : \"\");\n  if (isObj(input) && typeof input.id === \"string\") world.id = input.id;\n"
   },
   {
     "name": "create takes status from input",
-    "groups": [
-      "create",
-      "fork",
-      "update"
-    ],
+    "groups": ["create", "fork", "forkgate", "manage", "read", "route", "update"],
     "from": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"create\", isObj(input) ? \"\" : \"\");\n",
     "to": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"create\", isObj(input) ? \"\" : \"\");\n  if (isObj(input) && typeof input.status === \"string\") world.status = input.status;\n"
   },
@@ -399,9 +678,7 @@ const MUTS = [
   },
   {
     "name": "any sponsor may update",
-    "groups": [
-      "update"
-    ],
+    "groups": ["manage", "update"],
     "from": "  if (!canManage(world, who)) return fail(\"not_owner\", \"Only this World's sponsor can change it.\");",
     "to": ""
   },
@@ -416,9 +693,7 @@ const MUTS = [
   },
   {
     "name": "frozen Worlds editable",
-    "groups": [
-      "freeze"
-    ],
+    "groups": ["freeze", "manage"],
     "from": "  if (world.status === \"frozen\") return fail(\"world_frozen\", \"This World is frozen. It is a read-only archive.\");",
     "to": ""
   },
@@ -468,9 +743,7 @@ const MUTS = [
   },
   {
     "name": "sunset drops the audit trail",
-    "groups": [
-      "sunset"
-    ],
+    "groups": ["manage", "sunset"],
     "from": "  world.status = \"sunset\";\n  world.updatedAt = at;\n  appendAudit(world, auditEntry(at, \"sunset\", who, note));",
     "to": "  world.status = \"sunset\";\n  world.updatedAt = at;\n  world.audit = [];\n  appendAudit(world, auditEntry(at, \"sunset\", who, note));"
   },
@@ -484,41 +757,31 @@ const MUTS = [
   },
   {
     "name": "publicWorld exposes the owner",
-    "groups": [
-      "public"
-    ],
+    "groups": ["public", "read"],
     "from": "    createdByWorkerId: typeof world.createdByWorkerId === \"string\" ? world.createdByWorkerId : null,\n    createdAt: world.createdAt,\n    updatedAt: world.updatedAt\n  };\n}\n\nfunction exportWorldRulebook",
     "to": "    createdByWorkerId: typeof world.createdByWorkerId === \"string\" ? world.createdByWorkerId : null,\n    createdAt: world.createdAt,\n    updatedAt: world.updatedAt,\n    ownerSponsorId: world.ownerSponsorId\n  };\n}\n\nfunction exportWorldRulebook"
   },
   {
     "name": "export carries owner and audit",
-    "groups": [
-      "export"
-    ],
+    "groups": ["export", "pack"],
     "from": "    rateCap: world.rateCap,\n    visibility: world.visibility\n  };\n}\n\nfunction importWorldRulebook",
     "to": "    rateCap: world.rateCap,\n    visibility: world.visibility,\n    ownerSponsorId: world.ownerSponsorId,\n    audit: clone(world.audit)\n  };\n}\n\nfunction importWorldRulebook"
   },
   {
     "name": "import trusts spoofed id, owner, status, lineage",
-    "groups": [
-      "import"
-    ],
+    "groups": ["import", "pack"],
     "from": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"import\", \"\");\n",
     "to": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"import\", \"\");\n  if (typeof obj.id === \"string\") world.id = obj.id;\n  if (typeof obj.ownerSponsorId === \"string\") world.ownerSponsorId = obj.ownerSponsorId;\n  if (typeof obj.status === \"string\") world.status = obj.status;\n  if (isObj(obj.lineage)) world.lineage = clone(obj.lineage);\n"
   },
   {
     "name": "import trusts spoofed audit",
-    "groups": [
-      "import"
-    ],
+    "groups": ["import", "pack"],
     "from": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"import\", \"\");\n",
     "to": "  const world = buildWorld(mem, rb.value, who, nowIso(opts), null, \"import\", \"\");\n  if (Array.isArray(obj.audit)) world.audit = clone(obj.audit);\n"
   },
   {
     "name": "import accepts any kind",
-    "groups": [
-      "import"
-    ],
+    "groups": ["import", "pack"],
     "from": "  if (obj.kind !== RULEBOOK_KIND) return fail(\"bad_kind\", \"That file is not a World rulebook.\");",
     "to": ""
   },
@@ -575,10 +838,7 @@ const MUTS = [
   },
   {
     "name": "fork gate ignores owner",
-    "groups": [
-      "fork",
-      "forkgate"
-    ],
+    "groups": ["fork", "forkgate", "read"],
     "from": "  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n",
     "to": "  if (!who.team && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n"
   },
@@ -605,6 +865,179 @@ const MUTS = [
     ],
     "from": "  if (!who.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n",
     "to": "  if (!actor.team && source.ownerSponsorId !== who.sponsorId && source.visibility !== \"public\") {\n    return fail(\"world_not_forkable\", \"Only this World's sponsor can fork it unless it is public.\");\n  }\n"
+  },
+  {
+    "name": "route dispatch dropped",
+    "groups": ["auth", "forkgate", "manage", "pack", "persist", "read", "route"],
+    "file": "api/_account-http.js",
+    "from": "  if (WORLD_ACTIONS.indexOf(action) >= 0) return worldsAction(req, res, body, action);\n",
+    "to": ""
+  },
+  {
+    "name": "GET worlds route dropped",
+    "groups": ["manage", "pack", "read", "route"],
+    "file": "api/_account-http.js",
+    "from": "    if (wq) return worldsGet(req, res, wq);\n",
+    "to": ""
+  },
+  {
+    "name": "writes skip the sign-in check",
+    "groups": [
+      "auth"
+    ],
+    "file": "api/_account-http.js",
+    "from": "    if (!viewer.signedIn) return worldReply(res, 401, { ok: false, error: \"Sign in first.\" });\n    if (!viewer.proven)",
+    "to": "    if (!viewer.proven)"
+  },
+  {
+    "name": "writes skip the password-proof check",
+    "groups": ["auth", "forkgate", "manage", "read"],
+    "file": "api/_account-http.js",
+    "from": "    if (!viewer.proven) return worldReply(res, 403, require(\"./_account\").signInAgain());\n    const team",
+    "to": "    const team"
+  },
+  {
+    "name": "writes skip the human sponsor check",
+    "groups": [
+      "auth"
+    ],
+    "file": "api/_account-http.js",
+    "from": "    if (!team && require(\"./_account-settings\").kindOf(viewer.account) !== \"human\") {",
+    "to": "    if (false) {"
+  },
+  {
+    "name": "unproven sessions read as the owner",
+    "groups": [
+      "read"
+    ],
+    "file": "api/_account-http.js",
+    "from": "  const acc = viewer.proven ? viewer.account : null;\n  const rows = worldRows(W);\n  const id = typeof q.id",
+    "to": "  const acc = viewer.account;\n  const rows = worldRows(W);\n  const id = typeof q.id"
+  },
+  {
+    "name": "reads open invite-only Worlds",
+    "groups": ["manage", "pack", "read"],
+    "file": "api/_account-http.js",
+    "from": "  return w.visibility === \"public\" || w.visibility === \"observable\";\n}\n\n// Safe view",
+    "to": "  return true;\n}\n\n// Safe view"
+  },
+  {
+    "name": "reads open sunset Worlds",
+    "groups": [
+      "read"
+    ],
+    "file": "api/_account-http.js",
+    "from": "  if (w.status === \"sunset\") return false;\n  return w.visibility",
+    "to": "  return w.visibility"
+  },
+  {
+    "name": "public list shows invite-only Worlds",
+    "groups": [
+      "read"
+    ],
+    "file": "api/_account-http.js",
+    "from": "  const list = rows.filter((w) => w && typeof w === \"object\" && w.status !== \"sunset\" && (w.visibility === \"public\" || w.visibility === \"observable\"));\n  return worldReply(res, 200, { ok: true, worlds: list.map((w) => worldView(W, w, acc)) });\n}\n\nasync function worldsAction",
+    "to": "  const list = rows.filter((w) => w && typeof w === \"object\" && w.status !== \"sunset\");\n  return worldReply(res, 200, { ok: true, worlds: list.map((w) => worldView(W, w, acc)) });\n}\n\nasync function worldsAction"
+  },
+  {
+    "name": "lineage to private parents shown",
+    "groups": [
+      "read"
+    ],
+    "file": "api/_account-http.js",
+    "from": "    if (hide(v.lineage.forkedFrom)) v.lineage.forkedFrom = null;\n",
+    "to": ""
+  },
+  {
+    "name": "audit shown to everyone",
+    "groups": [
+      "read"
+    ],
+    "file": "api/_account-http.js",
+    "from": "  if (worldOwns(w, acc)) {\n    v.audit",
+    "to": "  if (true) {\n    v.audit"
+  },
+  {
+    "name": "owner id shown in views",
+    "groups": ["read"],
+    "file": "api/_account-http.js",
+    "from": "  const v = W.publicWorld(w);\n  if (!v) return null;",
+    "to": "  const v = W.publicWorld(w);\n  if (!v) return null;\n  v.ownerSponsorId = w.ownerSponsorId;"
+  },
+  {
+    "name": "team not recognized",
+    "groups": ["forkgate", "manage"],
+    "file": "api/_account-http.js",
+    "from": "  return { sponsorId: String(acc.id || \"\"), team: require(\"./_aia-admin\").isPlatformAccount(acc) === true };",
+    "to": "  return { sponsorId: String(acc.id || \"\"), team: false };"
+  },
+  {
+    "name": "import hold check dropped",
+    "groups": [
+      "pack"
+    ],
+    "file": "api/_account-http.js",
+    "from": "    if (worldHoldRefused(b) || worldHoldRefused(parsed)) {",
+    "to": "    if (false) {"
+  },
+  {
+    "name": "export drops Collect HOLD",
+    "groups": [
+      "pack"
+    ],
+    "file": "api/_account-http.js",
+    "from": "      const rb = Object.assign(W.exportWorldRulebook(w), WORLD_HOLD);",
+    "to": "      const rb = Object.assign(W.exportWorldRulebook(w));"
+  },
+  {
+    "name": "replies drop Collect HOLD",
+    "groups": [
+      "auth",
+      "forkgate",
+      "manage",
+      "pack",
+      "read",
+      "route"
+    ],
+    "file": "api/_account-http.js",
+    "from": "const WORLD_HOLD = Object.freeze({ charged: false, collect: \"hold\" });",
+    "to": "const WORLD_HOLD = Object.freeze({});"
+  },
+  {
+    "name": "writes not saved",
+    "groups": [
+      "persist"
+    ],
+    "file": "api/_account-http.js",
+    "from": "  refreshSession(req, res);\n  await save();\n  const out = { ok: true, world: worldView(W, r.world, viewer.account) };",
+    "to": "  refreshSession(req, res);\n  const out = { ok: true, world: worldView(W, r.world, viewer.account) };"
+  },
+  {
+    "name": "store file drops Worlds",
+    "groups": [
+      "persist"
+    ],
+    "file": "api/_lib.js",
+    "from": "    worlds: Array.isArray(mem.worlds) ? mem.worlds : [],\n",
+    "to": ""
+  },
+  {
+    "name": "store load drops Worlds",
+    "groups": [
+      "persist"
+    ],
+    "file": "api/_lib.js",
+    "from": "    worlds: Array.isArray(parsed.worlds) ? parsed.worlds : [],\n",
+    "to": ""
+  },
+  {
+    "name": "reload drops Worlds",
+    "groups": [
+      "persist"
+    ],
+    "file": "api/_lib.js",
+    "from": "  mem.worlds = next.worlds;\n",
+    "to": ""
   }
 ];
 
@@ -634,7 +1067,7 @@ function mutants() {
   });
   fs.copyFileSync(path.join(root, "scripts/check-ai-worlds.js"), path.join(dir, "scripts/check-ai-worlds.js"));
   try { execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["add", "-A"], { cwd: dir }); } catch (e) {}
-  const files = [TARGET, "desk.html", "api/_wallets.js", "package.json"];
+  const files = [TARGET, "desk.html", "api/_wallets.js", "package.json", "api/_account-http.js", "api/_lib.js"];
   const snaps = {};
   files.forEach(function (f) { snaps[f] = fs.readFileSync(path.join(dir, f), "utf8"); });
   const restore = function () { files.forEach(function (f) { fs.writeFileSync(path.join(dir, f), snaps[f]); }); };
