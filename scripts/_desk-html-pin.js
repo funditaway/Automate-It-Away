@@ -4,8 +4,8 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const BYTES = 35501;
-const SHA256 = "298edf01bbc34a87b97599eac58e10174e1c4821188655d3f2befa7299fca9f1";
+const BYTES = 35533;
+const SHA256 = "e549a432fbad90b3bd7980e1a3f00d46c90defd2986d4b1e23fbc232414f4f1c";
 function check(root) {
   try {
     const b = fs.readFileSync(path.join(root, "desk.html"));
