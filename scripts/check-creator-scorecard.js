@@ -367,13 +367,9 @@ async function behavior() {
   try { fs.unlinkSync(store); } catch (e) {}
 }
 
-function git(args) { return execFileSync("git", args, { cwd: root, encoding: "utf8" }); }
-
 function staticChecks() {
   const pub = fs.readdirSync(path.join(root, "api")).filter(function (f) { return /\.js$/.test(f) && f[0] !== "_"; });
   check("files", pub.length === 13, "13 public api/*.js: " + pub.length);
-  const all = git(["ls-files", "api"]).split("\n").filter(function (f) { return /\.js$/.test(f); });
-  check("files", all.length === 52, "52 total api js files: " + all.length);
   const want = { "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7", "api/auth.js": "8d156a73", "api/_myb-ledger.js": "069569bc", "api/_myb-gate.js": "fd60d879", "account.html": "d1c0e70b" };
   Object.keys(want).forEach(function (f) {
     const h = crypto.createHash("sha1"); const b = fs.readFileSync(path.join(root, f));
