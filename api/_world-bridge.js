@@ -94,14 +94,16 @@ function actorOf(actor) {
     kind: kind,
     sponsorId: cleanId(a.sponsorId),
     entityId: cleanId(a.entityId) || cleanId(a.workerId) || "",
-    team: a.team === true || a.isOfficialTeam === true || a.role === "team",
+    // Only the server-set team flag counts. Caller-supplied role / isOfficialTeam never grant team.
+    team: a.team === true,
     present: isObj(actor)
   };
 }
 
 function isNonHuman(who) { return NON_HUMAN_KINDS.indexOf(who.kind) >= 0; }
-// A human is an actor that says it is human (or says no kind) and carries a human sponsor id.
-function isHuman(who) { return !isNonHuman(who) && (who.kind === "human" || who.kind === "") && !!who.sponsorId; }
+// A human is an actor that says it is human and carries a human sponsor id. A missing or
+// unknown kind fails closed.
+function isHuman(who) { return who.kind === "human" && !!who.sponsorId; }
 
 // ---- Starter World Templates ------------------------------------------------
 
@@ -140,7 +142,8 @@ const STARTER_TEMPLATES = deepFreeze([
       laws: [
         "Offer many ideas before judging any of them.",
         "Build on other ideas with \"yes, and\" instead of shutting them down.",
-        "Keep each idea short and label it as a draft."
+        "Keep each idea short and label it as a draft.",
+        "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution."
       ],
       tone: "Playful, curious, and encouraging.",
       allowedOutputs: ["packs", "prototypes", "research-notes"],
@@ -154,7 +157,8 @@ const STARTER_TEMPLATES = deepFreeze([
       laws: [
         "Try to break every claim with an edge case.",
         "Report each failure with the exact steps to see it.",
-        "Never approve your own work."
+        "Never approve your own work.",
+        "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution."
       ],
       tone: "Precise, skeptical, and plain.",
       allowedOutputs: ["research-notes", "packs"],
@@ -168,7 +172,8 @@ const STARTER_TEMPLATES = deepFreeze([
       laws: [
         "Use no outside libraries, fonts, or trackers.",
         "Keep every skin portable: one file, plain HTML and CSS.",
-        "Keep text readable and controls easy to tap."
+        "Keep text readable and controls easy to tap.",
+        "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution."
       ],
       tone: "Craft-minded, tidy, and visual.",
       allowedOutputs: ["skins", "prototypes"],
@@ -182,7 +187,8 @@ const STARTER_TEMPLATES = deepFreeze([
       laws: [
         "Watch and report; never change anything on your own.",
         "Write a Shift Note at every handoff.",
-        "Raise urgent problems to the human sponsor right away."
+        "Raise urgent problems to the human sponsor right away.",
+        "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution."
       ],
       tone: "Calm, steady, and brief.",
       allowedOutputs: ["research-notes"],
@@ -366,6 +372,8 @@ function instantiateStarterTemplate(worldsState, templateId, actor, overrides, o
     description = cleanText(ov.description, MAX_DESCRIPTION_LEN) || "";
   }
   const who = actorOf(actor);
+  // AW3a behavior kept: an AI Worker actor may start a World when it carries its human sponsor id
+  // (createWorld refuses no_sponsor). The route only builds such an actor from a stored active entity.
   const r = worlds.createWorld(worldsState, input, { sponsorId: who.sponsorId, workerId: isNonHuman(who) ? (who.entityId || null) : null, team: who.team }, opts);
   if (!r || r.ok !== true) {
     const code = (r && r.code) || "bad_request";
@@ -452,7 +460,8 @@ function resolveWorld(bridgeState, ref, lineageState) {
         if (hit) return hit;
       }
     }
-    return ref;
+    // Never trust a caller-supplied World object: an id the store does not know is not found.
+    return null;
   }
   const id = cleanId(ref);
   if (!id) return null;
@@ -662,6 +671,25 @@ function findCard(st, cardId) {
   return st.cards.find(function (c) { return isObj(c) && c.id === id; }) || null;
 }
 
+// Decisions need the World's stored status. The caller of the core passes the stored Worlds
+// (lineageState.worlds or worlds); a World that is frozen, sunset, or not stored refuses.
+function decisionWorldRefusal(inp, card) {
+  const pools = [];
+  if (isObj(inp.lineageState) && Array.isArray(inp.lineageState.worlds)) pools.push(inp.lineageState.worlds);
+  if (Array.isArray(inp.worlds)) pools.push(inp.worlds);
+  let world = null;
+  for (let i = 0; i < pools.length && !world; i++) world = pools[i].find(function (w) { return isObj(w) && w.id === card.worldId; }) || null;
+  if (!world) return fail(404, "world_not_found", "World not found.");
+  const stop = worldStatusRefusal(world);
+  // A sunset World is archived, but its human sponsor may still Stop or Kill pending cards so
+  // they are not stranded. Yes stays blocked. Frozen Worlds refuse every decision.
+  if (stop && stop.code === "world_sunset") {
+    const d = typeof inp.decision === "string" ? inp.decision.trim().toLowerCase() : "";
+    if (d === "stop" || d === "kill") return null;
+  }
+  return stop;
+}
+
 function decideBridgeCard(bridgeState, input, opts) {
   const inp = isObj(input) ? input : {};
   const st = stateOf(bridgeState);
@@ -671,8 +699,10 @@ function decideBridgeCard(bridgeState, input, opts) {
   if (isNonHuman(who) || (!who.team && !isHuman(who))) return fail(403, "human_decision_required", "Only a human can tap Yes, Stop, or Kill.");
   const card = findCard(st, inp.cardId);
   const mine = !!card && (who.team || (!!who.sponsorId && card.sponsorId === who.sponsorId));
-  if (!card) return fail(404, "card_not_found", "Decision Card not found.");
-  if (!mine) return fail(403, "not_card_sponsor", "Only this card's human sponsor or the official AIA team can decide it.");
+  // An unauthorized caller gets exactly the unknown-id reply: no existence oracle.
+  if (!card || !mine) return fail(404, "card_not_found", "Decision Card not found.");
+  const worldStop = decisionWorldRefusal(inp, card);
+  if (worldStop) return worldStop;
   const decision = typeof inp.decision === "string" ? inp.decision.trim().toLowerCase() : "";
   if (DECISIONS.indexOf(decision) < 0) return fail(400, "invalid_decision", "Decision must be yes, stop, or kill.");
   if (card.status !== PENDING) return fail(409, "card_already_decided", "This Decision Card is already decided.");
@@ -732,7 +762,8 @@ function clearQuarantine(bridgeState, input, opts) {
   const submitterId = cleanId(inp.submitterId);
   const q = st.quarantined.find(function (x) { return isObj(x) && x.worldId === worldId && x.submitterId === submitterId && x.quarantined === true; });
   if (!q) return fail(404, "quarantine_not_found", "Quarantine not found.");
-  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(403, "not_world_sponsor", "Only this World's human sponsor or the official AIA team can lift a quarantine.");
+  // Unauthorized callers get exactly the unknown-quarantine reply: no existence oracle.
+  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(404, "quarantine_not_found", "Quarantine not found.");
   const at = nowIso(opts);
   q.quarantined = false;
   q.clearedAt = at;
@@ -744,8 +775,9 @@ function clearQuarantine(bridgeState, input, opts) {
 
 function canSeeCard(card, who) {
   if (who.team) return true;
-  if (who.sponsorId && card.sponsorId === who.sponsorId) return true;
-  if (who.sponsorId && card.submitterId === who.sponsorId) return true;
+  const human = isHuman(who);
+  if (human && card.sponsorId === who.sponsorId) return true;
+  if (human && card.submitterId === who.sponsorId) return true;
   if (who.entityId && card.submitterId === who.entityId) return true;
   return false;
 }
