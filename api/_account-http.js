@@ -918,6 +918,22 @@ function bridgeActor(acc, b, lin) {
   return actor;
 }
 
+// Kill quarantine follows the account, not the kind it had when it submitted. In one World, a
+// session is quarantined when that World holds an active quarantine for the session account id
+// or for any lineage entity that account sponsors. So a human whose card was killed stays
+// quarantined after switching to ai/si and naming an entity, and an account whose entity was
+// killed cannot get back in by naming another entity or none. Team sessions keep the core rule.
+// clearQuarantine still lifts one row; the block ends once no linked row is active.
+function bridgeLinkedQuarantine(st, lin, world, actor) {
+  if (!world || world.status !== "active" || !actor || actor.team === true || !actor.sponsorId) return false;
+  const ids = [String(actor.sponsorId)];
+  (Array.isArray(lin && lin.entities) ? lin.entities : []).forEach((e) => {
+    if (e && typeof e === "object" && typeof e.id === "string" && e.id && String(e.sponsorId || "") === String(actor.sponsorId) && ids.indexOf(e.id) < 0) ids.push(e.id);
+  });
+  const rows = st && Array.isArray(st.quarantined) ? st.quarantined : [];
+  return rows.some((q) => q && typeof q === "object" && q.quarantined === true && q.worldId === world.id && ids.indexOf(q.submitterId) >= 0);
+}
+
 function bridgeWorldById(lin, id) {
   if (!id) return null;
   return lin.worlds.find((w) => w && typeof w === "object" && w.id === id) || null;
@@ -1012,15 +1028,15 @@ async function bridgeAction(req, res, body, action) {
   } else if (action === "world-template-instantiate") {
     W.ensureWorldsStore(mem);
     const overrides = b.overrides && typeof b.overrides === "object" && !Array.isArray(b.overrides) ? b.overrides : (b.overrides === undefined ? undefined : b.overrides);
-    // Humans and the team start Worlds as themselves. A non-human session fails closed unless it
-    // names a stored active entity that this account sponsors and that has a human sponsor id; the
-    // core then records that entity as the creating worker under its human sponsor.
+    // Humans and the team start Worlds as themselves. Every non-human session (ai, si, or an
+    // unknown kind) fails closed with the world-create refusal, even when it names a stored
+    // active entity this account sponsors. A human may still start a World through its own
+    // active AI Worker; the core records that worker, and the World stays owned by the human.
     let instActor = actor;
     const named = lineageId(b.entityId !== undefined ? b.entityId : b.guestEntityId);
     const sessionHuman = !!actor && (actor.team === true || actor.kind === "human");
     if (!sessionHuman) {
-      if (!actor || !actor.entityId || !actor.sponsorId) return bridgeReply(res, 403, { ok: false, code: "not_human_sponsor", error: "Only a human sponsor, the official AIA team, or an active AI Worker with a human sponsor can start a World from a template." });
-      instActor = { kind: actor.entityKind || "ai", entityId: actor.entityId, sponsorId: actor.sponsorId, team: false };
+      return bridgeReply(res, 403, { ok: false, code: "not_human_sponsor", error: "Only a human sponsor or the official AIA team can change Worlds." });
     } else if (named && actor && actor.entityId && actor.kind === "human") {
       instActor = { kind: actor.entityKind || "ai", entityId: actor.entityId, sponsorId: actor.sponsorId, team: false };
     }
@@ -1033,7 +1049,11 @@ async function bridgeAction(req, res, body, action) {
     const st = bridgeState();
     const wid = bridgeWorldIdOf(b);
     const w = bridgeWorldById(lin, wid);
-    r = B.submitWorldOutput(st, { worldId: wid, lineageState: lin, actor: actor, outputKind: b.outputKind, title: b.title, summary: b.summary, payload: b.payload });
+    if (w && bridgeLinkedQuarantine(st, lin, w, actor)) {
+      r = { ok: false, status: 403, code: "entity_quarantined", error: "This submitter is quarantined in this World." };
+    } else {
+      r = B.submitWorldOutput(st, { worldId: wid, lineageState: lin, actor: actor, outputKind: b.outputKind, title: b.title, summary: b.summary, payload: b.payload });
+    }
     if (!r.ok) {
       // A World this caller may not read (and holds no Guest Pass for) answers exactly like an unknown id.
       const canRead = !!w && worldCanRead(w, acc);

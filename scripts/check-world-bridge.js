@@ -985,6 +985,131 @@ async function bridgeRouteChecks() {
   r = await post(A, { action: "world-bridge-decide", cardId: cs, decision: "stop" });
   check("bfrozen", r.statusCode === 200 && cst(cs) === "stopped", "human sponsor Stop allowed on a sunset World: " + brief(r));
 
+  // ---- non-human sessions cannot instantiate, and Kill quarantine follows the account
+  const kindOfAcc = function (id) { const a = (mem.accounts || []).find(function (x) { return x && x.id === id; }); return a && a.kind; };
+  const openDesk = async function (slug, name, pin, email, pw, kind) {
+    const body = Object.assign({ action: "open", slug: slug, biz: slug, name: name, pin: pin, email: email, password: pw }, kind ? { accountKind: kind } : {});
+    return plain(auth, "POST", { "x-workspace": slug }, body, {}, "/api/auth");
+  };
+  await openDesk("br-h1", "H1", "7171", "h1@br.test", "h1-bridge-pass-6", "");
+  await openDesk("br-sia", "Sia", "8181", "sia@br.test", "sia-bridge-pass-7", "si");
+  await lib.save();
+  const h1 = accOfDesk("br-h1"), sia = accOfDesk("br-sia");
+  check("broute", !!(h1 && sia), "setup: H1 and SI accounts exist");
+  const h1Pw = await pwLogin("h1@br.test", "h1-bridge-pass-6"), siaPw = await pwLogin("sia@br.test", "sia-bridge-pass-7");
+  const H1 = H("br-h1", h1Pw), SIA = H("br-sia", siaPw);
+  r = await post(H1, { action: "world-child-propose", name: "H1 Root Worker", entityKind: "worker" });
+  const e1 = r.body && r.body.child && r.body.child.id;
+  r = await post(H1, { action: "world-child-activate", childId: e1 });
+  check("bauth", !!e1 && r.statusCode === 200, "setup: H1 proposes and activates its own root worker: " + brief(r));
+  let nw2 = (mem.worlds || []).length;
+  r = await post(H1, { action: "world-template-instantiate", templateId: "strict-qa-lab", entityId: e1 });
+  check("bauth", r.statusCode === 200 && r.body.world && worldRow(r.body.world.id).ownerSponsorId === h1.id && worldRow(r.body.world.id).createdByWorkerId === e1, "human H1 starts a template World through its own worker, owned by H1: " + brief(r));
+  r = await plain(acct, "POST", H1, { action: "settings", section: "profile", set: { kind: "ai" } }, {}, "/api/account");
+  check("bauth", r.statusCode === 200 && kindOfAcc(h1.id) === "ai", "setup: H1 switches its own kind human -> ai through settings: " + brief(r));
+  nw2 = (mem.worlds || []).length;
+  r = await post(H1, { action: "world-template-instantiate", templateId: "brainstorm-studio", entityId: e1 });
+  const wc = await post(H1, { action: "world-create", name: "Plain", visibility: "public" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && r.body.error === wc.body.error && (mem.worlds || []).length === nw2, "account switched to ai cannot instantiate by naming its stored active worker, same refusal as world-create: " + brief(r) + " vs " + brief(wc));
+  r = await post(H1, { action: "world-template-instantiate", templateId: "brainstorm-studio" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && (mem.worlds || []).length === nw2, "account switched to ai cannot instantiate without an entity: " + brief(r));
+  seed("wk_sia", sia.id, null);
+  await lib.save();
+  r = await post(SIA, { action: "world-template-instantiate", templateId: "brainstorm-studio", entityId: "wk_sia" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && r.body.error === "Only a human sponsor or the official AIA team can change Worlds." && (mem.worlds || []).length === nw2, "SI session naming its own stored active entity cannot instantiate: " + brief(r));
+  const artRow = (mem.accounts || []).find(function (x) { return x && x.id === art.id; });
+  const artKind = artRow.kind;
+  artRow.kind = "robot";
+  await lib.save();
+  seed("wk_art_own", art.id, null);
+  await lib.save();
+  r = await post(ART, { action: "world-template-instantiate", templateId: "brainstorm-studio", entityId: "wk_art_own" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && (mem.worlds || []).length === nw2, "unknown-kind session naming its own stored active entity cannot instantiate: " + brief(r));
+  artRow.kind = artKind;
+  await lib.save();
+  r = await post(ART, { action: "world-template-instantiate", templateId: "brainstorm-studio", entityId: "wk_art" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && (mem.worlds || []).length === nw2, "AI session naming its own stored active entity cannot instantiate: " + brief(r));
+  r = await post(T, { action: "world-template-instantiate", templateId: "brainstorm-studio" });
+  check("broute", r.statusCode === 200, "team can still instantiate: " + brief(r));
+
+  // quarantine across a kind change, in Ann's public World pw
+  r = await post(A, { action: "world-template-instantiate", templateId: "skin-ui-foundry", overrides: { visibility: "public" } });
+  const qw = r.body && r.body.world && r.body.world.id;
+  check("bguest", !!qw && worldRow(qw).status === "active", "setup: fresh public World for quarantine checks: " + brief(r));
+  r = await post(A, { action: "world-guest-issue", worldId: qw, guestEntityId: e1, scope: "draft" });
+  check("bguest", r.statusCode === 200, "setup: draft pass for H1 worker: " + brief(r));
+  r = await plain(acct, "POST", H1, { action: "settings", section: "profile", set: { kind: "human" } }, {}, "/api/account");
+  check("bguest", kindOfAcc(h1.id) === "ai", "setup: H1 stays ai (self change back is locked): " + brief(r));
+  // Use a second human so the human -> ai path is real.
+  await openDesk("br-h2", "H2", "9191", "h2@br.test", "h2-bridge-pass-8", "");
+  await lib.save();
+  const h2 = accOfDesk("br-h2");
+  const h2Pw = await pwLogin("h2@br.test", "h2-bridge-pass-8");
+  const H2 = H("br-h2", h2Pw);
+  r = await post(H2, { action: "world-child-propose", name: "H2 Root", entityKind: "worker" });
+  const e2 = r.body && r.body.child && r.body.child.id;
+  await post(H2, { action: "world-child-activate", childId: e2 });
+  r = await post(H2, { action: "world-child-propose", name: "H2 Second", entityKind: "worker" });
+  const e2b = r.body && r.body.child && r.body.child.id;
+  await post(H2, { action: "world-child-activate", childId: e2b });
+  r = await post(A, { action: "world-guest-issue", worldId: qw, guestEntityId: e2, scope: "draft" });
+  const gp2b = await post(A, { action: "world-guest-issue", worldId: qw, guestEntityId: e2b, scope: "draft" });
+  check("bguest", !!e2 && !!e2b && r.statusCode === 200 && gp2b.statusCode === 200, "setup: H2 workers with draft passes: " + brief(r));
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, entityId: e2, outputKind: "skin", title: "h2 human submit" });
+  const cH2 = r.body && r.body.card && r.body.card.id;
+  check("bguest", r.statusCode === 200 && r.body.card.submitterId === h2.id, "setup: H2 human submit is recorded as the human account: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: cH2, decision: "kill" });
+  check("bguest", r.statusCode === 200 && ((mem.worldBridge.quarantined || []).some(function (q) { return q.worldId === qw && q.submitterId === h2.id && q.quarantined === true; })), "setup: Kill quarantines H2's account: " + brief(r));
+  r = await plain(acct, "POST", H2, { action: "settings", section: "profile", set: { kind: "ai" } }, {}, "/api/account");
+  check("bguest", r.statusCode === 200 && kindOfAcc(h2.id) === "ai", "setup: H2 switches human -> ai through settings: " + brief(r));
+  n0 = cards().length;
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, entityId: e2, outputKind: "skin", title: "h2 ai bypass" });
+  check("bguest", r.statusCode === 403 && r.body.code === "entity_quarantined" && cards().length === n0, "after human -> ai, the quarantined account cannot submit by naming its worker: " + brief(r));
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, entityId: e2b, outputKind: "skin", title: "h2 ai other worker" });
+  check("bguest", r.statusCode === 403 && r.body.code === "entity_quarantined" && cards().length === n0, "after human -> ai, the quarantined account cannot submit by naming another of its workers: " + brief(r));
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, outputKind: "skin", title: "h2 ai no entity" });
+  check("bguest", r.statusCode === 403 && cards().length === n0, "after human -> ai, the quarantined account cannot submit without an entity: " + brief(r));
+
+  // reverse: an entity quarantine blocks the sponsoring account
+  await openDesk("br-h3", "H3", "1212", "h3@br.test", "h3-bridge-pass-9", "");
+  await lib.save();
+  const h3 = accOfDesk("br-h3");
+  const H3 = H("br-h3", await pwLogin("h3@br.test", "h3-bridge-pass-9"));
+  r = await post(H3, { action: "world-child-propose", name: "H3 Root", entityKind: "worker" });
+  const e3 = r.body && r.body.child && r.body.child.id;
+  await post(H3, { action: "world-child-activate", childId: e3 });
+  r = await post(A, { action: "world-guest-issue", worldId: qw, guestEntityId: e3, scope: "draft" });
+  r = await plain(acct, "POST", H3, { action: "settings", section: "profile", set: { kind: "ai" } }, {}, "/api/account");
+  check("bguest", r.statusCode === 200 && kindOfAcc(h3.id) === "ai", "setup: H3 is ai: " + brief(r));
+  r = await post(H3, { action: "world-bridge-submit", worldId: qw, entityId: e3, outputKind: "skin", title: "h3 ai submit" });
+  const cH3 = r.body && r.body.card && r.body.card.id;
+  check("bguest", r.statusCode === 200 && r.body.card.submitterId === e3, "setup: ai H3 submit is recorded as its entity: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: cH3, decision: "kill" });
+  check("bguest", r.statusCode === 200 && ((mem.worldBridge.quarantined || []).some(function (q) { return q.worldId === qw && q.submitterId === e3 && q.quarantined === true; })), "setup: Kill quarantines H3's entity: " + brief(r));
+  n0 = cards().length;
+  r = await post(H3, { action: "world-bridge-submit", worldId: qw, outputKind: "skin", title: "h3 omit" });
+  check("bguest", r.statusCode === 403 && cards().length === n0, "ai account whose entity was quarantined cannot submit by omitting the entity: " + brief(r));
+  const h3Row = (mem.accounts || []).find(function (x) { return x && x.id === h3.id; });
+  h3Row.kind = "human";
+  await lib.save();
+  r = await post(H3, { action: "world-bridge-submit", worldId: qw, outputKind: "skin", title: "h3 as human" });
+  check("bguest", r.statusCode === 403 && r.body.code === "entity_quarantined" && cards().length === n0, "account whose entity was quarantined cannot route around it by acting as human: " + brief(r));
+  r = await post(B, { action: "world-template-instantiate", templateId: "skin-ui-foundry", overrides: { visibility: "public" } });
+  const otherW = r.body && r.body.world && r.body.world.id;
+  const gpO = await post(B, { action: "world-guest-issue", worldId: otherW, guestEntityId: e3, scope: "draft" });
+  r = await post(H3, { action: "world-bridge-submit", worldId: otherW, entityId: e3, outputKind: "skin", title: "h3 other world" });
+  check("bguest", !!otherW && gpO.statusCode === 200 && r.statusCode === 200 && r.body.card && r.body.card.worldId === otherW, "quarantine in one World does not block the account in another World: " + brief(gpO) + " / " + brief(r));
+  h3Row.kind = "ai";
+  await lib.save();
+  r = await post(A, { action: "world-bridge-clear-quarantine", worldId: qw, submitterId: e3 });
+  check("bguest", r.statusCode === 200 && r.body.quarantine && r.body.quarantine.quarantined === false, "owner clears the entity quarantine: " + brief(r));
+  r = await post(H3, { action: "world-bridge-submit", worldId: qw, entityId: e3, outputKind: "skin", title: "h3 after clear" });
+  check("bguest", r.statusCode === 200 && r.body.card && r.body.card.submitterId === e3, "after the only linked quarantine is cleared, the account can submit again: " + brief(r));
+  r = await post(A, { action: "world-bridge-clear-quarantine", worldId: qw, submitterId: h2.id });
+  check("bguest", r.statusCode === 200 && r.body.quarantine.quarantined === false, "owner clears H2 account quarantine: " + brief(r));
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, entityId: e2, outputKind: "skin", title: "h2 after clear" });
+  check("bguest", r.statusCode === 200, "after clearing the account quarantine, H2 (ai) can submit again: " + brief(r));
+
   // ---- persistence across reload
   const snapB = JSON.stringify(mem.worldBridge);
   const child = spawnSync(process.execPath, ["-e", "const lib=require(process.argv[1]);(async()=>{await lib.ready();console.log('@@'+JSON.stringify(lib.mem.worldBridge||null));process.exit(0)})().catch(function(e){console.log('ERR '+e.message);process.exit(1)})", path.join(root, "api/_lib.js")], { encoding: "utf8", timeout: 60000, env: Object.assign({}, process.env, { AIA_STORE_PATH: store }) });
@@ -1076,7 +1201,7 @@ const MUTS = [
   {"name": "stranger humans may submit", "from": "    allowed = !!owner && who.sponsorId === owner;", "to": "    allowed = !!who.sponsorId;", "groups": ["auth", "bauth", "broute", "bstored", "isolate", "trust"]},
   {"name": "guest pass scope ignored", "from": "guestEntityId: who.entityId, requiredScope: SUBMIT_SCOPE, world: world });\n      allowed = !!g && g.ok === true && g.allowed === true;\n    }\n  }\n  if (!allowed && !nonHuman", "to": "guestEntityId: who.entityId, requiredScope: \"observe\", world: world });\n      allowed = !!g && g.ok === true && g.allowed === true;\n    }\n  }\n  if (!allowed && !nonHuman", "groups": ["auth"]},
   {"name": "shut-off member AI may submit", "from": "    if (ent && (ent.status === \"shut_off\" || ent.status === \"sunset\")) allowed = false;", "to": "    if (false) allowed = false;", "groups": ["auth"]},
-  {"name": "quarantine not enforced", "from": "  if (isQuarantined(st, world.id, submitterId)) return fail", "to": "  if (false) return fail", "groups": ["bguest", "quarantine"]},
+  {"name": "quarantine not enforced", "from": "  if (isQuarantined(st, world.id, submitterId)) return fail", "to": "  if (false) return fail", "groups": ["quarantine"]},
   {"name": "bot may sponsor itself", "from": "  if (sponsorId && nonHuman && sponsorId === who.entityId) sponsorId = \"\";\n", "to": "", "groups": ["submit"]},
   {"name": "missing human sponsor accepted", "from": "  if (!sponsorId) return fail(403, \"no_human_sponsor\"", "to": "  if (!sponsorId) sponsorId = \"unknown\";\n  if (false) return fail(403, \"no_human_sponsor\"", "groups": ["submit"]},
   {"name": "title not sanitized", "from": "  const title = cleanText(inp.title, MAX_TITLE_LEN);", "to": "  const title = typeof inp.title === \"string\" ? inp.title.trim() : null;", "groups": ["submit"]},
@@ -1103,7 +1228,13 @@ const MUTS = [
   {"name": "route reveals hidden Worlds on submit", "file": "api/_account-http.js", "from": "      if (!canRead && !owns && !guest) return bridgeReply(res, 404, { ok: false, code: \"world_not_found\", error: \"World not found.\" });", "to": "", "groups": ["bauth", "bstored"]},
   {"name": "route reveals hidden Worlds on template details", "file": "api/_account-http.js", "from": "    if (!w || !worldCanRead(w, acc)) return bridgeReply(res, 404,", "to": "    if (!w) return bridgeReply(res, 404,", "groups": ["boracle"]},
   {"name": "route decides without the stored Worlds", "file": "api/_account-http.js", "from": "note: b.note, actor: actor, lineageState: lin }, undefined);", "to": "note: b.note, actor: actor }, undefined);", "groups": ["bauth", "bfrozen", "bguest", "bpersist", "broute"]},
-  {"name": "worldBridge not saved", "file": "api/_lib.js", "from": "    worldBridge: shapeWorldBridge(mem.worldBridge),", "to": "", "groups": ["bpersist"]}
+  {"name": "worldBridge not saved", "file": "api/_lib.js", "from": "    worldBridge: shapeWorldBridge(mem.worldBridge),", "to": "", "groups": ["bpersist"]},
+  {"name": "non-human session may instantiate through its entity", "file": "api/_account-http.js", "from": "    if (!sessionHuman) {\n      return bridgeReply(res, 403, { ok: false, code: \"not_human_sponsor\", error: \"Only a human sponsor or the official AIA team can change Worlds.\" });\n    } else if", "to": "    if (!sessionHuman && (!actor || !actor.entityId)) {\n      return bridgeReply(res, 403, { ok: false, code: \"not_human_sponsor\", error: \"Only a human sponsor or the official AIA team can change Worlds.\" });\n    } else if", "groups": ["bauth"]},
+  {"name": "linked quarantine ignores the session account", "file": "api/_account-http.js", "from": "  const ids = [String(actor.sponsorId)];", "to": "  const ids = [];", "groups": ["bguest"]},
+  {"name": "linked quarantine ignores entities of the account", "file": "api/_account-http.js", "from": "if (e && typeof e === \"object\" && typeof e.id === \"string\" && e.id && String(e.sponsorId || \"\") === String(actor.sponsorId) && ids.indexOf(e.id) < 0) ids.push(e.id);", "to": "if (false) ids.push(e.id);", "groups": ["bguest"]},
+  {"name": "linked quarantine not checked on submit", "file": "api/_account-http.js", "from": "    if (w && bridgeLinkedQuarantine(st, lin, w, actor)) {", "to": "    if (false && w && bridgeLinkedQuarantine(st, lin, w, actor)) {", "groups": ["bguest"]},
+  {"name": "linked quarantine ignores World scope", "file": "api/_account-http.js", "from": "q.quarantined === true && q.worldId === world.id && ids.indexOf(q.submitterId) >= 0", "to": "q.quarantined === true && ids.indexOf(q.submitterId) >= 0", "groups": ["bguest"]},
+  {"name": "cleared quarantine still blocks", "file": "api/_account-http.js", "from": "q && typeof q === \"object\" && q.quarantined === true && q.worldId === world.id", "to": "q && typeof q === \"object\" && q.worldId === world.id", "groups": ["bguest"]},
 ];
 
 function applyMutant(dir, m) {
