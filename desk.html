@@ -141,7 +141,7 @@
     <h1 class="page-title">Queue</h1>
     <nav id="queue-desk-picker" aria-label="Desks in this Queue" hidden><p class="queue-picker-label">Desks in this Queue</p><div class="queue-picker-row"><button type="button" id="queue-all-desks" data-queue-desk="">All desks</button><div id="queue-desk-buttons"></div><a id="queue-add-desk" href="/onboard">Add a desk</a></div></nav>
     <div id="queue-all-cards"></div>
-    <div class="banner" id="banner">This desk’s work.</div>
+    <div class="banner" id="banner">Cards waiting on this desk.</div>
     <div class="kpis" aria-hidden="true">
       <div class="kpi"><span>Waiting on a person.</span><b id="k-wait">—</b></div>
       <div class="kpi"><span>Sent</span><b id="k-ship">—</b></div>
@@ -415,7 +415,7 @@
         await api("/api/worker");
         const health = await api("/api/health");
         const store = (health.data && health.data.store) || {};
-        banner.textContent = "This desk’s work.";
+        banner.textContent = "Cards waiting on this desk.";
         const jobs = await api("/api/jobs");
         if (!jobs.data || !Array.isArray(jobs.data.jobs)) {
           JOBS = [];
@@ -475,9 +475,9 @@
         if (deskInstructions && role !== "owner" && seatKind !== "owner") {
           banner.textContent = "Owner instructions — " + deskInstructions;
         } else if (deskInstructions && (role === "owner" || seatKind === "owner")) {
-          banner.textContent = "This desk’s work. Members see your instructions.";
+          banner.textContent = "Cards waiting on this desk. Members see your instructions.";
         } else {
-          banner.textContent = "This desk’s work.";
+          banner.textContent = "Cards waiting on this desk.";
         }
       } catch (e) { banner.textContent = "Could not reach the desk."; JOBS = []; RULES = []; paintNouns(AIADesks.defaultNouns()); paintRules([]); showConsignNav(); }
       const waiting = JOBS.filter(j => j.status === "exception");
