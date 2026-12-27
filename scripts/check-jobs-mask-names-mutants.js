@@ -51,6 +51,9 @@ const MUTANTS = [
   ]],
   ["C5", "drops the case-insensitive flag", "api/_job-mask.js", [
     ["\"gi\"", "\"g\""]
+  ]],
+  ["DN", "leaves a person name on desk.name", "api/_job-mask.js", [
+    ["    node.desk.name = replaceNames(node.desk.name, names);", "    node.desk.name = node.desk.name;"]
   ]]
 ];
 

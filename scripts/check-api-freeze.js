@@ -38,10 +38,23 @@ const OVERLAY = [
   "scripts/check-setup-cards-ui.js",
   "scripts/check-ux-signin.js"
 ];
-const LANDED = [];
-const MOVED = [
+const LANDED = [
   "api/_mcp-tools.js",
-  "api/mcp.js"
+  "api/mcp.js",
+  "api/auth.js",
+  "api/_terminals.js",
+  "api/jobs.js",
+  "api/hook.js",
+  "api/intake.js",
+  "api/_grok.js",
+  "api/_lib.js",
+  "api/_desk.js",
+  "api/_desks-http.js",
+  "api/health.js",
+  "api/_packs.js"
+];
+const MOVED = [
+  "api/_job-mask.js"
 ];
 
 let failed = 0;
