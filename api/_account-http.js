@@ -866,6 +866,220 @@ async function lineageAction(req, res, body, action) {
   return worldReply(res, 200, out);
 }
 
+
+// ---- ABL-18 Slice AW3b: Queue Bridge and 4 Starter World Templates routes ----
+// Routes on POST/GET /api/account (served through api/auth.js; no new public api/*.js).
+// Bridge cards and kill quarantines live in mem.worldBridge (api/_lib.js saves, loads and
+// rolls it back with the rest of the store). Worlds stay in mem.worlds and lineage rows in
+// mem.worldLineage; the route joins them at call time and always resolves a World by id from
+// stored state. The actor is always the session account: { sponsorId, kind, team }. A caller
+// may name an entityId only to act as an entity that stored lineage says this account
+// sponsors; role, isOfficialTeam, kind, sponsorId and actor in the body are never read.
+// Every reply carries Collect HOLD with mint: false.
+const BRIDGE_ACTIONS = ["world-template-list", "world-template-get", "world-template-instantiate", "world-template-details", "world-bridge-submit", "world-bridge-list", "world-bridge-get", "world-bridge-decide", "world-bridge-clear-quarantine"];
+const BRIDGE_READS = ["world-template-list", "world-template-get", "world-template-details", "world-bridge-list", "world-bridge-get"];
+const BRIDGE_HOLD = Object.freeze({ collect: "hold", charged: false, mint: false });
+
+function bridgeReply(res, status, body) {
+  return res.status(status).json(Object.assign({}, body, BRIDGE_HOLD));
+}
+
+function bridgeFail(res, r) {
+  const status = r && Number.isInteger(r.status) ? r.status : 400;
+  return bridgeReply(res, status, { ok: false, code: (r && r.code) || "bad_request", error: (r && r.error) || "That Queue Bridge request was refused." });
+}
+
+function bridgeState() {
+  const B = require("./_world-bridge");
+  mem.worldBridge = B.normalizeWorldBridgeState(mem.worldBridge);
+  return mem.worldBridge;
+}
+
+function bridgeLineage() {
+  const s = lineageState();
+  return {
+    worlds: Array.isArray(mem.worlds) ? mem.worlds : [],
+    entities: s.entities,
+    guestPasses: s.guestPasses,
+    partnerships: s.partnerships,
+    lineageConfig: s.lineageConfig
+  };
+}
+
+// The session actor, plus an entityId only when stored lineage says this account sponsors it.
+function bridgeActor(acc, b, lin) {
+  const actor = lineageActor(acc);
+  if (!actor) return null;
+  const eid = lineageId(b && (b.entityId !== undefined ? b.entityId : b.guestEntityId));
+  if (eid && actor.sponsorId) {
+    const ent = (lin.entities || []).find((e) => e && typeof e === "object" && e.id === eid);
+    if (ent && ent.status === "active" && String(ent.sponsorId || "") === actor.sponsorId) { actor.entityId = eid; actor.entityKind = typeof ent.kind === "string" ? ent.kind : "ai"; }
+  }
+  return actor;
+}
+
+function bridgeWorldById(lin, id) {
+  if (!id) return null;
+  return lin.worlds.find((w) => w && typeof w === "object" && w.id === id) || null;
+}
+
+// A World id from the body: worldId, or the id of a caller-supplied World object. The object
+// itself is never used; the World is resolved from stored state.
+function bridgeWorldIdOf(b) {
+  if (typeof b.worldId === "string") return b.worldId.trim();
+  if (typeof b.world === "string") return b.world.trim();
+  if (b.world && typeof b.world === "object" && typeof b.world.id === "string") return b.world.id.trim();
+  return "";
+}
+
+function bridgeQuery(req) {
+  const q = (req && req.query) || {};
+  if (q.worldBridge === "1" || q.worldBridge === 1 || q.worldTemplates === "1" || q.worldTemplates === 1) return q;
+  const url = String((req && req.url) || "");
+  if (/[?&](worldBridge|worldTemplates)=1(?:&|$)/.test(url)) {
+    const out = {};
+    url.split("?").slice(1).join("?").split("&").forEach((kv) => {
+      const i = kv.indexOf("=");
+      const k = i < 0 ? kv : kv.slice(0, i);
+      try { out[decodeURIComponent(k)] = i < 0 ? "" : decodeURIComponent(kv.slice(i + 1)); } catch (e) { out[k] = ""; }
+    });
+    return out;
+  }
+  return null;
+}
+
+async function bridgeGet(req, res, q) {
+  const B = require("./_world-bridge");
+  if (q.worldTemplates === "1" || q.worldTemplates === 1) {
+    const id = lineageId(q.templateId !== undefined ? q.templateId : q.id);
+    if (id) {
+      const t = B.getStarterTemplate(id);
+      if (!t) return bridgeReply(res, 404, { ok: false, code: "template_not_found", error: "Starter World template not found." });
+      return bridgeReply(res, 200, { ok: true, template: t });
+    }
+    return bridgeReply(res, 200, { ok: true, templates: B.listStarterTemplates() });
+  }
+  const viewer = worldViewer(req);
+  if (!viewer.signedIn) return bridgeReply(res, 401, { ok: false, error: "Sign in first." });
+  if (!viewer.proven) return bridgeReply(res, 403, require("./_account").signInAgain());
+  const lin = bridgeLineage();
+  const actor = bridgeActor(viewer.account, { entityId: q.entityId }, lin);
+  const st = bridgeState();
+  const cardId = lineageId(q.cardId !== undefined ? q.cardId : q.id);
+  if (cardId) {
+    const card = B.getBridgeCard(st, cardId, actor);
+    if (!card) return bridgeReply(res, 404, { ok: false, code: "card_not_found", error: "Decision Card not found." });
+    return bridgeReply(res, 200, { ok: true, card: card, queueCard: B.toQueueDecisionCard(card) });
+  }
+  const query = { actor: actor };
+  if (typeof q.worldId === "string" && q.worldId) query.worldId = q.worldId;
+  if (typeof q.status === "string" && q.status) query.status = q.status;
+  const r = B.listBridgeCards(st, query);
+  if (!r.ok) return bridgeFail(res, r);
+  return bridgeReply(res, 200, { ok: true, cards: r.cards, queueCards: r.cards.map((c) => B.toQueueDecisionCard(c)) });
+}
+
+async function bridgeAction(req, res, body, action) {
+  const B = require("./_world-bridge");
+  const W = require("./_worlds");
+  const b = body && typeof body === "object" ? body : {};
+  const viewer = worldViewer(req);
+  const readOnly = BRIDGE_READS.indexOf(action) >= 0;
+  const needsSession = !readOnly || action === "world-bridge-list" || action === "world-bridge-get";
+  if (needsSession) {
+    if (!viewer.signedIn) return bridgeReply(res, 401, { ok: false, error: "Sign in first." });
+    if (!viewer.proven) return bridgeReply(res, 403, require("./_account").signInAgain());
+  }
+  const acc = viewer.proven ? viewer.account : null;
+  if (needsSession && !acc) return bridgeReply(res, 403, require("./_account").signInAgain());
+  const lin = bridgeLineage();
+  const actor = bridgeActor(acc, b, lin);
+  let r;
+  let out;
+
+  if (action === "world-template-list") {
+    out = { ok: true, templates: B.listStarterTemplates() };
+  } else if (action === "world-template-get") {
+    const t = B.getStarterTemplate(lineageId(b.templateId !== undefined ? b.templateId : b.id));
+    if (!t) return bridgeReply(res, 404, { ok: false, code: "template_not_found", error: "Starter World template not found." });
+    out = { ok: true, template: t };
+  } else if (action === "world-template-details") {
+    const wid = bridgeWorldIdOf(b);
+    const w = bridgeWorldById(lin, wid);
+    if (!w || !worldCanRead(w, acc)) return bridgeReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+    const details = B.starterTemplateDetailsForWorld(w);
+    out = { ok: true, world: w.id, templateId: details ? (typeof w.templateId === "string" && w.templateId ? w.templateId : w.lineage.templateId) : null, templateDetails: details };
+  } else if (action === "world-template-instantiate") {
+    W.ensureWorldsStore(mem);
+    const overrides = b.overrides && typeof b.overrides === "object" && !Array.isArray(b.overrides) ? b.overrides : (b.overrides === undefined ? undefined : b.overrides);
+    // Humans and the team start Worlds as themselves. A non-human session fails closed unless it
+    // names a stored active entity that this account sponsors and that has a human sponsor id; the
+    // core then records that entity as the creating worker under its human sponsor.
+    let instActor = actor;
+    const named = lineageId(b.entityId !== undefined ? b.entityId : b.guestEntityId);
+    const sessionHuman = !!actor && (actor.team === true || actor.kind === "human");
+    if (!sessionHuman) {
+      if (!actor || !actor.entityId || !actor.sponsorId) return bridgeReply(res, 403, { ok: false, code: "not_human_sponsor", error: "Only a human sponsor, the official AIA team, or an active AI Worker with a human sponsor can start a World from a template." });
+      instActor = { kind: actor.entityKind || "ai", entityId: actor.entityId, sponsorId: actor.sponsorId, team: false };
+    } else if (named && actor && actor.entityId && actor.kind === "human") {
+      instActor = { kind: actor.entityKind || "ai", entityId: actor.entityId, sponsorId: actor.sponsorId, team: false };
+    }
+    r = B.instantiateStarterTemplate(mem, lineageId(b.templateId !== undefined ? b.templateId : b.id), instActor, overrides);
+    if (!r.ok) return bridgeFail(res, r);
+    const view = worldView(W, r.world, acc) || {};
+    view.templateId = r.templateId;
+    out = { ok: true, world: view, templateId: r.templateId, templateDetails: r.templateDetails };
+  } else if (action === "world-bridge-submit") {
+    const st = bridgeState();
+    const wid = bridgeWorldIdOf(b);
+    const w = bridgeWorldById(lin, wid);
+    r = B.submitWorldOutput(st, { worldId: wid, lineageState: lin, actor: actor, outputKind: b.outputKind, title: b.title, summary: b.summary, payload: b.payload });
+    if (!r.ok) {
+      // A World this caller may not read (and holds no Guest Pass for) answers exactly like an unknown id.
+      const canRead = !!w && worldCanRead(w, acc);
+      const owns = !!w && !!actor && (actor.team === true || (!!actor.sponsorId && w.ownerSponsorId === actor.sponsorId));
+      let guest = false;
+      if (w && actor && actor.entityId) {
+        const g = require("./_world-lineage").checkGuestAccess(lin, { worldId: w.id, guestEntityId: actor.entityId, requiredScope: "observe", world: w });
+        guest = !!g && g.ok === true;
+      }
+      if (!canRead && !owns && !guest) return bridgeReply(res, 404, { ok: false, code: "world_not_found", error: "World not found." });
+      return bridgeFail(res, r);
+    }
+    out = { ok: true, card: r.card };
+  } else if (action === "world-bridge-list") {
+    const st = bridgeState();
+    const query = { actor: actor };
+    if (typeof b.worldId === "string" && b.worldId) query.worldId = b.worldId;
+    if (typeof b.status === "string" && b.status) query.status = b.status;
+    r = B.listBridgeCards(st, query);
+    if (!r.ok) return bridgeFail(res, r);
+    out = { ok: true, cards: r.cards, queueCards: r.cards.map((c) => B.toQueueDecisionCard(c)) };
+  } else if (action === "world-bridge-get") {
+    const st = bridgeState();
+    const card = B.getBridgeCard(st, lineageId(b.cardId !== undefined ? b.cardId : b.id), actor);
+    if (!card) return bridgeReply(res, 404, { ok: false, code: "card_not_found", error: "Decision Card not found." });
+    out = { ok: true, card: card, queueCard: B.toQueueDecisionCard(card) };
+  } else if (action === "world-bridge-decide") {
+    const st = bridgeState();
+    r = B.decideBridgeCard(st, { cardId: lineageId(b.cardId !== undefined ? b.cardId : b.id), decision: b.decision, note: b.note, actor: actor, lineageState: lin }, undefined);
+    if (!r.ok) return bridgeFail(res, r);
+    out = { ok: true, card: r.card, cascadeStoppedIds: r.cascadeStoppedIds };
+  } else if (action === "world-bridge-clear-quarantine") {
+    const st = bridgeState();
+    r = B.clearQuarantine(st, { worldId: lineageId(b.worldId), submitterId: lineageId(b.submitterId), actor: actor }, undefined);
+    if (!r.ok) return bridgeFail(res, r);
+    out = { ok: true, quarantine: r.quarantine };
+  }
+
+  if (!out) return bridgeReply(res, 400, { ok: false, code: "bad_request", error: "Unknown Queue Bridge action." });
+  if (!readOnly) {
+    refreshSession(req, res);
+    await save();
+  }
+  return bridgeReply(res, 200, out);
+}
+
 function refreshSession(req, res) {
   if (req && req.__aiaSessionToken && typeof lib.sessionCookie === "function") {
     res.setHeader("Set-Cookie", lib.sessionCookie(req.__aiaSessionToken));
@@ -1035,6 +1249,8 @@ module.exports = async function handler(req, res) {
     if (wq) return worldsGet(req, res, wq);
     const lq = lineageQuery(req);
     if (lq) return lineageGet(req, res, lq);
+    const bq = bridgeQuery(req);
+    if (bq) return bridgeGet(req, res, bq);
     if (require("./_account-doors").handleGet(req, res)) return;
     const slug = workspaceOf(req);
     const found = personOf(req, slug);
@@ -1091,6 +1307,7 @@ module.exports = async function handler(req, res) {
   if (AI_WORKER_ACTIONS.indexOf(action) >= 0) return aiWorkerAction(req, res, body, action);
   if (WORLD_ACTIONS.indexOf(action) >= 0) return worldsAction(req, res, body, action);
   if (LINEAGE_ACTIONS.indexOf(action) >= 0) return lineageAction(req, res, body, action);
+  if (BRIDGE_ACTIONS.indexOf(action) >= 0) return bridgeAction(req, res, body, action);
   if (ACCOUNT_WRITES.indexOf(action) >= 0) {
     const w = authAccount(req);
     const refused = w.found.person ? require("./_account").writeRefused(req, w.account, action, body) : null;
