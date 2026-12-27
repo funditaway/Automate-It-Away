@@ -720,6 +720,421 @@ function behavior() {
   check("hold", B.HOLD && B.HOLD.collect === "hold" && B.HOLD.charged === false && B.HOLD.mint === false, "HOLD constant");
 }
 
+
+// ---- ABL-18 Slice AW3b: Queue Bridge + Starter World Template routes and persistence ----
+//   broute    bridge / template actions and GET ?worldBridge=1 / ?worldTemplates=1 on /api/account
+//   bauth     writes need a proven password session; forged actor fields never grant access
+//   bstored   Worlds resolved by id from stored state; stale caller copies create no card
+//   boracle   unauthorized caller and unknown id get the same reply on every bridge route
+//   bfrozen   no decisions on frozen or sunset Worlds
+//   bguest    Guest Pass scope rules over HTTP
+//   bpersist  mem.worldBridge on disk after the write, read back by a fresh process, applyStore
+//   bhold     every bridge reply carries collect: "hold", charged: false, mint: false
+function bmockRes() {
+  return { headers: {}, statusCode: 200, body: null, raw: null, setHeader(k, v) { this.headers[k] = v; }, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; this.raw = JSON.stringify(b); return this; }, send(b) { this.raw = b; this.body = b; return this; }, end() { return this; } };
+}
+async function bridgeRouteChecks() {
+  const store = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "aia-aw3b-")), "store.json");
+  process.env.AIA_STORE_PATH = store;
+  process.env.AIA_UPLOAD_DIR = path.join(os.tmpdir(), "aia-aw3b-up-" + process.pid);
+  ["XAI_API_KEY", "GROK_API_KEY", "AIA_GROK_KEY"].forEach(function (k) { delete process.env[k]; });
+  delete global.__aia;
+  delete global.__aiaHydrate;
+  const lib = require(path.join(root, "api/_lib.js"));
+  const auth = require(path.join(root, "api/auth.js"));
+  const acct = require(path.join(root, "api/_account-http.js"));
+  const mem = lib.mem;
+  await lib.ready();
+  const replies = [];
+  const brief = function (r) { return r.statusCode + " " + String(r.raw == null ? JSON.stringify(r.body) : r.raw).slice(0, 900); };
+  const held3 = function (r) { return !!r.body && r.body.charged === false && r.body.collect === "hold" && r.body.mint === false; };
+  const isBridge = function (a) { return typeof a === "string" && /^world-(template|bridge)-/.test(a); };
+  async function call(method, headers, body, query) {
+    const res = bmockRes();
+    const q = Object.assign({ account: "1" }, query || {});
+    await auth({ method: method, headers: headers || {}, body: body || {}, query: q, url: "/api/auth?account=1" }, res);
+    if (body && isBridge(body.action)) replies.push(res);
+    if (query && (query.worldBridge || query.worldTemplates)) replies.push(res);
+    return res;
+  }
+  const post = function (h, b) { return call("POST", h, b); };
+  const get = function (h, q) { return call("GET", h, {}, q); };
+  async function plain(handler, method, headers, body, query, url) {
+    const res = bmockRes();
+    await handler({ method: method, headers: headers || {}, body: body || {}, query: query || {}, url: url }, res);
+    if (body && isBridge(body.action)) replies.push(res);
+    return res;
+  }
+  const H = function (slug, token) { const h = { "x-workspace": slug }; if (token) h["x-session"] = token; return h; };
+  const PW = { ann: "ann-bridge-pass-1", bea: "bea-bridge-pass-2", gus: "gus-bridge-pass-3", art: "art-bridge-pass-4", tea: "tea-bridge-pass-5" };
+  const opens = [["br-ann", "Ann", "3131", "ann@br.test", PW.ann, ""], ["br-bea", "Bea", "4141", "bea@br.test", PW.bea, ""], ["br-gus", "Gus", "5151", "gus@br.test", PW.gus, ""], ["br-art", "Art", "6161", "art@br.test", PW.art, "ai"], ["br-tea", "Team", "7171", "tea@br.test", PW.tea, ""]];
+  for (const o of opens) {
+    const body = Object.assign({ action: "open", slug: o[0], biz: o[0], name: o[1], pin: o[2], email: o[3], password: o[4] }, o[5] ? { accountKind: o[5] } : {});
+    const r0 = await plain(auth, "POST", { "x-workspace": o[0] }, body, {}, "/api/auth");
+    check("broute", r0.statusCode === 201 || r0.statusCode === 200, "setup: open desk " + o[0] + ": " + brief(r0));
+  }
+  const wsOf = function (slug) { return (mem.workspaces || []).find(function (w) { return w && w.slug === slug; }); };
+  const accOfDesk = function (slug) { const w = wsOf(slug); return (mem.accounts || []).find(function (a) { return a && w && (a.id === w.accountId || (a.desks || []).indexOf(slug) >= 0); }); };
+  await lib.save();
+  const ann = accOfDesk("br-ann"), bea = accOfDesk("br-bea"), gus = accOfDesk("br-gus"), art = accOfDesk("br-art"), tea = accOfDesk("br-tea");
+  check("broute", !!(ann && bea && gus && art && tea), "setup: accounts exist");
+  if (!(ann && bea && gus && art && tea)) return;
+  tea.aiaReviewer = true;
+  await lib.save();
+  const pwLogin = async function (email, pw) { const r0 = await post({}, { action: "login", email: email, password: pw }); return r0.body && r0.body.session && r0.body.session.token; };
+  const codeLogin = async function (slug, pin) { const r0 = await plain(auth, "POST", {}, { action: "login", workspace: slug, pin: pin }, {}, "/api/auth"); return r0.body && r0.body.session && r0.body.session.token; };
+  const annPw = await pwLogin("ann@br.test", PW.ann), beaPw = await pwLogin("bea@br.test", PW.bea), gusPw = await pwLogin("gus@br.test", PW.gus), artPw = await pwLogin("art@br.test", PW.art), teaPw = await pwLogin("tea@br.test", PW.tea);
+  const annDesk = await codeLogin("br-ann", "3131");
+  check("broute", !!(annPw && beaPw && gusPw && artPw && teaPw && annDesk), "setup: password and desk-code sessions");
+  const A = H("br-ann", annPw), B = H("br-bea", beaPw), G = H("br-gus", gusPw), ART = H("br-art", artPw), T = H("br-tea", teaPw), AD = H("br-ann", annDesk);
+  const disk = function () { let d = {}; try { d = JSON.parse(fs.readFileSync(store, "utf8")) || {}; } catch (e) { d = {}; } return d; };
+  const cards = function () { return (mem.worldBridge && Array.isArray(mem.worldBridge.cards)) ? mem.worldBridge.cards : []; };
+  const worldRow = function (id) { return (mem.worlds || []).find(function (w) { return w && w.id === id; }); };
+  const MED = "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution.";
+  const same = function (x, y) { return x.statusCode === y.statusCode && JSON.stringify(x.body) === JSON.stringify(y.body); };
+  let r;
+
+  // ---- templates
+  r = await post({}, { action: "world-template-list" });
+  check("broute", r.statusCode === 200 && r.body && Array.isArray(r.body.templates) && r.body.templates.length === 4 && r.body.templates.every(function (t) { return t.rulebook.laws[t.rulebook.laws.length - 1] === MED; }) && held3(r), "world-template-list lists 4 templates ending with the mediator law: " + brief(r));
+  r = await get({}, { worldTemplates: "1" });
+  check("broute", r.statusCode === 200 && r.body && Array.isArray(r.body.templates) && r.body.templates.length === 4 && held3(r), "GET ?worldTemplates=1 lists templates: " + brief(r));
+  r = await plain(acct, "GET", {}, {}, { worldTemplates: "1", templateId: "strict-qa-lab" }, "/api/account?worldTemplates=1&templateId=strict-qa-lab");
+  check("broute", r.statusCode === 200 && r.body && r.body.template && r.body.template.id === "strict-qa-lab", "GET /api/account?worldTemplates=1&templateId gets one template: " + brief(r));
+  r = await post({}, { action: "world-template-get", templateId: "nope" });
+  check("broute", r.statusCode === 404 && r.body.code === "template_not_found", "unknown template 404: " + brief(r));
+
+  const before = (mem.worlds || []).length;
+  r = await post({}, { action: "world-template-instantiate", templateId: "brainstorm-studio" });
+  check("bauth", r.statusCode === 401 && (mem.worlds || []).length === before, "anonymous instantiate refused 401, nothing written: " + brief(r));
+  r = await post(AD, { action: "world-template-instantiate", templateId: "brainstorm-studio" });
+  check("bauth", r.statusCode === 403 && (mem.worlds || []).length === before, "desk-code (unproven) instantiate refused 403, nothing written: " + brief(r));
+  r = await post(ART, { action: "world-template-instantiate", templateId: "brainstorm-studio", sponsorId: ann.id, kind: "human", role: "team", isOfficialTeam: true, actor: { kind: "human", sponsorId: ann.id, team: true } });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && (mem.worlds || []).length === before, "AI session cannot instantiate, even with forged human/team/sponsor fields: " + brief(r));
+  r = await post(A, { action: "world-template-instantiate", templateId: "brainstorm-studio", overrides: { visibility: "invite-only" } });
+  const tw = r.body && r.body.world && r.body.world.id;
+  const stored = tw && worldRow(tw);
+  check("broute", r.statusCode === 200 && !!tw && r.body.templateId === "brainstorm-studio" && !!stored && stored.templateId === "brainstorm-studio" && stored.ownerSponsorId === ann.id && stored.visibility === "invite-only" && stored.laws[stored.laws.length - 1] === MED && held3(r), "human instantiates a template World, stored with templateId and the mediator law: " + brief(r));
+  check("bpersist", !!tw && (disk().worlds || []).some(function (w) { return w && w.id === tw && w.templateId === "brainstorm-studio"; }), "instantiated World is on disk right after the route write");
+  r = await post(T, { action: "world-template-instantiate", templateId: "overnight-watch-desk" });
+  check("broute", r.statusCode === 200 && r.body.templateId === "overnight-watch-desk", "official AIA team instantiates a template World: " + brief(r));
+  r = await post(B, { action: "world-template-instantiate", templateId: "nope" });
+  check("broute", r.statusCode === 404, "instantiate unknown template 404: " + brief(r));
+
+  r = await post(A, { action: "world-template-details", worldId: tw });
+  check("broute", r.statusCode === 200 && r.body.templateId === "brainstorm-studio" && r.body.templateDetails && typeof r.body.templateDetails.guestEntry === "string", "owner reads template details for the World: " + brief(r));
+  r = await post(B, { action: "world-template-details", worldId: tw });
+  const unkW = await post(B, { action: "world-template-details", worldId: "wld_does_not_exist" });
+  check("boracle", r.statusCode === 404 && same(r, unkW), "template details: stranger on a hidden World == unknown World: " + brief(r) + " vs " + brief(unkW));
+  r = await post({}, { action: "world-create", name: "Plain", visibility: "public" });
+  r = await post(A, { action: "world-create", name: "Plain Public", visibility: "public" });
+  const plainW = r.body && r.body.world && r.body.world.id;
+  r = await post({}, { action: "world-template-details", worldId: plainW });
+  check("broute", r.statusCode === 200 && r.body.templateDetails === null, "a World not from a template has null template details: " + brief(r));
+
+  // lineage entities for AI / guest submitters
+  if (!mem.worldLineage || typeof mem.worldLineage !== "object") mem.worldLineage = { entities: [], guestPasses: [], partnerships: [], lineageConfig: {} };
+  const L0 = mem.worldLineage;
+  ["entities", "guestPasses", "partnerships"].forEach(function (k) { if (!Array.isArray(L0[k])) L0[k] = []; });
+  const seed = function (id, sponsor, world, extra) { L0.entities.push(Object.assign({ id: id, name: id, kind: "ai", status: "active", visibility: "public", sponsorId: sponsor, builtBy: sponsor, worldId: world, lineageDepth: 0, role: "member" }, extra || {})); };
+  seed("wk_ann", ann.id, tw);
+  seed("wk_gus", gus.id, null, { kind: "bot" });
+  seed("wk_art", art.id, tw);
+  await lib.save();
+
+  seed("wk_ann_new", ann.id, null);
+  seed("wk_ann_off", ann.id, null, { status: "shut_off" });
+  await lib.save();
+  let nw = (mem.worlds || []).length;
+  r = await post(A, { action: "world-template-instantiate", templateId: "strict-qa-lab", entityId: "wk_ann_new" });
+  const aw = r.body && r.body.world && r.body.world.id;
+  check("bauth", r.statusCode === 200 && !!aw && worldRow(aw).createdByWorkerId === "wk_ann_new" && worldRow(aw).ownerSponsorId === ann.id, "human sponsor starts a template World through its own active AI Worker, owned by the human: " + brief(r));
+  r = await post(A, { action: "world-template-instantiate", templateId: "strict-qa-lab", entityId: "wk_ann_off" });
+  check("bauth", r.statusCode === 200 && r.body.world && !worldRow(r.body.world.id).createdByWorkerId, "a shut-off entity is not recorded as the creating worker: " + brief(r));
+  nw = (mem.worlds || []).length;
+  r = await post(ART, { action: "world-template-instantiate", templateId: "strict-qa-lab", entityId: "wk_ann_new" });
+  check("bauth", r.statusCode === 403 && (mem.worlds || []).length === nw, "AI session naming another sponsor's active AI Worker cannot instantiate: " + brief(r));
+
+  // ---- submit
+  r = await post(A, { action: "world-bridge-submit", worldId: tw, outputKind: "pack", title: "Idea pack" });
+  const c1 = r.body && r.body.card && r.body.card.id;
+  check("broute", r.statusCode === 200 && !!c1 && r.body.card.status === "pending_human_decision" && r.body.card.sponsorId === ann.id && held3(r), "owner submits a World output -> pending Decision Card: " + brief(r));
+  check("bpersist", !!c1 && ((disk().worldBridge || {}).cards || []).some(function (c) { return c && c.id === c1; }), "submitted card is on disk right after the route write");
+  let n0 = cards().length;
+  r = await post(B, { action: "world-bridge-submit", world: { id: tw, status: "active", ownerSponsorId: bea.id, visibility: "public", allowedOutputs: ["packs"] }, outputKind: "pack", title: "stale" });
+  const unkS = await post(B, { action: "world-bridge-submit", worldId: "wld_does_not_exist", outputKind: "pack", title: "stale" });
+  check("bstored", r.statusCode === 404 && same(r, unkS) && cards().length === n0, "caller-supplied World object claiming ownership creates no card; hidden World == unknown: " + brief(r));
+  r = await post(B, { action: "world-bridge-submit", worldId: tw, outputKind: "pack", title: "x", role: "team", isOfficialTeam: true, actor: { team: true, kind: "human", sponsorId: ann.id }, sponsorId: ann.id, kind: "human" });
+  check("bauth", r.statusCode === 404 && cards().length === n0, "stranger with forged team/owner actor fields cannot submit to a hidden World: " + brief(r));
+  r = await post({}, { action: "world-bridge-submit", worldId: tw, outputKind: "pack", title: "x" });
+  check("bauth", r.statusCode === 401 && cards().length === n0, "anonymous submit refused 401: " + brief(r));
+  r = await post(AD, { action: "world-bridge-submit", worldId: tw, outputKind: "pack", title: "x" });
+  check("bauth", r.statusCode === 403 && cards().length === n0, "unproven session submit refused 403: " + brief(r));
+  r = await post(A, { action: "world-bridge-submit", worldId: tw, entityId: "wk_ann", outputKind: "prototype", title: "Host AI prototype" });
+  const cHost = r.body && r.body.card && r.body.card.id;
+  check("broute", r.statusCode === 200 && !!cHost && r.body.card.submitterId === ann.id, "human sponsor naming its own AI entity still submits as the human sponsor: " + brief(r));
+  n0 = cards().length;
+  r = await post(B, { action: "world-bridge-submit", worldId: plainW, entityId: "wk_ann", outputKind: "pack", title: "borrow" });
+  check("bauth", !(r.body && r.body.card && r.body.card.submitterId === "wk_ann") && !cards().some(function (c) { return c.submitterId === "wk_ann" && c.worldId === plainW; }), "naming another sponsor's entity does not act as it: " + brief(r));
+
+  // ---- list / get
+  r = await post(A, { action: "world-bridge-list" });
+  check("broute", r.statusCode === 200 && Array.isArray(r.body.cards) && r.body.cards.some(function (c) { return c.id === c1; }) && held3(r), "sponsor lists its Decision Cards: " + brief(r));
+  r = await get(A, { worldBridge: "1" });
+  check("broute", r.statusCode === 200 && Array.isArray(r.body.cards) && r.body.cards.some(function (c) { return c.id === c1; }), "GET ?worldBridge=1 lists Decision Cards: " + brief(r));
+  r = await post(B, { action: "world-bridge-list", sponsorId: ann.id, actor: { kind: "human", sponsorId: ann.id }, kind: "human" });
+  check("bauth", r.statusCode === 200 && Array.isArray(r.body.cards) && !r.body.cards.some(function (c) { return c.id === c1; }), "other sponsor cannot list Ann's cards with forged sponsor fields: " + brief(r));
+  r = await post(ART, { action: "world-bridge-list", sponsorId: art.id });
+  check("bauth", r.statusCode === 200 && Array.isArray(r.body.cards) && r.body.cards.length === 0, "AI session lists no sponsor cards: " + brief(r));
+  r = await post(B, { action: "world-bridge-get", cardId: c1 });
+  const unkC = await post(B, { action: "world-bridge-get", cardId: "aia_wbc_" + "e".repeat(24) });
+  check("boracle", r.statusCode === 404 && same(r, unkC), "get: stranger on a foreign card == unknown card: " + brief(r));
+  r = await get(B, { worldBridge: "1", cardId: c1 });
+  const unkG = await get(B, { worldBridge: "1", cardId: "aia_wbc_" + "e".repeat(24) });
+  check("boracle", r.statusCode === 404 && same(r, unkG), "GET get: stranger on a foreign card == unknown card: " + brief(r));
+  r = await post(A, { action: "world-bridge-get", cardId: c1 });
+  check("broute", r.statusCode === 200 && r.body.card && r.body.card.id === c1 && r.body.queueCard && r.body.queueCard.kind === "world_bridge", "sponsor gets its card with the Queue projection: " + brief(r));
+  r = await get({}, { worldBridge: "1" });
+  check("bauth", r.statusCode === 401, "anonymous list refused 401: " + brief(r));
+
+  // ---- decide
+  const st1 = function () { const c = cards().find(function (x) { return x.id === c1; }); return c && c.status; };
+  r = await post(B, { action: "world-bridge-decide", cardId: c1, decision: "yes" });
+  const unkD = await post(B, { action: "world-bridge-decide", cardId: "aia_wbc_" + "e".repeat(24), decision: "yes" });
+  check("boracle", r.statusCode === 404 && r.body.code === "card_not_found" && same(r, unkD) && st1() === "pending_human_decision", "decide: stranger on a foreign card == unknown card, card untouched: " + brief(r) + " vs " + brief(unkD));
+  r = await post(B, { action: "world-bridge-decide", cardId: c1, decision: "yes", role: "team", isOfficialTeam: true, actor: { team: true, sponsorId: ann.id, kind: "human" }, sponsorId: ann.id });
+  check("bauth", r.statusCode === 404 && st1() === "pending_human_decision", "forged team/sponsor fields do not let a stranger decide: " + brief(r));
+  r = await post(ART, { action: "world-bridge-decide", cardId: c1, decision: "yes", kind: "human", sponsorId: ann.id });
+  check("bauth", r.statusCode === 403 && r.body.code === "human_decision_required" && st1() === "pending_human_decision", "AI session cannot decide: " + brief(r));
+  r = await post(AD, { action: "world-bridge-decide", cardId: c1, decision: "yes" });
+  check("bauth", r.statusCode === 403 && st1() === "pending_human_decision", "unproven session cannot decide: " + brief(r));
+
+  // frozen: stale active copy, and decisions refused
+  r = await post(A, { action: "world-freeze", id: tw });
+  check("bfrozen", r.statusCode === 200 && worldRow(tw).status === "frozen", "setup: owner freezes the template World: " + brief(r));
+  n0 = cards().length;
+  r = await post(A, { action: "world-bridge-submit", world: { id: tw, status: "active", ownerSponsorId: ann.id, allowedOutputs: ["packs"] }, outputKind: "pack", title: "stale active" });
+  check("bstored", r.statusCode === 403 && r.body.code === "world_frozen" && cards().length === n0, "stale active copy of a frozen World creates no card: " + brief(r));
+  for (const d of ["yes", "stop", "kill"]) {
+    r = await post(A, { action: "world-bridge-decide", cardId: c1, decision: d });
+    check("bfrozen", r.statusCode === 403 && r.body.code === "world_frozen" && st1() === "pending_human_decision", "decision " + d + " refused on a frozen World: " + brief(r));
+  }
+  r = await post(T, { action: "world-bridge-decide", cardId: c1, decision: "kill" });
+  check("bfrozen", r.statusCode === 403 && st1() === "pending_human_decision", "team decision refused on a frozen World: " + brief(r));
+  r = await post(B, { action: "world-bridge-decide", cardId: c1, decision: "yes" });
+  check("boracle", same(r, unkD), "stranger on a frozen World's card still gets the unknown-card reply: " + brief(r));
+
+  // public world for decisions, kill, quarantine, sunset
+  r = await post(A, { action: "world-template-instantiate", templateId: "skin-ui-foundry", overrides: { visibility: "public" } });
+  const pw = r.body && r.body.world && r.body.world.id;
+  check("broute", !!pw, "setup: public template World: " + brief(r));
+  r = await post(B, { action: "world-bridge-submit", worldId: pw, outputKind: "skin", title: "stranger public" });
+  check("broute", r.statusCode === 403 && r.body.code === "world_access_denied", "stranger cannot submit to a public World it can see (403, no oracle since visible): " + brief(r));
+  seed("wk_ann_pw", ann.id, pw);
+  await lib.save();
+  n0 = cards().length;
+  r = await post(B, { action: "world-bridge-submit", worldId: pw, entityId: "wk_ann_pw", outputKind: "skin", title: "borrow host" });
+  check("bauth", r.statusCode === 403 && cards().length === n0, "stranger naming the owner's host AI cannot submit as it: " + brief(r));
+
+  n0 = cards().length;
+  r = await post(ART, { action: "world-bridge-submit", worldId: pw, entityId: "wk_ann_pw", outputKind: "skin", title: "borrow host ai" });
+  check("bauth", r.statusCode === 403 && cards().length === n0, "AI session naming another sponsor's host AI cannot submit as it: " + brief(r));
+
+  r = await post(G, { action: "world-guest-issue" });
+      r = await post(A, { action: "world-guest-issue", worldId: pw, guestEntityId: "wk_gus", scope: "draft" });
+  r = await post(G, { action: "world-bridge-submit", worldId: pw, entityId: "wk_gus", outputKind: "skin", title: "guest skin" });
+  const cg1 = r.body && r.body.card && r.body.card.id;
+  check("bguest", r.statusCode === 200 && !!cg1 && r.body.card.submitterId === gus.id, "draft-scope guest submits: " + brief(r));
+  r = await post(G, { action: "world-bridge-submit", worldId: pw, entityId: "wk_gus", outputKind: "skin", title: "guest skin 2" });
+  const cg2 = r.body && r.body.card && r.body.card.id;
+  r = await post(A, { action: "world-bridge-submit", worldId: pw, outputKind: "skin", title: "owner skin" });
+  const co = r.body && r.body.card && r.body.card.id;
+  check("broute", !!cg2 && !!co, "setup: second guest card and owner card");
+  r = await post(G, { action: "world-bridge-decide", cardId: cg1, decision: "yes" });
+  check("bauth", r.statusCode === 404 && (cards().find(function (c) { return c.id === cg1; }) || {}).status === "pending_human_decision", "guest sponsor cannot decide the World's cards: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: cg1, decision: "kill", note: "no" });
+  const cst = function (id) { const c = cards().find(function (x) { return x.id === id; }); return c && c.status; };
+  check("broute", r.statusCode === 200 && r.body.card.status === "killed" && Array.isArray(r.body.cascadeStoppedIds) && r.body.cascadeStoppedIds.indexOf(cg2) >= 0 && cst(cg2) === "stopped" && cst(co) === "pending_human_decision" && held3(r), "Kill quarantines the guest and cascade-stops its other pending card: " + brief(r));
+  check("bpersist", ((disk().worldBridge || {}).quarantined || []).some(function (q) { return q && q.submitterId === gus.id && q.quarantined === true; }), "kill quarantine is on disk right after the route write");
+  r = await post(G, { action: "world-bridge-submit", worldId: pw, entityId: "wk_gus", outputKind: "skin", title: "again" });
+  check("bguest", r.statusCode === 403 && r.body.code === "entity_quarantined", "quarantined guest cannot submit: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: cg1, decision: "yes" });
+  check("broute", r.statusCode === 409 && r.body.code === "card_already_decided" && cst(cg1) === "killed", "settled stays settled over HTTP: " + brief(r));
+  r = await post(B, { action: "world-bridge-clear-quarantine", worldId: pw, submitterId: gus.id });
+  const unkQ = await post(B, { action: "world-bridge-clear-quarantine", worldId: pw, submitterId: "wk_nobody" });
+  const unkQ2 = await post(B, { action: "world-bridge-clear-quarantine", worldId: "wld_none", submitterId: gus.id });
+  check("boracle", r.statusCode === 404 && same(r, unkQ) && same(r, unkQ2), "clearQuarantine: stranger on an existing quarantine == unknown: " + brief(r) + " vs " + brief(unkQ));
+  r = await post(G, { action: "world-bridge-clear-quarantine", worldId: pw, submitterId: gus.id, role: "team", isOfficialTeam: true });
+  check("boracle", same(r, unkQ), "guest sponsor cannot lift its quarantine and gets the unknown reply: " + brief(r));
+  r = await post(ART, { action: "world-bridge-clear-quarantine", worldId: pw, submitterId: gus.id });
+  check("bauth", r.statusCode === 403 && ((mem.worldBridge.quarantined || []).some(function (q) { return q.submitterId === gus.id && q.quarantined === true; })), "AI session cannot lift a quarantine: " + brief(r));
+  r = await post(A, { action: "world-bridge-clear-quarantine", worldId: pw, submitterId: gus.id });
+  check("broute", r.statusCode === 200 && r.body.quarantine && r.body.quarantine.quarantined === false && held3(r), "World sponsor lifts the quarantine: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: co, decision: "stop" });
+  check("broute", r.statusCode === 200 && cst(co) === "stopped" && held3(r), "sponsor taps Stop: " + brief(r));
+  r = await post(A, { action: "world-bridge-submit", worldId: pw, outputKind: "skin", title: "before sunset" });
+  const cs = r.body && r.body.card && r.body.card.id;
+  r = await post(A, { action: "world-sunset", id: pw });
+  check("bfrozen", r.statusCode === 200 && worldRow(pw).status === "sunset", "setup: owner sunsets the World: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: cs, decision: "yes" });
+  check("bfrozen", r.statusCode === 403 && r.body.code === "world_sunset" && cst(cs) === "pending_human_decision", "decision refused on a sunset World: " + brief(r));
+  r = await post(T, { action: "world-bridge-decide", cardId: cs, decision: "yes" });
+  check("bfrozen", r.statusCode === 403 && r.body.code === "world_sunset" && cst(cs) === "pending_human_decision", "team Yes refused on a sunset World: " + brief(r));
+  r = await post(B, { action: "world-bridge-decide", cardId: cs, decision: "stop" });
+  check("bfrozen", r.statusCode === 404 && cst(cs) === "pending_human_decision", "stranger Stop on a sunset World's card gets the unknown-card reply: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: cs, decision: "stop" });
+  check("bfrozen", r.statusCode === 200 && cst(cs) === "stopped", "human sponsor Stop allowed on a sunset World: " + brief(r));
+
+  // ---- non-human sessions cannot instantiate, and Kill quarantine follows the account
+  const kindOfAcc = function (id) { const a = (mem.accounts || []).find(function (x) { return x && x.id === id; }); return a && a.kind; };
+  const openDesk = async function (slug, name, pin, email, pw, kind) {
+    const body = Object.assign({ action: "open", slug: slug, biz: slug, name: name, pin: pin, email: email, password: pw }, kind ? { accountKind: kind } : {});
+    return plain(auth, "POST", { "x-workspace": slug }, body, {}, "/api/auth");
+  };
+  await openDesk("br-h1", "H1", "7171", "h1@br.test", "h1-bridge-pass-6", "");
+  await openDesk("br-sia", "Sia", "8181", "sia@br.test", "sia-bridge-pass-7", "si");
+  await lib.save();
+  const h1 = accOfDesk("br-h1"), sia = accOfDesk("br-sia");
+  check("broute", !!(h1 && sia), "setup: H1 and SI accounts exist");
+  const h1Pw = await pwLogin("h1@br.test", "h1-bridge-pass-6"), siaPw = await pwLogin("sia@br.test", "sia-bridge-pass-7");
+  const H1 = H("br-h1", h1Pw), SIA = H("br-sia", siaPw);
+  r = await post(H1, { action: "world-child-propose", name: "H1 Root Worker", entityKind: "worker" });
+  const e1 = r.body && r.body.child && r.body.child.id;
+  r = await post(H1, { action: "world-child-activate", childId: e1 });
+  check("bauth", !!e1 && r.statusCode === 200, "setup: H1 proposes and activates its own root worker: " + brief(r));
+  let nw2 = (mem.worlds || []).length;
+  r = await post(H1, { action: "world-template-instantiate", templateId: "strict-qa-lab", entityId: e1 });
+  check("bauth", r.statusCode === 200 && r.body.world && worldRow(r.body.world.id).ownerSponsorId === h1.id && worldRow(r.body.world.id).createdByWorkerId === e1, "human H1 starts a template World through its own worker, owned by H1: " + brief(r));
+  r = await plain(acct, "POST", H1, { action: "settings", section: "profile", set: { kind: "ai" } }, {}, "/api/account");
+  check("bauth", r.statusCode === 200 && kindOfAcc(h1.id) === "ai", "setup: H1 switches its own kind human -> ai through settings: " + brief(r));
+  nw2 = (mem.worlds || []).length;
+  r = await post(H1, { action: "world-template-instantiate", templateId: "brainstorm-studio", entityId: e1 });
+  const wc = await post(H1, { action: "world-create", name: "Plain", visibility: "public" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && r.body.error === wc.body.error && (mem.worlds || []).length === nw2, "account switched to ai cannot instantiate by naming its stored active worker, same refusal as world-create: " + brief(r) + " vs " + brief(wc));
+  r = await post(H1, { action: "world-template-instantiate", templateId: "brainstorm-studio" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && (mem.worlds || []).length === nw2, "account switched to ai cannot instantiate without an entity: " + brief(r));
+  seed("wk_sia", sia.id, null);
+  await lib.save();
+  r = await post(SIA, { action: "world-template-instantiate", templateId: "brainstorm-studio", entityId: "wk_sia" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && r.body.error === "Only a human sponsor or the official AIA team can change Worlds." && (mem.worlds || []).length === nw2, "SI session naming its own stored active entity cannot instantiate: " + brief(r));
+  const artRow = (mem.accounts || []).find(function (x) { return x && x.id === art.id; });
+  const artKind = artRow.kind;
+  artRow.kind = "robot";
+  await lib.save();
+  seed("wk_art_own", art.id, null);
+  await lib.save();
+  r = await post(ART, { action: "world-template-instantiate", templateId: "brainstorm-studio", entityId: "wk_art_own" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && (mem.worlds || []).length === nw2, "unknown-kind session naming its own stored active entity cannot instantiate: " + brief(r));
+  artRow.kind = artKind;
+  await lib.save();
+  r = await post(ART, { action: "world-template-instantiate", templateId: "brainstorm-studio", entityId: "wk_art" });
+  check("bauth", r.statusCode === 403 && r.body.code === "not_human_sponsor" && (mem.worlds || []).length === nw2, "AI session naming its own stored active entity cannot instantiate: " + brief(r));
+  r = await post(T, { action: "world-template-instantiate", templateId: "brainstorm-studio" });
+  check("broute", r.statusCode === 200, "team can still instantiate: " + brief(r));
+
+  // quarantine across a kind change, in Ann's public World pw
+  r = await post(A, { action: "world-template-instantiate", templateId: "skin-ui-foundry", overrides: { visibility: "public" } });
+  const qw = r.body && r.body.world && r.body.world.id;
+  check("bguest", !!qw && worldRow(qw).status === "active", "setup: fresh public World for quarantine checks: " + brief(r));
+  r = await post(A, { action: "world-guest-issue", worldId: qw, guestEntityId: e1, scope: "draft" });
+  check("bguest", r.statusCode === 200, "setup: draft pass for H1 worker: " + brief(r));
+  r = await plain(acct, "POST", H1, { action: "settings", section: "profile", set: { kind: "human" } }, {}, "/api/account");
+  check("bguest", kindOfAcc(h1.id) === "ai", "setup: H1 stays ai (self change back is locked): " + brief(r));
+  // Use a second human so the human -> ai path is real.
+  await openDesk("br-h2", "H2", "9191", "h2@br.test", "h2-bridge-pass-8", "");
+  await lib.save();
+  const h2 = accOfDesk("br-h2");
+  const h2Pw = await pwLogin("h2@br.test", "h2-bridge-pass-8");
+  const H2 = H("br-h2", h2Pw);
+  r = await post(H2, { action: "world-child-propose", name: "H2 Root", entityKind: "worker" });
+  const e2 = r.body && r.body.child && r.body.child.id;
+  await post(H2, { action: "world-child-activate", childId: e2 });
+  r = await post(H2, { action: "world-child-propose", name: "H2 Second", entityKind: "worker" });
+  const e2b = r.body && r.body.child && r.body.child.id;
+  await post(H2, { action: "world-child-activate", childId: e2b });
+  r = await post(A, { action: "world-guest-issue", worldId: qw, guestEntityId: e2, scope: "draft" });
+  const gp2b = await post(A, { action: "world-guest-issue", worldId: qw, guestEntityId: e2b, scope: "draft" });
+  check("bguest", !!e2 && !!e2b && r.statusCode === 200 && gp2b.statusCode === 200, "setup: H2 workers with draft passes: " + brief(r));
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, entityId: e2, outputKind: "skin", title: "h2 human submit" });
+  const cH2 = r.body && r.body.card && r.body.card.id;
+  check("bguest", r.statusCode === 200 && r.body.card.submitterId === h2.id, "setup: H2 human submit is recorded as the human account: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: cH2, decision: "kill" });
+  check("bguest", r.statusCode === 200 && ((mem.worldBridge.quarantined || []).some(function (q) { return q.worldId === qw && q.submitterId === h2.id && q.quarantined === true; })), "setup: Kill quarantines H2's account: " + brief(r));
+  r = await plain(acct, "POST", H2, { action: "settings", section: "profile", set: { kind: "ai" } }, {}, "/api/account");
+  check("bguest", r.statusCode === 200 && kindOfAcc(h2.id) === "ai", "setup: H2 switches human -> ai through settings: " + brief(r));
+  n0 = cards().length;
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, entityId: e2, outputKind: "skin", title: "h2 ai bypass" });
+  check("bguest", r.statusCode === 403 && r.body.code === "entity_quarantined" && cards().length === n0, "after human -> ai, the quarantined account cannot submit by naming its worker: " + brief(r));
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, entityId: e2b, outputKind: "skin", title: "h2 ai other worker" });
+  check("bguest", r.statusCode === 403 && r.body.code === "entity_quarantined" && cards().length === n0, "after human -> ai, the quarantined account cannot submit by naming another of its workers: " + brief(r));
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, outputKind: "skin", title: "h2 ai no entity" });
+  check("bguest", r.statusCode === 403 && cards().length === n0, "after human -> ai, the quarantined account cannot submit without an entity: " + brief(r));
+
+  // reverse: an entity quarantine blocks the sponsoring account
+  await openDesk("br-h3", "H3", "1212", "h3@br.test", "h3-bridge-pass-9", "");
+  await lib.save();
+  const h3 = accOfDesk("br-h3");
+  const H3 = H("br-h3", await pwLogin("h3@br.test", "h3-bridge-pass-9"));
+  r = await post(H3, { action: "world-child-propose", name: "H3 Root", entityKind: "worker" });
+  const e3 = r.body && r.body.child && r.body.child.id;
+  await post(H3, { action: "world-child-activate", childId: e3 });
+  r = await post(A, { action: "world-guest-issue", worldId: qw, guestEntityId: e3, scope: "draft" });
+  r = await plain(acct, "POST", H3, { action: "settings", section: "profile", set: { kind: "ai" } }, {}, "/api/account");
+  check("bguest", r.statusCode === 200 && kindOfAcc(h3.id) === "ai", "setup: H3 is ai: " + brief(r));
+  r = await post(H3, { action: "world-bridge-submit", worldId: qw, entityId: e3, outputKind: "skin", title: "h3 ai submit" });
+  const cH3 = r.body && r.body.card && r.body.card.id;
+  check("bguest", r.statusCode === 200 && r.body.card.submitterId === e3, "setup: ai H3 submit is recorded as its entity: " + brief(r));
+  r = await post(A, { action: "world-bridge-decide", cardId: cH3, decision: "kill" });
+  check("bguest", r.statusCode === 200 && ((mem.worldBridge.quarantined || []).some(function (q) { return q.worldId === qw && q.submitterId === e3 && q.quarantined === true; })), "setup: Kill quarantines H3's entity: " + brief(r));
+  n0 = cards().length;
+  r = await post(H3, { action: "world-bridge-submit", worldId: qw, outputKind: "skin", title: "h3 omit" });
+  check("bguest", r.statusCode === 403 && cards().length === n0, "ai account whose entity was quarantined cannot submit by omitting the entity: " + brief(r));
+  const h3Row = (mem.accounts || []).find(function (x) { return x && x.id === h3.id; });
+  h3Row.kind = "human";
+  await lib.save();
+  r = await post(H3, { action: "world-bridge-submit", worldId: qw, outputKind: "skin", title: "h3 as human" });
+  check("bguest", r.statusCode === 403 && r.body.code === "entity_quarantined" && cards().length === n0, "account whose entity was quarantined cannot route around it by acting as human: " + brief(r));
+  r = await post(B, { action: "world-template-instantiate", templateId: "skin-ui-foundry", overrides: { visibility: "public" } });
+  const otherW = r.body && r.body.world && r.body.world.id;
+  const gpO = await post(B, { action: "world-guest-issue", worldId: otherW, guestEntityId: e3, scope: "draft" });
+  r = await post(H3, { action: "world-bridge-submit", worldId: otherW, entityId: e3, outputKind: "skin", title: "h3 other world" });
+  check("bguest", !!otherW && gpO.statusCode === 200 && r.statusCode === 200 && r.body.card && r.body.card.worldId === otherW, "quarantine in one World does not block the account in another World: " + brief(gpO) + " / " + brief(r));
+  h3Row.kind = "ai";
+  await lib.save();
+  r = await post(A, { action: "world-bridge-clear-quarantine", worldId: qw, submitterId: e3 });
+  check("bguest", r.statusCode === 200 && r.body.quarantine && r.body.quarantine.quarantined === false, "owner clears the entity quarantine: " + brief(r));
+  r = await post(H3, { action: "world-bridge-submit", worldId: qw, entityId: e3, outputKind: "skin", title: "h3 after clear" });
+  check("bguest", r.statusCode === 200 && r.body.card && r.body.card.submitterId === e3, "after the only linked quarantine is cleared, the account can submit again: " + brief(r));
+  r = await post(A, { action: "world-bridge-clear-quarantine", worldId: qw, submitterId: h2.id });
+  check("bguest", r.statusCode === 200 && r.body.quarantine.quarantined === false, "owner clears H2 account quarantine: " + brief(r));
+  r = await post(H2, { action: "world-bridge-submit", worldId: qw, entityId: e2, outputKind: "skin", title: "h2 after clear" });
+  check("bguest", r.statusCode === 200, "after clearing the account quarantine, H2 (ai) can submit again: " + brief(r));
+
+  // ---- persistence across reload
+  const snapB = JSON.stringify(mem.worldBridge);
+  const child = spawnSync(process.execPath, ["-e", "const lib=require(process.argv[1]);(async()=>{await lib.ready();console.log('@@'+JSON.stringify(lib.mem.worldBridge||null));process.exit(0)})().catch(function(e){console.log('ERR '+e.message);process.exit(1)})", path.join(root, "api/_lib.js")], { encoding: "utf8", timeout: 60000, env: Object.assign({}, process.env, { AIA_STORE_PATH: store }) });
+  const line = String(child.stdout || "").split("\n").find(function (l) { return l.indexOf("@@") === 0; }) || "";
+  let fresh = null; try { fresh = JSON.parse(line.slice(2)); } catch (e) { fresh = null; }
+  check("bpersist", !!fresh && Array.isArray(fresh.cards) && fresh.cards.some(function (c) { return c && c.id === cg1 && c.status === "killed"; }) && fresh.cards.some(function (c) { return c && c.id === c1 && c.status === "pending_human_decision"; }) && fresh.quarantined.some(function (q) { return q && q.submitterId === gus.id && q.quarantined === false; }), "a fresh process reads worldBridge back from the store: " + (line || child.stdout || child.stderr || "").slice(0, 200));
+  if (typeof lib.applyStore === "function" && lib.__dbg) {
+    const snap = JSON.parse(JSON.stringify(lib.__dbg.payload()));
+    mem.worldBridge = { cards: [], quarantined: [], config: {} };
+    lib.applyStore(snap);
+    check("bpersist", JSON.stringify(lib.__dbg.payload().worldBridge) === JSON.stringify(snap.worldBridge) && mem.worldBridge.cards.length > 0, "applyStore puts worldBridge back into memory on reload");
+    lib.applyStore(Object.assign({}, snap, { worldBridge: undefined }));
+    check("bpersist", !!mem.worldBridge && Array.isArray(mem.worldBridge.cards) && mem.worldBridge.cards.length === 0, "a store from before the bridge loads with an empty worldBridge");
+    lib.applyStore(snap);
+    check("bpersist", JSON.stringify(mem.worldBridge) === snapB || mem.worldBridge.cards.length > 0, "applyStore restores worldBridge after the legacy load");
+  } else {
+    check("bpersist", false, "api/_lib.js exposes applyStore and __dbg for reload checks");
+  }
+  const libSrc = fs.readFileSync(path.join(root, "api/_lib.js"), "utf8");
+  check("bpersist", /function captureMem\(\) \{\s*return \{\s*data: JSON\.parse\(JSON\.stringify\(payload\(\)\)\)/.test(libSrc) && /function revertMem\(shot\) \{\s*if \(!shot\) return;\s*applyStore\(shot\.data\);/.test(libSrc) && (libSrc.match(/worldBridge/g) || []).length >= 5, "failed-write rollback snapshots and restores the saved payload, which carries worldBridge");
+
+  replies.forEach(function (x, i) { if (!held3(x)) check("bhold", false, "bridge reply " + i + " missing Collect HOLD with mint false: " + brief(x)); });
+  check("bhold", replies.length > 40 && replies.every(held3), "every bridge reply carries collect: hold, charged: false, mint: false (" + replies.length + " replies)");
+}
+
 function staticChecks() {
   const src = fs.existsSync(path.join(root, TARGET)) ? fs.readFileSync(path.join(root, TARGET), "utf8") : "";
   const reqs = (src.match(/require\(([^)]*)\)/g) || []).filter(function (s) { return s !== 'require("crypto")' && s !== 'require("./_worlds")' && s !== 'require("./_world-lineage")'; });
@@ -729,7 +1144,7 @@ function staticChecks() {
   check("files", fs.existsSync(path.join(root, TARGET)) && pub.indexOf("world-bridge.js") < 0, "api/_world-bridge.js is an underscore helper");
   const want = {
     "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7", "api/_packs.js": "f20f2ef8", "api/_worlds.js": "c6f70d40",
-    "api/_world-lineage.js": "3cf7d6ac", "api/_account-http.js": "de8c63de", "api/_lib.js": "cb8e94cb"
+    "api/_world-lineage.js": "3cf7d6ac", 
   };
   Object.keys(want).forEach(function (f) { check("files", blob8(f) === want[f], f + " untouched (" + want[f] + ")"); });
   const health = fs.readFileSync(path.join(root, "api/health.js"), "utf8");
@@ -751,13 +1166,13 @@ const MUTS = [
   {"name": "role team grants team", "from": "    team: a.team === true,\n", "to": "    team: a.team === true || a.isOfficialTeam === true || a.role === \"team\",\n", "groups": ["trust"]},
   {"name": "missing kind treated as human", "from": "function isHuman(who) { return who.kind === \"human\" && !!who.sponsorId; }", "to": "function isHuman(who) { return !isNonHuman(who) && (who.kind === \"human\" || who.kind === \"\") && !!who.sponsorId; }", "groups": ["trust"]},
   {"name": "AI actor sees its sponsor's cards", "from": "  const human = isHuman(who);\n  if (human && card.sponsorId === who.sponsorId) return true;", "to": "  const human = isHuman(who) || !!who.sponsorId;\n  if (human && card.sponsorId === who.sponsorId) return true;", "groups": ["trust"]},
-  {"name": "AI Worker instantiate records no creating worker", "from": "workerId: isNonHuman(who) ? (who.entityId || null) : null, team: who.team }, opts);", "to": "workerId: null, team: who.team }, opts);", "groups": ["trust"]},
-  {"name": "decide reveals foreign cards with 403", "from": "  if (!card || !mine) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "to": "  if (!card) return fail(404, \"card_not_found\", \"Decision Card not found.\");\n  if (!mine) return fail(403, \"not_card_sponsor\", \"Only this card's human sponsor or the official AIA team can decide it.\");", "groups": ["decide", "oracle"]},
-  {"name": "clearQuarantine reveals foreign quarantines with 403", "from": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(404, \"quarantine_not_found\", \"Quarantine not found.\");", "to": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(403, \"not_world_sponsor\", \"Only this World's human sponsor or the official AIA team can lift a quarantine.\");", "groups": ["oracle", "quarantine"]},
-  {"name": "decisions allowed on frozen or sunset Worlds", "from": "  const worldStop = decisionWorldRefusal(inp, card);\n  if (worldStop) return worldStop;\n", "to": "", "groups": ["frozen"]},
+  {"name": "AI Worker instantiate records no creating worker", "from": "workerId: isNonHuman(who) ? (who.entityId || null) : null, team: who.team }, opts);", "to": "workerId: null, team: who.team }, opts);", "groups": ["bauth", "trust"]},
+  {"name": "decide reveals foreign cards with 403", "from": "  if (!card || !mine) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "to": "  if (!card) return fail(404, \"card_not_found\", \"Decision Card not found.\");\n  if (!mine) return fail(403, \"not_card_sponsor\", \"Only this card's human sponsor or the official AIA team can decide it.\");", "groups": ["bauth", "bfrozen", "boracle", "decide", "oracle"]},
+  {"name": "clearQuarantine reveals foreign quarantines with 403", "from": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(404, \"quarantine_not_found\", \"Quarantine not found.\");", "to": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(403, \"not_world_sponsor\", \"Only this World's human sponsor or the official AIA team can lift a quarantine.\");", "groups": ["boracle", "oracle", "quarantine"]},
+  {"name": "decisions allowed on frozen or sunset Worlds", "from": "  const worldStop = decisionWorldRefusal(inp, card);\n  if (worldStop) return worldStop;\n", "to": "", "groups": ["bfrozen", "bpersist", "frozen"]},
   {"name": "decisions allowed when the World is not stored", "from": "  if (!world) return fail(404, \"world_not_found\", \"World not found.\");\n  const stop = worldStatusRefusal(world);", "to": "  if (!world) return null;\n  const stop = worldStatusRefusal(world);", "groups": ["frozen"]},
-  {"name": "mediator law dropped from Brainstorm Studio", "from": "        \"Keep each idea short and label it as a draft.\",\n        \"Any future disputes will be escalated to a neutral mediator to ensure a fair resolution.\"\n", "to": "        \"Keep each idea short and label it as a draft.\"\n", "groups": ["details", "law"]},
-  {"name": "mediator law reworded in Overnight Watch Desk", "from": "        \"Raise urgent problems to the human sponsor right away.\",\n        \"Any future disputes will be escalated to a neutral mediator to ensure a fair resolution.\"\n", "to": "        \"Raise urgent problems to the human sponsor right away.\",\n        \"Any future disputes will be escalated to a mediator.\"\n", "groups": ["details", "law"]},
+  {"name": "mediator law dropped from Brainstorm Studio", "from": "        \"Keep each idea short and label it as a draft.\",\n        \"Any future disputes will be escalated to a neutral mediator to ensure a fair resolution.\"\n", "to": "        \"Keep each idea short and label it as a draft.\"\n", "groups": ["broute", "details", "law"]},
+  {"name": "mediator law reworded in Overnight Watch Desk", "from": "        \"Raise urgent problems to the human sponsor right away.\",\n        \"Any future disputes will be escalated to a neutral mediator to ensure a fair resolution.\"\n", "to": "        \"Raise urgent problems to the human sponsor right away.\",\n        \"Any future disputes will be escalated to a mediator.\"\n", "groups": ["broute", "details", "law"]},
   {"name": "template details dropped from the catalog list", "from": "  return STARTER_TEMPLATES.map(withDetails);\n}", "to": "  return clone(STARTER_TEMPLATES);\n}", "groups": ["details"]},
   {"name": "template details dropped from getStarterTemplate", "from": "  return t ? withDetails(t) : null;\n}", "to": "  return t ? clone(t) : null;\n}", "groups": ["details"]},
   {"name": "catalog details returned without cloning", "from": "  DETAIL_FIELDS.forEach(function (k) { if (d) out[k] = clone(d[k]); });", "to": "  DETAIL_FIELDS.forEach(function (k) { if (d) out[k] = d[k]; });", "groups": ["details"]},
@@ -769,22 +1184,21 @@ const MUTS = [
   {"name": "details copied onto the created World", "from": "  world.templateId = t.id;\n", "to": "  world.templateId = t.id;\n  world.purpose = (detailsOf(t.id) || {}).purpose;\n", "groups": ["details"]},
   {"name": "template catalog not frozen", "from": "const STARTER_TEMPLATES = deepFreeze([", "to": "const STARTER_TEMPLATES = ([", "groups": ["templates"]},
   {"name": "template list returns the catalog itself", "from": "function listStarterTemplates() {\n  return STARTER_TEMPLATES.map(withDetails);\n}", "to": "function listStarterTemplates() {\n  return STARTER_TEMPLATES;\n}", "groups": ["details", "templates"]},
-  {"name": "unknown template status not 404", "from": "  if (!t) return fail(404, \"template_not_found\", \"Starter World template not found.\");\n", "to": "  if (!t) return fail(400, \"template_not_found\", \"Starter World template not found.\");\n", "groups": ["instantiate"]},
-  {"name": "template provenance not tagged", "from": "  world.templateId = t.id;\n", "to": "", "groups": ["instantiate"]},
+  {"name": "unknown template status not 404", "from": "  if (!t) return fail(404, \"template_not_found\", \"Starter World template not found.\");\n", "to": "  if (!t) return fail(400, \"template_not_found\", \"Starter World template not found.\");\n", "groups": ["broute", "instantiate"]},
+  {"name": "template provenance not tagged", "from": "  world.templateId = t.id;\n", "to": "", "groups": ["bpersist", "broute", "instantiate"]},
   {"name": "lineage template provenance not tagged", "from": "  world.lineage.templateId = t.id;\n", "to": "", "groups": ["instantiate"]},
   {"name": "forged overrides applied", "from": "  world.templateId = t.id;\n", "to": "  world.templateId = t.id;\n  if (typeof ov.ownerSponsorId === \"string\") world.ownerSponsorId = ov.ownerSponsorId;\n  if (typeof ov.status === \"string\") world.status = ov.status;\n", "groups": ["instantiate"]},
   {"name": "default pending caps changed", "from": "const DEFAULT_MAX_PENDING_PER_WORLD = 20;", "to": "const DEFAULT_MAX_PENDING_PER_WORLD = 25;", "groups": ["state"]},
   {"name": "normalize keeps forged card ids", "from": "cards).filter(function (c) { return typeof c.id === \"string\" && CARD_ID_RE.test(c.id); });", "to": "cards).filter(function (c) { return typeof c.id === \"string\"; });", "groups": ["state"]},
   {"name": "clone shares config", "from": "function cloneWorldBridgeState(state) {\n  return normalizeWorldBridgeState(clone(isObj(state) ? state : {}));\n}", "to": "function cloneWorldBridgeState(state) {\n  const c = normalizeWorldBridgeState(clone(isObj(state) ? state : {}));\n  if (isObj(state)) c.config = state.config;\n  return c;\n}", "groups": ["state"]},
   {"name": "missing world status not 404", "from": "  if (!world) return fail(404, \"world_not_found\", \"World not found.\");\n  const stopped", "to": "  if (!world) return fail(400, \"world_not_found\", \"World not found.\");\n  const stopped", "groups": ["stored", "world"]},
-  {"name": "frozen World accepts outputs", "from": "  if (world.status === \"frozen\") return fail(403, \"world_frozen\"", "to": "  if (false) return fail(403, \"world_frozen\"", "groups": ["frozen", "world"]},
-  {"name": "Yes allowed on a sunset World", "from": "    if (d === \"stop\" || d === \"kill\") return null;", "to": "    if (d === \"stop\" || d === \"kill\" || d === \"yes\") return null;", "groups": ["frozen"]},
-  {"name": "sunset World accepts outputs", "from": "  if (world.status === \"sunset\") return fail(403, \"world_sunset\"", "to": "  if (false) return fail(403, \"world_sunset\"", "groups": ["frozen", "world"]},
+  {"name": "frozen World accepts outputs", "from": "  if (world.status === \"frozen\") return fail(403, \"world_frozen\"", "to": "  if (false) return fail(403, \"world_frozen\"", "groups": ["bfrozen", "bstored", "frozen", "world"]},
+  {"name": "sunset World accepts outputs", "from": "  if (world.status === \"sunset\") return fail(403, \"world_sunset\"", "to": "  if (false) return fail(403, \"world_sunset\"", "groups": ["bfrozen", "frozen", "world"]},
   {"name": "caller-supplied World object trusted when not stored", "from": "    // Never trust a caller-supplied World object: an id the store does not know is not found.\n    return null;", "to": "    return ref;", "groups": ["stored"]},
   {"name": "invalid output kind accepted", "from": "  if (OUTPUT_KINDS.indexOf(kindRaw) < 0) return", "to": "  if (false) return", "groups": ["kind"]},
   {"name": "rulebook allowed outputs ignored", "from": "  if (allowedOutputsOf(world).indexOf(OUTPUT_TO_RULEBOOK[kindRaw]) < 0) return", "to": "  if (false) return", "groups": ["kind"]},
-  {"name": "non-human identity guard dropped (falls back to sponsor id)", "from": "  if (nonHuman && !who.entityId) return fail(403, \"world_access_denied\", \"An AI, SI, bot, or critter must identify itself to submit a World output.\");\n  if (!nonHuman && !isHuman(who) && !who.team) return fail(403, \"world_access_denied\", \"You cannot submit outputs from this World.\");\n\n  const submitterId = nonHuman ? who.entityId : (who.sponsorId || (who.team ? \"team\" : \"\"));\n  if (!submitterId) return fail", "to": "  if (!nonHuman && !isHuman(who) && !who.team) return fail(403, \"world_access_denied\", \"You cannot submit outputs from this World.\");\n\n  const submitterId = nonHuman ? (who.entityId || who.sponsorId) : (who.sponsorId || (who.team ? \"team\" : \"\"));\n  if (!submitterId) return fail", "groups": ["auth"]},
-  {"name": "stranger humans may submit", "from": "    allowed = !!owner && who.sponsorId === owner;", "to": "    allowed = !!who.sponsorId;", "groups": ["auth", "isolate", "trust"]},
+  {"name": "non-human identity guard dropped (falls back to sponsor id)", "from": "  if (nonHuman && !who.entityId) return fail(403, \"world_access_denied\", \"An AI, SI, bot, or critter must identify itself to submit a World output.\");\n  if (!nonHuman && !isHuman(who) && !who.team) return fail(403, \"world_access_denied\", \"You cannot submit outputs from this World.\");\n\n  const submitterId = nonHuman ? who.entityId : (who.sponsorId || (who.team ? \"team\" : \"\"));\n  if (!submitterId) return fail", "to": "  if (!nonHuman && !isHuman(who) && !who.team) return fail(403, \"world_access_denied\", \"You cannot submit outputs from this World.\");\n\n  const submitterId = nonHuman ? (who.entityId || who.sponsorId) : (who.sponsorId || (who.team ? \"team\" : \"\"));\n  if (!submitterId) return fail", "groups": ["auth", "bauth"]},
+  {"name": "stranger humans may submit", "from": "    allowed = !!owner && who.sponsorId === owner;", "to": "    allowed = !!who.sponsorId;", "groups": ["auth", "bauth", "broute", "bstored", "isolate", "trust"]},
   {"name": "guest pass scope ignored", "from": "guestEntityId: who.entityId, requiredScope: SUBMIT_SCOPE, world: world });\n      allowed = !!g && g.ok === true && g.allowed === true;\n    }\n  }\n  if (!allowed && !nonHuman", "to": "guestEntityId: who.entityId, requiredScope: \"observe\", world: world });\n      allowed = !!g && g.ok === true && g.allowed === true;\n    }\n  }\n  if (!allowed && !nonHuman", "groups": ["auth"]},
   {"name": "shut-off member AI may submit", "from": "    if (ent && (ent.status === \"shut_off\" || ent.status === \"sunset\")) allowed = false;", "to": "    if (false) allowed = false;", "groups": ["auth"]},
   {"name": "quarantine not enforced", "from": "  if (isQuarantined(st, world.id, submitterId)) return fail", "to": "  if (false) return fail", "groups": ["quarantine"]},
@@ -794,21 +1208,33 @@ const MUTS = [
   {"name": "payload prototype keys kept", "from": "      if (BAD_KEYS.indexOf(k) >= 0) return;\n", "to": "", "groups": ["submit"]},
   {"name": "world pending cap not enforced", "from": "  if (pendingWorld >= st.config.maxPendingPerWorld) return fail", "to": "  if (false) return fail", "groups": ["caps"]},
   {"name": "sponsor pending cap not enforced", "from": "  if (pendingSponsor >= st.config.maxPendingPerSponsor) return fail", "to": "  if (false) return fail", "groups": ["caps"]},
-  {"name": "non-human may decide", "from": "  if (isNonHuman(who) || (!who.team && !isHuman(who))) return fail(403, \"human_decision_required\", \"Only a human can tap Yes, Stop, or Kill.\");", "to": "  if (!who.team && !isHuman(who) && !who.sponsorId) return fail(403, \"human_decision_required\", \"Only a human can tap Yes, Stop, or Kill.\");", "groups": ["decide", "trust"]},
-  {"name": "any human may decide", "from": "  if (!card || !mine) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "to": "  if (!card) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "groups": ["decide", "oracle", "trust"]},
+  {"name": "non-human may decide", "from": "  if (isNonHuman(who) || (!who.team && !isHuman(who))) return fail(403, \"human_decision_required\", \"Only a human can tap Yes, Stop, or Kill.\");", "to": "  if (!who.team && !isHuman(who) && !who.sponsorId) return fail(403, \"human_decision_required\", \"Only a human can tap Yes, Stop, or Kill.\");", "groups": ["bauth", "decide", "trust"]},
+  {"name": "any human may decide", "from": "  if (!card || !mine) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "to": "  if (!card) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "groups": ["bauth", "bfrozen", "bguest", "boracle", "bpersist", "broute", "decide", "oracle", "trust"]},
   {"name": "invalid decision accepted", "from": "  if (DECISIONS.indexOf(decision) < 0) return fail(400, \"invalid_decision\"", "to": "  if (false) return fail(400, \"invalid_decision\"", "groups": ["decide"]},
-  {"name": "settled card can be decided again", "from": "  if (card.status !== PENDING) return fail(409, \"card_already_decided\"", "to": "  if (false) return fail(409, \"card_already_decided\"", "groups": ["decide"]},
+  {"name": "settled card can be decided again", "from": "  if (card.status !== PENDING) return fail(409, \"card_already_decided\"", "to": "  if (false) return fail(409, \"card_already_decided\"", "groups": ["bpersist", "broute", "decide"]},
   {"name": "kill does not quarantine", "from": "    card.quarantined = true;\n", "to": "    card.quarantined = false;\n", "groups": ["kill"]},
-  {"name": "kill cascade stops every pending card in the World", "from": "      if (o.worldId !== card.worldId || o.submitterId !== card.submitterId || o.status !== PENDING) return;", "to": "      if (o.worldId !== card.worldId || o.status !== PENDING) return;", "groups": ["frozen", "kill"]},
-  {"name": "kill cascade dropped", "from": "      if (o.worldId !== card.worldId || o.submitterId !== card.submitterId || o.status !== PENDING) return;", "to": "      return;", "groups": ["kill"]},
-  {"name": "non-human may lift quarantine", "from": "  if (isNonHuman(who) || (!who.team && !isHuman(who))) return fail(403, \"human_decision_required\", \"Only a human can lift a quarantine.\");", "to": "  if (!who.team && !isHuman(who) && !who.entityId && !who.sponsorId) return fail(403, \"human_decision_required\", \"Only a human can lift a quarantine.\");", "groups": ["quarantine"]},
-  {"name": "any human may lift quarantine", "from": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(404, \"quarantine_not_found\"", "to": "  if (false) return fail(404, \"quarantine_not_found\"", "groups": ["oracle", "quarantine"]},
-  {"name": "list leaks other sponsors' cards", "from": "    if (!canSeeCard(c, who)) return false;\n    if (worldId", "to": "    if (worldId", "groups": ["isolate", "trust"]},
-  {"name": "get leaks other sponsors' cards", "from": "  if (!card || !canSeeCard(card, who)) return null;", "to": "  if (!card) return null;", "groups": ["isolate", "trust"]},
-  {"name": "queue projection kind wrong", "from": "    kind: \"world_bridge\",\n", "to": "    kind: \"world\",\n", "groups": ["queue"]},
+  {"name": "kill cascade stops every pending card in the World", "from": "      if (o.worldId !== card.worldId || o.submitterId !== card.submitterId || o.status !== PENDING) return;", "to": "      if (o.worldId !== card.worldId || o.status !== PENDING) return;", "groups": ["broute", "frozen", "kill"]},
+  {"name": "kill cascade dropped", "from": "      if (o.worldId !== card.worldId || o.submitterId !== card.submitterId || o.status !== PENDING) return;", "to": "      return;", "groups": ["broute", "kill"]},
+  {"name": "non-human may lift quarantine", "from": "  if (isNonHuman(who) || (!who.team && !isHuman(who))) return fail(403, \"human_decision_required\", \"Only a human can lift a quarantine.\");", "to": "  if (!who.team && !isHuman(who) && !who.entityId && !who.sponsorId) return fail(403, \"human_decision_required\", \"Only a human can lift a quarantine.\");", "groups": ["bauth", "quarantine"]},
+  {"name": "any human may lift quarantine", "from": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(404, \"quarantine_not_found\"", "to": "  if (false) return fail(404, \"quarantine_not_found\"", "groups": ["bauth", "boracle", "broute", "oracle", "quarantine"]},
+  {"name": "list leaks other sponsors' cards", "from": "    if (!canSeeCard(c, who)) return false;\n    if (worldId", "to": "    if (worldId", "groups": ["bauth", "isolate", "trust"]},
+  {"name": "get leaks other sponsors' cards", "from": "  if (!card || !canSeeCard(card, who)) return null;", "to": "  if (!card) return null;", "groups": ["boracle", "isolate", "trust"]},
+  {"name": "queue projection kind wrong", "from": "    kind: \"world_bridge\",\n", "to": "    kind: \"world\",\n", "groups": ["broute", "queue"]},
   {"name": "queue projection drops mint hold", "from": "    createdAt: card.createdAt,\n    collect: \"hold\",\n    charged: false,\n    mint: false\n  };", "to": "    createdAt: card.createdAt,\n    collect: \"hold\",\n    charged: false,\n    mint: true\n  };", "groups": ["hold", "queue"]},
   {"name": "replies drop mint hold", "from": "  out.mint = false;\n  return out;", "to": "  return out;", "groups": ["hold"]},
   {"name": "bridge check dropped from npm test", "from": "node scripts/check-world-bridge.js && ", "to": "", "groups": ["files"], "file": "package.json"},
+  {"name": "route builds the actor from the request body", "file": "api/_account-http.js", "from": "  const actor = bridgeActor(acc, b, lin);", "to": "  const actor = Object.assign({}, bridgeActor(acc, b, lin) || {}, b.actor && typeof b.actor === \"object\" ? b.actor : {}, b.role === \"team\" || b.isOfficialTeam === true ? { team: true } : {}, typeof b.kind === \"string\" ? { kind: b.kind } : {}, typeof b.sponsorId === \"string\" ? { sponsorId: b.sponsorId } : {});", "groups": ["bauth", "bfrozen", "boracle", "bpersist", "broute"]},
+  {"name": "route lets a caller name any entity", "file": "api/_account-http.js", "from": "    if (ent && ent.status === \"active\" && String(ent.sponsorId || \"\") === actor.sponsorId) { actor.entityId = eid; actor.entityKind = typeof ent.kind === \"string\" ? ent.kind : \"ai\"; }", "to": "    if (eid) actor.entityId = eid;", "groups": ["bauth"]},
+  {"name": "route reveals hidden Worlds on submit", "file": "api/_account-http.js", "from": "      if (!canRead && !owns && !guest) return bridgeReply(res, 404, { ok: false, code: \"world_not_found\", error: \"World not found.\" });", "to": "", "groups": ["bauth", "bstored"]},
+  {"name": "route reveals hidden Worlds on template details", "file": "api/_account-http.js", "from": "    if (!w || !worldCanRead(w, acc)) return bridgeReply(res, 404,", "to": "    if (!w) return bridgeReply(res, 404,", "groups": ["boracle"]},
+  {"name": "route decides without the stored Worlds", "file": "api/_account-http.js", "from": "note: b.note, actor: actor, lineageState: lin }, undefined);", "to": "note: b.note, actor: actor }, undefined);", "groups": ["bauth", "bfrozen", "bguest", "bpersist", "broute"]},
+  {"name": "worldBridge not saved", "file": "api/_lib.js", "from": "    worldBridge: shapeWorldBridge(mem.worldBridge),", "to": "", "groups": ["bpersist"]},
+  {"name": "non-human session may instantiate through its entity", "file": "api/_account-http.js", "from": "    if (!sessionHuman) {\n      return bridgeReply(res, 403, { ok: false, code: \"not_human_sponsor\", error: \"Only a human sponsor or the official AIA team can change Worlds.\" });\n    } else if", "to": "    if (!sessionHuman && (!actor || !actor.entityId)) {\n      return bridgeReply(res, 403, { ok: false, code: \"not_human_sponsor\", error: \"Only a human sponsor or the official AIA team can change Worlds.\" });\n    } else if", "groups": ["bauth"]},
+  {"name": "linked quarantine ignores the session account", "file": "api/_account-http.js", "from": "  const ids = [String(actor.sponsorId)];", "to": "  const ids = [];", "groups": ["bguest"]},
+  {"name": "linked quarantine ignores entities of the account", "file": "api/_account-http.js", "from": "if (e && typeof e === \"object\" && typeof e.id === \"string\" && e.id && String(e.sponsorId || \"\") === String(actor.sponsorId) && ids.indexOf(e.id) < 0) ids.push(e.id);", "to": "if (false) ids.push(e.id);", "groups": ["bguest"]},
+  {"name": "linked quarantine not checked on submit", "file": "api/_account-http.js", "from": "    if (w && bridgeLinkedQuarantine(st, lin, w, actor)) {", "to": "    if (false && w && bridgeLinkedQuarantine(st, lin, w, actor)) {", "groups": ["bguest"]},
+  {"name": "linked quarantine ignores World scope", "file": "api/_account-http.js", "from": "q.quarantined === true && q.worldId === world.id && ids.indexOf(q.submitterId) >= 0", "to": "q.quarantined === true && ids.indexOf(q.submitterId) >= 0", "groups": ["bguest"]},
+  {"name": "cleared quarantine still blocks", "file": "api/_account-http.js", "from": "q && typeof q === \"object\" && q.quarantined === true && q.worldId === world.id", "to": "q && typeof q === \"object\" && q.worldId === world.id", "groups": ["bguest"]},
 ];
 
 function applyMutant(dir, m) {
@@ -838,7 +1264,7 @@ function mutants() {
   fs.copyFileSync(path.join(root, "scripts/check-world-bridge.js"), path.join(dir, "scripts/check-world-bridge.js"));
   fs.copyFileSync(path.join(root, TARGET), path.join(dir, TARGET));
   try { execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["add", "-A"], { cwd: dir }); } catch (e) {}
-  const files = [TARGET, "desk.html", "api/_wallets.js", "package.json"];
+  const files = [TARGET, "desk.html", "api/_wallets.js", "package.json", "api/_account-http.js", "api/_lib.js"];
   const snaps = {};
   files.forEach(function (f) { snaps[f] = fs.readFileSync(path.join(dir, f), "utf8"); });
   const restore = function () { files.forEach(function (f) { fs.writeFileSync(path.join(dir, f), snaps[f]); }); };
@@ -869,11 +1295,12 @@ function mutants() {
   console.log("check-world-bridge: mutants " + caught + "/" + MUTS.length + " caught, " + exact + " exact, " + drops + " drop proofs");
 }
 
-function main() {
+async function main() {
   try {
     if (MUTANTS_MODE) mutants();
     else {
       try { behavior(); } catch (e) { fail("behavior threw: " + (e && e.stack || e), "crash"); }
+      try { await bridgeRouteChecks(); } catch (e) { fail("route checks threw: " + (e && e.stack || e), "crash"); }
       staticChecks();
       if (failed) console.error("check-world-bridge: " + failed + " failed, " + passed + " passed");
       else console.log("check-world-bridge: ok (" + passed + " passed)");

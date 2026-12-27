@@ -19,6 +19,7 @@ const EMPTY = {
   moves: [], trash: [],
   worlds: [],
   worldLineage: { entities: [], guestPasses: [], partnerships: [], lineageConfig: {} },
+  worldBridge: { cards: [], quarantined: [], config: {} },
   migrations: {}
 };
 const SESSION_DAYS = 14;
@@ -71,6 +72,12 @@ function shapeWorldLineage(v) {
   };
 }
 
+// ABL-18 Slice AW3b: Queue Bridge Decision Cards, kill quarantines and bridge caps
+// (mem.worldBridge). Worlds stay in mem.worlds; the route joins them at call time.
+function shapeWorldBridge(v) {
+  return require("./_world-bridge").normalizeWorldBridgeState(v);
+}
+
 function shape(parsed) {
   parsed = parsed && typeof parsed === "object" ? parsed : {};
   return {
@@ -94,6 +101,7 @@ function shape(parsed) {
     trash: Array.isArray(parsed.trash) ? parsed.trash : [],
     worlds: Array.isArray(parsed.worlds) ? parsed.worlds : [],
     worldLineage: shapeWorldLineage(parsed.worldLineage),
+    worldBridge: shapeWorldBridge(parsed.worldBridge),
     migrations: parsed.migrations && typeof parsed.migrations === "object" && !Array.isArray(parsed.migrations) ? parsed.migrations : {}
   };
 }
@@ -120,6 +128,7 @@ function payload() {
     trash: Array.isArray(mem.trash) ? mem.trash : [],
     worlds: Array.isArray(mem.worlds) ? mem.worlds : [],
     worldLineage: shapeWorldLineage(mem.worldLineage),
+    worldBridge: shapeWorldBridge(mem.worldBridge),
     migrations: mem.migrations && typeof mem.migrations === "object" ? mem.migrations : {}
   };
 }
@@ -1338,6 +1347,7 @@ function applyStore(parsed) {
   mem.trash = next.trash;
   mem.worlds = next.worlds;
   mem.worldLineage = next.worldLineage;
+  mem.worldBridge = next.worldBridge;
   mem.migrations = next.migrations;
   return mem;
 }
