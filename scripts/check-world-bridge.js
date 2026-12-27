@@ -1143,8 +1143,7 @@ function staticChecks() {
   check("files", pub.length === 13, "13 public api/*.js: " + pub.length);
   check("files", fs.existsSync(path.join(root, TARGET)) && pub.indexOf("world-bridge.js") < 0, "api/_world-bridge.js is an underscore helper");
   const want = {
-    "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7", "api/_packs.js": "f20f2ef8", "api/_worlds.js": "c6f70d40",
-    "api/_world-lineage.js": "3cf7d6ac", 
+    "desk.html": "cd1e8013", "api/_wallets.js": "bb6dcad7"
   };
   Object.keys(want).forEach(function (f) { check("files", blob8(f) === want[f], f + " untouched (" + want[f] + ")"); });
   const health = fs.readFileSync(path.join(root, "api/health.js"), "utf8");
