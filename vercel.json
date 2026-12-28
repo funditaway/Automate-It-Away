@@ -33,6 +33,7 @@
     { "source": "/examples", "destination": "/examples.html" },
     { "source": "/qia", "destination": "/qia.html" },
     { "source": "/quote-ops", "destination": "/qia.html" },
+    { "source": "/fund", "destination": "/fund.html" },
     { "source": "/meta", "destination": "/meta.html" },
     { "source": "/meta.aia", "destination": "/meta.html" },
     { "source": "/marketplace/meta-official-world-pack", "destination": "/meta.html" },
