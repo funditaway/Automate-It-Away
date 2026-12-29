@@ -55,7 +55,6 @@ const need = [
   ["not live yet", "says not live yet"],
   ["This is practice", "says this is practice"],
   [MYB_OFF, "reuses the approved MYB line"],
-  ["Collect stays HOLD", "Collect stays HOLD"],
   ["Collect stays on HOLD", "Collect stays on HOLD"],
   ["A sponsor is anyone who supports a campaign", "sponsor definition"],
   ["AI, SI, and bot accounts may only use MYB on Fund It Away", "AI/SI/bot MYB venue"],
@@ -73,6 +72,10 @@ const need = [
   ["God is good. Jesus is King.", "faith line"],
   ["founder of Automate It Away (AIA) and the It Away family: Fund It Away, Hire It Away, Quote It Away, and Record It Away", "About names AIA and the It Away family"],
   ["Brightway Insurance, The James Oddo Agency", "Brightway agency"],
+  ["Founder, Automate It Away", "credibility badge founder"],
+  ["Owner, Brightway Insurance, The James Oddo Agency", "credibility badge Brightway"],
+  ["Solo philanthropist", "credibility badge philanthropist"],
+  ["Invited to serve: Missouri 501(c)(3) School to Business Association", "credibility badge invited to serve"],
   ["solo philanthropist", "solo philanthropist"],
   ["invited to serve as president of the Missouri 501(c)(3) School to Business Association", "invited to serve"],
   ["His grandfather Salvatore came to America from Sicily.", "grandfather Salvatore"],
@@ -82,7 +85,7 @@ const need = [
   ["Fund It Now", "practice campaign title"],
   ["helping humans on earth, one person at a time", "Fund It Now story"],
   ["Big Strike: Music Career", "music campaign title"],
-  ["music career that he is wanting to start", "music career story"],
+  ["James is launching his music career as Big Strike.", "music career story"],
   ["streams as @strikedown7", "music handle"],
   ["Record It Away is the It Away recording lane, where an artist records, shares and is supported.", "Record It Away lane"],
   ["Starting soon.", "music campaign starting soon"],
@@ -99,6 +102,19 @@ need.forEach(function (row) {
 
 if ((landing.split(MYB_OFF).length - 1) < 1) fail("approved MYB line missing");
 else pass("approved MYB line present");
+if (/Collect stays HOLD/.test(landing.replace(/Collect stays on HOLD/g, ""))) {
+  fail("HOLD wording must be Collect stays on HOLD everywhere");
+} else pass("HOLD wording is Collect stays on HOLD");
+if (landing.indexOf("music career that he is wanting to start") >= 0) {
+  fail("old Big Strike opening sentence must be gone");
+} else pass("old Big Strike opening sentence gone");
+const credsBlock = ((landing.match(/<ul class="creds">[\s\S]*?<\/ul>/) || [])[0]) || "";
+if (!credsBlock) fail("credibility badges missing");
+else pass("credibility badges present");
+if (/Salvatore|@funditaway|On X:/i.test(credsBlock)) fail("credibility badges must not repeat grandfather or X lines");
+else pass("credibility badges omit grandfather and X");
+if ((credsBlock.match(/<li>/g) || []).length !== 4) fail("credibility must be four short badges");
+else pass("four credibility badges");
 
 let vercel;
 try { vercel = JSON.parse(read("vercel.json")); } catch (e) {
