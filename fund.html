@@ -38,6 +38,22 @@
     .card h3{margin:6px 0 4px;color:var(--heading);font-size:1.15rem}
     .card .sub{color:var(--teal);font-weight:700;font-size:13px}
     .card p{margin:6px 0 0;color:var(--muted);font-size:14px;line-height:1.5}
+    .profile{display:flex;gap:14px;align-items:flex-start}
+    .avatar{flex:0 0 72px;width:72px;height:72px;border-radius:999px;background:var(--teal);color:#fff;display:grid;place-items:center;font-weight:800;letter-spacing:.04em;font-size:1.35rem}
+    html.dark .avatar{color:#0c1116}
+    .profile h2{margin:0 0 4px;color:var(--heading);font-size:clamp(1.6rem,3vw,2.1rem);line-height:1.1}
+    .profile .title{margin:0;color:var(--teal);font-weight:700;font-size:15px;line-height:1.4}
+    .profile .handle{margin:6px 0 0;color:var(--muted);font-size:14px}
+    .mission{margin:14px 0 0;color:var(--heading);font-size:1.15rem;font-weight:700;line-height:1.4}
+    .faith{margin:8px 0 0;color:var(--teal);font-weight:700}
+    .about,.creds{margin:10px 0 0}
+    .creds{padding:0;list-style:none;display:grid;gap:8px}
+    .creds li{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg-soft);color:var(--heading);font-size:14px;line-height:1.45}
+    .values{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));margin-top:10px}
+    .values .v{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--card);text-align:center}
+    .values .v b{display:block;color:var(--heading)}
+    .child{margin-top:10px}
+    .cta .btn.soon,.cta .btn.soon:disabled{background:var(--bg-soft);color:var(--muted);border:1px solid var(--line);cursor:not-allowed;opacity:.9}
     .guard{background:#0a3d3d;color:#f4fbfb;border-radius:16px;padding:18px}
     .guard h2{margin:6px 0 12px;font-size:1.5rem;color:#f4fbfb}
     .guard .g{background:color-mix(in srgb,white 10%,transparent);border-radius:12px;padding:12px}
@@ -45,7 +61,7 @@
     .guard .g span{display:block;margin-top:4px;font-size:13px;opacity:.8}
     .foot{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font-size:14px;color:var(--muted)}
     .foot a{color:var(--teal);font-weight:700}
-    @media(max-width:480px){.hero h1{font-size:2rem}}
+    @media(max-width:480px){.hero h1{font-size:2rem}.profile{flex-direction:column}}
   </style>
 </head>
 <body class="page-bg">
@@ -118,6 +134,73 @@
         <p>Coming next. Not live yet. A sponsor will be able to practice supporting a campaign here. This is practice.</p>
       </article>
     </div>
+
+    <p class="sec" id="profile">Practice profile</p>
+    <p class="lead">James Oddo is the parent account. Child campaigns sit under this profile. This is practice. It is not live yet.</p>
+    <article class="card" id="parent-account">
+      <div class="chips">
+        <span class="chip ok">Parent account</span>
+        <span class="chip">Practice</span>
+        <span class="chip hold">Collect stays HOLD</span>
+      </div>
+      <div class="profile">
+        <div class="avatar" aria-hidden="true">JO</div>
+        <div>
+          <p class="eyebrow">Founder profile</p>
+          <h2>James Oddo</h2>
+          <p class="title">Founder of Automate It Away and the It Away family</p>
+          <p class="handle">On X: @funditaway</p>
+        </div>
+      </div>
+      <p class="mission">Purpose first. Help one person anywhere.</p>
+      <p class="faith">God is good. Jesus is King.</p>
+
+      <p class="sec about">About</p>
+      <p>James Oddo is the founder of Automate It Away (AIA) and the It Away family: Fund It Away, Hire It Away, Quote It Away, and Record It Away. He owns Brightway Insurance, The James Oddo Agency. He is a solo philanthropist, and he was invited to serve as president of the Missouri 501(c)(3) School to Business Association. His grandfather Salvatore came to America from Sicily.</p>
+
+      <p class="sec">Credibility</p>
+      <ul class="creds">
+        <li>Founder of Automate It Away (AIA) and the It Away family: Fund It Away, Hire It Away, Quote It Away, and Record It Away.</li>
+        <li>Owner of Brightway Insurance, The James Oddo Agency.</li>
+        <li>Solo philanthropist. Invited to serve as president of the Missouri 501(c)(3) School to Business Association.</li>
+        <li>His grandfather Salvatore came to America from Sicily.</li>
+        <li>On X: @funditaway.</li>
+      </ul>
+
+      <p class="sec">Values</p>
+      <div class="values">
+        <div class="v"><b>Purpose first</b></div>
+        <div class="v"><b>Nobody hurt</b></div>
+        <div class="v"><b>Everyone feels love</b></div>
+      </div>
+
+      <p class="note">MYB is not on yet. Nothing is charged.</p>
+      <p class="note">Collect stays on HOLD.</p>
+      <p class="note">Each supporter will choose their own giving share (tithe). 0% is fine. Practice only.</p>
+
+      <p class="sec child">Child campaigns</p>
+      <p class="lead">These practice campaigns sit under the James Oddo parent account. Neither is live yet.</p>
+      <div class="grid2">
+        <article class="card campaign">
+          <p class="eyebrow">Child campaign</p>
+          <h3>Fund It Now</h3>
+          <p class="sub">Practice campaign. Not live yet.</p>
+          <p>Fund It Now is a child campaign on the James Oddo parent account. It is about helping humans on earth, one person at a time. The work starts with purpose, then help for one person anywhere. This is practice. Nothing on this card moves money.</p>
+          <div class="cta">
+            <button class="btn soon" type="button" disabled>Support (coming soon)</button>
+          </div>
+        </article>
+        <article class="card campaign">
+          <p class="eyebrow">Child campaign · Starting soon.</p>
+          <h3>Big Strike: Music Career</h3>
+          <p class="sub">Practice campaign. Not live yet.</p>
+          <p>Big Strike: Music Career is James Oddo's music career that he is wanting to start. He streams as @strikedown7. Record It Away is the It Away recording lane, where an artist records, shares and is supported. Starting soon. This is practice. Nothing on this card moves money.</p>
+          <div class="cta">
+            <button class="btn soon" type="button" disabled>Support (coming soon)</button>
+          </div>
+        </article>
+      </div>
+    </article>
 
     <p class="sec" id="practice">Practice MYB</p>
     <h2 style="margin:0 0 8px;color:var(--heading)">MYB stays practice, and it is not on yet</h2>
