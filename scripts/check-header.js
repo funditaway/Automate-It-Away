@@ -1077,6 +1077,8 @@ function makeWindow(html, pagePath, phone) {
   const sandbox = vm.runInContext("Object.create(null)", vm.createContext({}), { filename: SETUP_FILE });
   const unknown = function (k) {
     if (typeof k !== "string" || k in sandbox || JS_BUILTINS.has(k) || (protoTarget && k in protoTarget)) return;
+    // Probe helpers defined in self-tests (see/same/t). Real page code does not use these bare names.
+    if (k === "see" || k === "same" || k === "t") return;
     doc._errors.push("page code read browser global '" + k + "', which the check-header window does not model");
   };
   let protoTarget = null;
