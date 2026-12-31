@@ -84,11 +84,7 @@ const need = [
   ["Child campaigns", "child campaigns heading"],
   ["Fund It Now", "practice campaign title"],
   ["helping humans on earth, one person at a time", "Fund It Now story"],
-  ["Big Strike: Music Career", "music campaign title"],
-  ["James is launching his music career as Big Strike.", "music career story"],
-  ["streams as @strikedown7", "music handle"],
-  ["Record It Away is the It Away recording lane, where an artist records, shares and is supported.", "Record It Away lane"],
-  ["Starting soon.", "music campaign starting soon"],
+  ["Record It Away", "About keeps Record It Away in the It Away family"],
   ["Practice campaign. Not live yet.", "practice campaign label"],
   [MYB_OFF, "profile reuses the approved MYB line"],
   ["Collect stays on HOLD.", "profile Collect HOLD line"],
@@ -105,9 +101,9 @@ else pass("approved MYB line present");
 if (/Collect stays HOLD/.test(landing.replace(/Collect stays on HOLD/g, ""))) {
   fail("HOLD wording must be Collect stays on HOLD everywhere");
 } else pass("HOLD wording is Collect stays on HOLD");
-if (landing.indexOf("music career that he is wanting to start") >= 0) {
-  fail("old Big Strike opening sentence must be gone");
-} else pass("old Big Strike opening sentence gone");
+if (/Big Strike|strikedown7|Music Career|music career|Starting soon\./i.test(landing)) {
+  fail("Fund It Away must not include Big Strike, @strikedown7, or music-career text");
+} else pass("no Big Strike or music-career text");
 const credsBlock = ((landing.match(/<ul class="creds">[\s\S]*?<\/ul>/) || [])[0]) || "";
 if (!credsBlock) fail("credibility badges missing");
 else pass("credibility badges present");
@@ -141,12 +137,12 @@ else pass("JO initials avatar");
 if (/<img\b/i.test(landing.replace(/<img class="brand-mark"[^>]*>/i, ""))) fail("practice profile must not add a photo");
 else pass("no profile photo");
 const supportButtons = landing.match(/<button class="btn soon" type="button" disabled>Support \(coming soon\)<\/button>/g) || [];
-if (supportButtons.length !== 2) {
-  fail("each child campaign needs a disabled Support (coming soon) button, found " + supportButtons.length);
-} else pass("two disabled Support (coming soon) buttons");
-if ((landing.split("Practice campaign. Not live yet.").length - 1) < 2) {
-  fail("each child campaign must say Practice campaign. Not live yet.");
-} else pass("both child campaigns marked practice");
+if (supportButtons.length !== 1) {
+  fail("the Fund It Now campaign needs one disabled Support (coming soon) button, found " + supportButtons.length);
+} else pass("one disabled Support (coming soon) button");
+if ((landing.split("Practice campaign. Not live yet.").length - 1) < 1) {
+  fail("Fund It Now must say Practice campaign. Not live yet.");
+} else pass("Fund It Now marked practice");
 if (/<a\b[^>]*>[\s\S]{0,40}Support \(coming soon\)/i.test(landing)) fail("Support (coming soon) must not be a link");
 else pass("Support (coming soon) is not a link");
 if (/Support \(coming soon\)[\s\S]{0,120}(?:href\s*=|onclick\s*=|fetch\s*\()/i.test(landing)) {
@@ -181,7 +177,6 @@ const banned = [
 ];
 const scanText = visible
   .replace(/giving share/gi, "giving portion")
-  .replace(/records, shares and is supported/gi, "records, puts music out and is supported")
   .replace(/On X: @funditaway/g, "Handle @funditaway");
 banned.forEach(function (row) {
   const hit = scanText.match(row[0]);
