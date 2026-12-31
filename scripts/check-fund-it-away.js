@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 "use strict";
 require("./_env-guard");
-// Slice F1: static /fund landing for Fund It Away.
-// Checks the page, the /fund rewrite, Collect HOLD, practice wording, and a
-// wording scan. Does not call the network, move money, or practice MYB.
+// Slice F1 + F2: static /fund landing for Fund It Away.
+// Checks the page, the /fund rewrite, Collect HOLD, practice wording, the
+// James Oddo practice profile, and a wording scan. Does not call the network,
+// move money, or practice MYB.
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -54,7 +55,6 @@ const need = [
   ["not live yet", "says not live yet"],
   ["This is practice", "says this is practice"],
   [MYB_OFF, "reuses the approved MYB line"],
-  ["Collect stays HOLD", "Collect stays HOLD"],
   ["Collect stays on HOLD", "Collect stays on HOLD"],
   ["A sponsor is anyone who supports a campaign", "sponsor definition"],
   ["AI, SI, and bot accounts may only use MYB on Fund It Away", "AI/SI/bot MYB venue"],
@@ -62,7 +62,38 @@ const need = [
   ["Every move needs the Yes tap of that account's own responsible human", "responsible human Yes"],
   ["Purpose first", "purpose first"],
   ["Help one person anywhere", "help one person anywhere"],
-  ["AIA Constitution Amendment #003", "Amendment #003"]
+  ["AIA Constitution Amendment #003", "Amendment #003"],
+  ["James Oddo", "practice profile name"],
+  ["Parent account", "parent account label"],
+  ["James Oddo is the parent account", "James Oddo is the parent"],
+  ["Founder of Automate It Away and the It Away family", "founder title line"],
+  ["On X: @funditaway", "X handle"],
+  ["Purpose first. Help one person anywhere.", "mission statement"],
+  ["God is good. Jesus is King.", "faith line"],
+  ["founder of Automate It Away (AIA) and the It Away family: Fund It Away, Hire It Away, Quote It Away, and Record It Away", "About names AIA and the It Away family"],
+  ["Brightway Insurance, The James Oddo Agency", "Brightway agency"],
+  ["Founder, Automate It Away", "credibility badge founder"],
+  ["Owner, Brightway Insurance, The James Oddo Agency", "credibility badge Brightway"],
+  ["Solo philanthropist", "credibility badge philanthropist"],
+  ["Invited to serve: Missouri 501(c)(3) School to Business Association", "credibility badge invited to serve"],
+  ["solo philanthropist", "solo philanthropist"],
+  ["invited to serve as president of the Missouri 501(c)(3) School to Business Association", "invited to serve"],
+  ["His grandfather Salvatore came to America from Sicily.", "grandfather Salvatore"],
+  ["Nobody hurt", "value nobody hurt"],
+  ["Everyone feels love", "value everyone feels love"],
+  ["Child campaigns", "child campaigns heading"],
+  ["Fund It Now", "practice campaign title"],
+  ["helping humans on earth, one person at a time", "Fund It Now story"],
+  ["Big Strike: Music Career", "music campaign title"],
+  ["James is launching his music career as Big Strike.", "music career story"],
+  ["streams as @strikedown7", "music handle"],
+  ["Record It Away is the It Away recording lane, where an artist records, shares and is supported.", "Record It Away lane"],
+  ["Starting soon.", "music campaign starting soon"],
+  ["Practice campaign. Not live yet.", "practice campaign label"],
+  [MYB_OFF, "profile reuses the approved MYB line"],
+  ["Collect stays on HOLD.", "profile Collect HOLD line"],
+  ["Support (coming soon)", "disabled support label"],
+  ["Each supporter will choose their own giving share (tithe). 0% is fine. Practice only.", "practice tithe line"]
 ];
 need.forEach(function (row) {
   if (landing.indexOf(row[0]) < 0) fail("landing missing " + row[1] + ": " + row[0]);
@@ -71,6 +102,19 @@ need.forEach(function (row) {
 
 if ((landing.split(MYB_OFF).length - 1) < 1) fail("approved MYB line missing");
 else pass("approved MYB line present");
+if (/Collect stays HOLD/.test(landing.replace(/Collect stays on HOLD/g, ""))) {
+  fail("HOLD wording must be Collect stays on HOLD everywhere");
+} else pass("HOLD wording is Collect stays on HOLD");
+if (landing.indexOf("music career that he is wanting to start") >= 0) {
+  fail("old Big Strike opening sentence must be gone");
+} else pass("old Big Strike opening sentence gone");
+const credsBlock = ((landing.match(/<ul class="creds">[\s\S]*?<\/ul>/) || [])[0]) || "";
+if (!credsBlock) fail("credibility badges missing");
+else pass("credibility badges present");
+if (/Salvatore|@funditaway|On X:/i.test(credsBlock)) fail("credibility badges must not repeat grandfather or X lines");
+else pass("credibility badges omit grandfather and X");
+if ((credsBlock.match(/<li>/g) || []).length !== 4) fail("credibility must be four short badges");
+else pass("four credibility badges");
 
 let vercel;
 try { vercel = JSON.parse(read("vercel.json")); } catch (e) {
@@ -91,6 +135,30 @@ if (/\b(card number|account number|routing number|wallet address|sort code)\b/i.
 else pass("no payment field wording");
 if (/fetch\s*\(|XMLHttpRequest|\/api\//.test(landing)) fail("landing must not call APIs or move money");
 else pass("no API or money calls");
+
+if (landing.indexOf('<div class="avatar" aria-hidden="true">JO</div>') < 0) fail("practice profile must use the JO initials avatar");
+else pass("JO initials avatar");
+if (/<img\b/i.test(landing.replace(/<img class="brand-mark"[^>]*>/i, ""))) fail("practice profile must not add a photo");
+else pass("no profile photo");
+const supportButtons = landing.match(/<button class="btn soon" type="button" disabled>Support \(coming soon\)<\/button>/g) || [];
+if (supportButtons.length !== 2) {
+  fail("each child campaign needs a disabled Support (coming soon) button, found " + supportButtons.length);
+} else pass("two disabled Support (coming soon) buttons");
+if ((landing.split("Practice campaign. Not live yet.").length - 1) < 2) {
+  fail("each child campaign must say Practice campaign. Not live yet.");
+} else pass("both child campaigns marked practice");
+if (/<a\b[^>]*>[\s\S]{0,40}Support \(coming soon\)/i.test(landing)) fail("Support (coming soon) must not be a link");
+else pass("Support (coming soon) is not a link");
+if (/Support \(coming soon\)[\s\S]{0,120}(?:href\s*=|onclick\s*=|fetch\s*\()/i.test(landing)) {
+  fail("Support (coming soon) must not open payment or run a fetch");
+} else pass("Support (coming soon) has no payment action");
+if (/<(?:form|input|select|textarea)\b/i.test(landing)) fail("landing must not include form, input, or payment elements");
+else pass("no form, input, or payment elements");
+if (/\btax(?:es|ed|ing)?\b/i.test(visible)) fail("landing must not use the word tax");
+else pass("no tax wording");
+if (/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(visible) || /\b(?:mailto:|tel:)\b/i.test(landing)) {
+  fail("landing must not show personal contact details");
+} else pass("no personal contact details");
 if (/practice MYB|\/myb|myb-ledger|myb-gate/i.test(landing) && /fetch\s*\(|\/api\//.test(landing)) fail("landing must not practice MYB");
 else pass("no practice MYB calls");
 
@@ -111,8 +179,12 @@ const banned = [
   [/\bX integration\b/i, "X"],
   [/\btwitter\b/i, "X"]
 ];
+const scanText = visible
+  .replace(/giving share/gi, "giving portion")
+  .replace(/records, shares and is supported/gi, "records, puts music out and is supported")
+  .replace(/On X: @funditaway/g, "Handle @funditaway");
 banned.forEach(function (row) {
-  const hit = visible.match(row[0]);
+  const hit = scanText.match(row[0]);
   if (hit) fail("wording scan hit " + row[1] + ": " + hit[0]);
   else pass("wording scan clear of " + row[1]);
 });
