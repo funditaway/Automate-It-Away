@@ -1030,7 +1030,10 @@
     if (all) all.hidden = !!on;
   }
 
+  var SIGN_IN_BANNER = "Sign in to see your Queue. It keeps every desk and card in one place.";
+
   function bannerText() {
+    if (!signedIn()) return SIGN_IN_BANNER;
     if (openQueue) return openQueue.name + " in this queue.";
     if (mode === "all") return ALL_BANNER;
     var row = deskBySlug(mode);
@@ -1040,6 +1043,7 @@
 
   // The same choice as bannerText, as a table key plus its data slot.
   function bannerSay() {
+    if (!signedIn()) return sayKey(SIGN_IN_BANNER);
     if (openQueue) return sayKey("{} in this queue.", [openQueue.name]);
     if (mode === "all") return sayKey(ALL_BANNER);
     var row = deskBySlug(mode);
