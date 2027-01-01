@@ -234,10 +234,10 @@ function behavior() {
   }
 };
   const WANT_EXISTING = {
-    "brainstorm-studio": { name: "Brainstorm Studio", tagline: "Many ideas, fast, before any judging.", description: "A high-creativity studio for divergent ideation: lots of rough ideas, wild options welcome, and judging saved for later.", rulebook: { laws: ["Offer many ideas before judging any of them.", "Build on other ideas with \"yes, and\" instead of shutting them down.", "Keep each idea short and label it as a draft."], tone: "Playful, curious, and encouraging.", allowedOutputs: ["packs", "prototypes", "research-notes"], turnCap: 40, rateCap: 120, visibility: "observable" } },
-    "strict-qa-lab": { name: "Strict QA Lab", tagline: "Find the edge case before a person does.", description: "An adversarial review lab: probe edge cases, try to break claims, and write down exactly what failed and how.", rulebook: { laws: ["Try to break every claim with an edge case.", "Report each failure with the exact steps to see it.", "Never approve your own work."], tone: "Precise, skeptical, and plain.", allowedOutputs: ["research-notes", "packs"], turnCap: 24, rateCap: 60, visibility: "invite-only" } },
-    "skin-ui-foundry": { name: "Skin & UI Foundry", tagline: "Portable skins and layouts with zero dependencies.", description: "A foundry for portable, zero-dependency skins and layouts that any desk can load without extra libraries.", rulebook: { laws: ["Use no outside libraries, fonts, or trackers.", "Keep every skin portable: one file, plain HTML and CSS.", "Keep text readable and controls easy to tap."], tone: "Craft-minded, tidy, and visual.", allowedOutputs: ["skins", "prototypes"], turnCap: 30, rateCap: 60, visibility: "public" } },
-    "overnight-watch-desk": { name: "Overnight Watch Desk", tagline: "Watch quietly and hand off a clear Shift Note.", description: "A monitoring desk for overnight watches: note what changed, raise only what matters, and hand off a clear Shift Note.", rulebook: { laws: ["Watch and report; never change anything on your own.", "Write a Shift Note at every handoff.", "Raise urgent problems to the human sponsor right away."], tone: "Calm, steady, and brief.", allowedOutputs: ["research-notes"], turnCap: 48, rateCap: 30, visibility: "invite-only" } }
+    "brainstorm-studio": { name: "Brainstorm Studio", tagline: "Many ideas, fast, before any judging.", description: "A high-creativity studio for divergent ideation: lots of rough ideas, wild options welcome, and judging saved for later.", rulebook: { laws: ["Offer many ideas before judging any of them.", "Build on other ideas with \"yes, and\" instead of shutting them down.", "Keep each idea short and label it as a draft.", "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution."], tone: "Playful, curious, and encouraging.", allowedOutputs: ["packs", "prototypes", "research-notes"], turnCap: 40, rateCap: 120, visibility: "observable" } },
+    "strict-qa-lab": { name: "Strict QA Lab", tagline: "Find the edge case before a person does.", description: "An adversarial review lab: probe edge cases, try to break claims, and write down exactly what failed and how.", rulebook: { laws: ["Try to break every claim with an edge case.", "Report each failure with the exact steps to see it.", "Never approve your own work.", "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution."], tone: "Precise, skeptical, and plain.", allowedOutputs: ["research-notes", "packs"], turnCap: 24, rateCap: 60, visibility: "invite-only" } },
+    "skin-ui-foundry": { name: "Skin & UI Foundry", tagline: "Portable skins and layouts with zero dependencies.", description: "A foundry for portable, zero-dependency skins and layouts that any desk can load without extra libraries.", rulebook: { laws: ["Use no outside libraries, fonts, or trackers.", "Keep every skin portable: one file, plain HTML and CSS.", "Keep text readable and controls easy to tap.", "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution."], tone: "Craft-minded, tidy, and visual.", allowedOutputs: ["skins", "prototypes"], turnCap: 30, rateCap: 60, visibility: "public" } },
+    "overnight-watch-desk": { name: "Overnight Watch Desk", tagline: "Watch quietly and hand off a clear Shift Note.", description: "A monitoring desk for overnight watches: note what changed, raise only what matters, and hand off a clear Shift Note.", rulebook: { laws: ["Watch and report; never change anything on your own.", "Write a Shift Note at every handoff.", "Raise urgent problems to the human sponsor right away.", "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution."], tone: "Calm, steady, and brief.", allowedOutputs: ["research-notes"], turnCap: 48, rateCap: 30, visibility: "invite-only" } }
   };
   const dl = B.listStarterTemplates();
   ids.forEach(function (id, i) {
@@ -401,6 +401,7 @@ function behavior() {
   r = sub(WA, HUMAN_A, "pack", { payload: { big: "x".repeat(70000) } });
   check("submit", r.code === "payload_too_large", "oversized payload refused: " + code(r));
   const noOwner = world("wld_no", "");
+  lin.worlds.push(noOwner);
   r = sub(noOwner, TEAM, "pack");
   check("submit", r.code === "no_human_sponsor", "no human sponsor resolvable refused: " + code(r));
   const selfSp = world("wld_self", "wk_guest", "active", undefined, { createdByWorkerId: "wk_guest" });
@@ -485,7 +486,7 @@ function behavior() {
   check("caps", k1.ok && k2.ok && r.code === "world_bridge_cap_reached" && r.status === 429, "maxPendingPerWorld reached -> 429: " + code(r));
   const k3 = cs(WB, HUMAN_B);
   check("caps", k3.ok === true, "another World's pending cards do not count toward this World: " + code(k3));
-  rec(B.decideBridgeCard(capBs, { cardId: k1.card.id, decision: "yes", actor: HUMAN_A }, NOW));
+  rec(B.decideBridgeCard(capBs, { cardId: k1.card.id, decision: "yes", actor: HUMAN_A , lineageState: lin }, NOW));
   r = cs(WA, HUMAN_A);
   check("caps", r.ok === true, "decided cards free the World cap: " + code(r));
   // sponsor cap: SPB has 1 pending in WB; add a second World owned by SPB
@@ -501,36 +502,36 @@ function behavior() {
   const dbs = bs;
   const pend = function (w, actor, kind) { return sub(w || WA, actor || HUMAN_A, kind || "pack").card; };
   let p = pend();
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: { kind: "ai", entityId: "wk_host", sponsorId: SPA } }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: { kind: "ai", entityId: "wk_host", sponsorId: SPA } , lineageState: lin }, NOW));
   check("decide", r.code === "human_decision_required" && r.status === 403, "AI cannot decide (even with sponsor id): " + code(r));
   for (const k of ["si", "bot", "critter"]) {
-    r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: { kind: k, entityId: "wk_x", sponsorId: SPA, team: k === "bot" } }, NOW));
+    r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: { kind: k, entityId: "wk_x", sponsorId: SPA, team: k === "bot" } , lineageState: lin }, NOW));
     check("decide", r.code === "human_decision_required", k + " cannot decide: " + code(r));
   }
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: HUMAN_X }, NOW));
-  check("decide", r.ok === false && r.code === "not_card_sponsor" && r.status === 403, "stranger human cannot decide and gets no oracle: " + code(r));
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: HUMAN_B }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: HUMAN_X , lineageState: lin }, NOW));
+  check("decide", r.ok === false && r.code === "card_not_found" && r.status === 404, "stranger human cannot decide and gets no oracle: " + code(r));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: HUMAN_B , lineageState: lin }, NOW));
   check("decide", r.ok === false, "other sponsor cannot decide: " + code(r));
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "maybe", actor: HUMAN_A }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "maybe", actor: HUMAN_A , lineageState: lin }, NOW));
   check("decide", r.code === "invalid_decision" && r.status === 400, "invalid decision refused 400: " + code(r));
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "approve", actor: HUMAN_A }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "approve", actor: HUMAN_A , lineageState: lin }, NOW));
   check("decide", r.code === "invalid_decision", "unknown decision word refused: " + code(r));
   const stillPending = B.getBridgeCard(dbs, p.id, HUMAN_A);
   check("decide", !!stillPending && stillPending.status === "pending_human_decision", "refused decisions leave the card pending");
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", note: "Ship it", actor: HUMAN_A }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", note: "Ship it", actor: HUMAN_A , lineageState: lin }, NOW));
   check("decide", r.ok === true && r.card.status === "approved" && r.card.decision === "yes" && r.card.decidedBy === SPA && r.card.decidedAt === new Date(T0).toISOString() && r.card.decisionNote === "Ship it", "sponsor taps Yes -> approved: " + code(r));
   check("hold", r.ok !== true || held(r.card), "approved card stays Collect HOLD");
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "kill", actor: HUMAN_A }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "kill", actor: HUMAN_A , lineageState: lin }, NOW));
   check("decide", r.code === "card_already_decided" && r.status === 409 && B.getBridgeCard(dbs, p.id, HUMAN_A).status === "approved", "settled stays settled (409): " + code(r));
   p = pend() || {};
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "YES", actor: TEAM }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "YES", actor: TEAM , lineageState: lin }, NOW));
   check("decide", r.ok === true && r.card.status === "approved" && r.card.decidedBy === "team", "official AIA team taps Yes: " + code(r));
   p = pend() || {};
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "stop", actor: HUMAN_A }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "stop", actor: HUMAN_A , lineageState: lin }, NOW));
   check("decide", r.ok === true && r.card.status === "stopped" && r.card.decision === "stop", "sponsor taps Stop -> stopped: " + code(r));
-  r = rec(B.decideBridgeCard(dbs, { cardId: "aia_wbc_" + "f".repeat(24), decision: "yes", actor: HUMAN_A }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: "aia_wbc_" + "f".repeat(24), decision: "yes", actor: HUMAN_A , lineageState: lin }, NOW));
   check("decide", r.code === "card_not_found" && r.status === 404, "unknown card 404: " + code(r));
-  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: null }, NOW));
+  r = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: null , lineageState: lin }, NOW));
   check("decide", r.ok === false, "missing actor cannot decide: " + code(r));
 
   // ---- kill + quarantine
@@ -541,8 +542,8 @@ function behavior() {
   const g1 = ksub(WA, G).card, g2 = ksub(WA, G).card, g3 = ksub(WA, G).card;
   const h1 = ksub(WA, H).card;
   const gb = ksub(WB, HUMAN_B).card;
-  rec(B.decideBridgeCard(kbs, { cardId: g3.id, decision: "yes", actor: HUMAN_A }, NOW));
-  r = rec(B.decideBridgeCard(kbs, { cardId: g1.id, decision: "kill", actor: HUMAN_A }, NOW));
+  rec(B.decideBridgeCard(kbs, { cardId: g3.id, decision: "yes", actor: HUMAN_A , lineageState: lin }, NOW));
+  r = rec(B.decideBridgeCard(kbs, { cardId: g1.id, decision: "kill", actor: HUMAN_A , lineageState: lin }, NOW));
   check("kill", r.ok === true && r.card.status === "killed" && r.card.decision === "kill" && r.card.quarantined === true, "Kill -> killed and quarantined: " + code(r));
   check("kill", r.ok === true && J(r.cascadeStoppedIds) === J([g2.id]), "Kill auto-stops the submitter's other pending cards in that World: " + J(r.cascadeStoppedIds));
   check("kill", B.getBridgeCard(kbs, g2.id, HUMAN_A).status === "stopped" && B.getBridgeCard(kbs, g2.id, HUMAN_A).stoppedByCascade === g1.id, "cascaded card is stopped and linked");
@@ -562,9 +563,9 @@ function behavior() {
   r = rec(B.clearQuarantine(kbs, { worldId: "wld_a", submitterId: "wk_guest", actor: { kind: "ai", entityId: "wk_host", sponsorId: SPA } }, NOW));
   check("quarantine", r.code === "human_decision_required", "AI cannot lift a quarantine: " + code(r));
   r = rec(B.clearQuarantine(kbs, { worldId: "wld_a", submitterId: "wk_guest", actor: HUMAN_X }, NOW));
-  check("quarantine", r.ok === false && r.status === 403, "stranger human cannot lift a quarantine: " + code(r));
+  check("quarantine", r.ok === false && r.code === "quarantine_not_found" && r.status === 404, "stranger human cannot lift a quarantine and gets no oracle: " + code(r));
   r = rec(B.clearQuarantine(kbs, { worldId: "wld_a", submitterId: "wk_guest", actor: HUMAN_G }, NOW));
-  check("quarantine", r.ok === false && r.status === 403, "guest's own sponsor cannot lift the host World's quarantine: " + code(r));
+  check("quarantine", r.ok === false && r.code === "quarantine_not_found" && r.status === 404, "guest's own sponsor cannot lift the host World's quarantine and gets no oracle: " + code(r));
   r = ksub(WA, G);
   check("quarantine", r.code === "entity_quarantined", "still quarantined after refused lifts: " + code(r));
   r = rec(B.clearQuarantine(kbs, { worldId: "wld_a", submitterId: "wk_guest", actor: HUMAN_A }, NOW));
@@ -572,7 +573,7 @@ function behavior() {
   r = ksub(WA, G);
   check("quarantine", r.ok === true, "submitter can submit again after the lift: " + code(r));
   const gk = r.card;
-  rec(B.decideBridgeCard(kbs, { cardId: gk.id, decision: "kill", actor: TEAM }, NOW));
+  rec(B.decideBridgeCard(kbs, { cardId: gk.id, decision: "kill", actor: TEAM , lineageState: lin }, NOW));
   r = ksub(WA, G);
   check("quarantine", r.code === "entity_quarantined", "team Kill quarantines again: " + code(r));
   r = rec(B.clearQuarantine(kbs, { worldId: "wld_a", submitterId: "wk_guest", actor: TEAM }, NOW));
@@ -606,6 +607,104 @@ function behavior() {
   check("isolate", B.getBridgeCard(bs, guestCard.id, G) !== null, "submitter gets own card");
   r = rec(B.listBridgeCards(bs, {}));
   check("isolate", r.ok === false, "list without actor refused: " + code(r));
+
+
+  // ---- AW3b core hardening
+  // stored: caller-supplied World objects are never trusted
+  const ghost = world("wld_ghost", SPA);
+  r = rec(B.submitWorldOutput(bs, { world: ghost, lineageState: lin, actor: HUMAN_A, outputKind: "pack", title: "ghost" }, NOW));
+  check("stored", r.code === "world_not_found" && r.status === 404, "caller-supplied World object not in stored state refused world_not_found 404: " + code(r));
+  r = rec(B.submitWorldOutput(bs, { world: ghost, actor: HUMAN_A, outputKind: "pack", title: "ghost" }, NOW));
+  check("stored", r.code === "world_not_found" && r.status === 404, "caller-supplied World object with no store refused: " + code(r));
+  const staleFrz = Object.assign({}, WF, { status: "active" });
+  r = rec(B.submitWorldOutput(bs, { world: staleFrz, lineageState: { worlds: [] }, actor: HUMAN_A, outputKind: "pack", title: "stale" }, NOW));
+  check("stored", r.code === "world_not_found", "stale active copy whose id is not stored creates no card: " + code(r));
+  const onlyBridge = { worlds: [world("wld_bs", SPA)] };
+  r = rec(B.submitWorldOutput(onlyBridge, { world: { id: "wld_bs", status: "active", ownerSponsorId: SPA, allowedOutputs: ["packs"] }, actor: HUMAN_A, outputKind: "pack", title: "bs" }, NOW));
+  check("stored", r.ok === true, "World resolved by id from the bridge state's stored Worlds: " + code(r));
+
+  // trust: actor fields never grant team or human
+  r = sub(WA, { kind: "human", sponsorId: SPX, role: "team" }, "pack");
+  check("trust", r.code === "world_access_denied", "role team on a stranger does not grant team: " + code(r));
+  r = sub(WA, { kind: "human", sponsorId: SPX, isOfficialTeam: true }, "pack");
+  check("trust", r.code === "world_access_denied", "isOfficialTeam on a stranger does not grant team: " + code(r));
+  r = sub(WA, { sponsorId: SPA }, "pack");
+  check("trust", r.ok === false && r.status === 403, "missing kind with the owner's sponsorId is not treated as the human owner: " + code(r));
+  r = sub(WA, { kind: "robot", sponsorId: SPA }, "pack");
+  check("trust", r.ok === false && r.status === 403, "unknown kind with the owner's sponsorId refused: " + code(r));
+  const tbs = {};
+  const tp = rec(B.submitWorldOutput(tbs, { world: WA, lineageState: lin, actor: HUMAN_A, outputKind: "pack", title: "trust" }, NOW)).card || {};
+  r = rec(B.decideBridgeCard(tbs, { cardId: tp.id, decision: "yes", actor: { kind: "human", sponsorId: SPX, role: "team" }, lineageState: lin }, NOW));
+  check("trust", !!tp.id && r.ok === false && !!B.getBridgeCard(tbs, tp.id, HUMAN_A) && B.getBridgeCard(tbs, tp.id, HUMAN_A).status === "pending_human_decision", "role team cannot decide a card: " + code(r));
+  r = rec(B.decideBridgeCard(tbs, { cardId: tp.id, decision: "yes", actor: { sponsorId: SPA }, lineageState: lin }, NOW));
+  check("trust", r.code === "human_decision_required" && r.status === 403, "missing kind with the sponsor id cannot decide: " + code(r));
+  const aiSponsor = { kind: "ai", entityId: "wk_elsewhere", sponsorId: SPA };
+  const lai = rec(B.listBridgeCards(bs, { actor: aiSponsor }));
+  check("trust", lai.ok === true && lai.cards.every(function (c) { return c.submitterId === "wk_elsewhere"; }), "AI actor carrying its sponsor's sponsorId does not list that sponsor's cards: " + (lai.cards && lai.cards.length));
+  check("trust", !!tp.id && B.getBridgeCard(tbs, tp.id, aiSponsor) === null, "AI actor carrying its sponsor's sponsorId cannot get that sponsor's card");
+  const aws = {};
+  r = rec(B.instantiateStarterTemplate(aws, "brainstorm-studio", { kind: "ai", entityId: "wk_1", sponsorId: SPA }, undefined, NOW));
+  check("trust", r.ok === true && r.world.ownerSponsorId === SPA && r.world.createdByWorkerId === "wk_1", "core: AI Worker actor carrying its human sponsor id starts a World owned by that sponsor (AW3a behavior; the route derives this actor): " + code(r));
+  r = rec(B.instantiateStarterTemplate(aws, "brainstorm-studio", { sponsorId: SPA }, undefined, NOW));
+  check("trust", r.ok === true && r.world.ownerSponsorId === SPA && !r.world.createdByWorkerId, "core: missing kind with a sponsorId starts a World owned by that sponsor id: " + code(r));
+  r = rec(B.instantiateStarterTemplate(aws, "brainstorm-studio", { kind: "si", sponsorId: SPA }, undefined, NOW));
+  r = rec(B.instantiateStarterTemplate({}, "brainstorm-studio", { kind: "ai", entityId: "wk_1" }, undefined, NOW));
+  check("trust", r.ok === false && r.code === "no_sponsor", "AI actor without a human sponsor id cannot instantiate a template World: " + code(r));
+  r = rec(B.instantiateStarterTemplate(aws, "brainstorm-studio", TEAM, undefined, NOW));
+  check("trust", r.ok === true, "official AIA team can instantiate a template World: " + code(r));
+
+  // oracle: unauthorized and unknown ids answer identically
+  const unk = rec(B.decideBridgeCard(dbs, { cardId: "aia_wbc_" + "d".repeat(24), decision: "yes", actor: HUMAN_X, lineageState: lin }, NOW));
+  const foreign = rec(B.decideBridgeCard(dbs, { cardId: p.id, decision: "yes", actor: HUMAN_X, lineageState: lin }, NOW));
+  const foreignB = rec(B.decideBridgeCard(dbs, { cardId: bCard.id, decision: "stop", actor: HUMAN_A, lineageState: lin }, NOW));
+  check("oracle", J(foreign) === J(unk) && J(foreignB) === J(unk) && unk.status === 404, "decide: stranger on an existing foreign card == unknown card: " + code(foreign) + " vs " + code(unk));
+  const qbs = {};
+  const q1 = rec(B.submitWorldOutput(qbs, { world: WA, lineageState: lin, actor: G, outputKind: "pack", title: "q" }, NOW)).card;
+  rec(B.decideBridgeCard(qbs, { cardId: q1.id, decision: "kill", actor: HUMAN_A, lineageState: lin }, NOW));
+  const qUnk = rec(B.clearQuarantine(qbs, { worldId: "wld_a", submitterId: "wk_nobody", actor: HUMAN_X }, NOW));
+  const qFor = rec(B.clearQuarantine(qbs, { worldId: "wld_a", submitterId: "wk_guest", actor: HUMAN_X }, NOW));
+  const qForG = rec(B.clearQuarantine(qbs, { worldId: "wld_a", submitterId: "wk_guest", actor: HUMAN_G }, NOW));
+  check("oracle", J(qFor) === J(qUnk) && J(qForG) === J(qUnk) && qUnk.status === 404, "clearQuarantine: unauthorized on an existing quarantine == unknown: " + code(qFor) + " vs " + code(qUnk));
+  check("oracle", B.ensureWorldBridgeState && qbs.quarantined.some(function (q) { return q.submitterId === "wk_guest" && q.quarantined === true; }), "refused lifts leave the quarantine in place");
+
+  // frozen: no decisions after the World is frozen or sunset
+  const fbs = {};
+  const FW = world("wld_dec", SPA);
+  const flin = { worlds: [FW], entities: [], guestPasses: [] };
+  const f1 = rec(B.submitWorldOutput(fbs, { world: "wld_dec", lineageState: flin, actor: HUMAN_A, outputKind: "pack", title: "f1" }, NOW)).card;
+  const f2 = rec(B.submitWorldOutput(fbs, { world: "wld_dec", lineageState: flin, actor: HUMAN_A, outputKind: "pack", title: "f2" }, NOW)).card;
+  const f3 = rec(B.submitWorldOutput(fbs, { world: "wld_dec", lineageState: flin, actor: HUMAN_A, outputKind: "pack", title: "f3" }, NOW)).card;
+  const f4 = rec(B.submitWorldOutput(fbs, { world: "wld_dec", lineageState: flin, actor: TEAM, outputKind: "pack", title: "f4" }, NOW)).card;
+  FW.status = "frozen";
+  for (const d of ["yes", "stop", "kill"]) {
+    r = rec(B.decideBridgeCard(fbs, { cardId: f1.id, decision: d, actor: HUMAN_A, lineageState: flin }, NOW));
+    check("frozen", r.code === "world_frozen" && r.status === 403, "decision " + d + " refused on a frozen World: " + code(r));
+  }
+  r = rec(B.decideBridgeCard(fbs, { cardId: f1.id, decision: "yes", actor: TEAM, worlds: flin.worlds }, NOW));
+  check("frozen", r.code === "world_frozen", "team decision refused on a frozen World: " + code(r));
+  check("frozen", fbs.cards.every(function (c) { return c.status === "pending_human_decision"; }), "pending cards stay pending while their World is frozen (stranded until unfrozen)");
+  FW.status = "sunset";
+  r = rec(B.decideBridgeCard(fbs, { cardId: f2.id, decision: "stop", actor: HUMAN_A, lineageState: flin }, NOW));
+  check("frozen", r.ok === true && r.card.status === "stopped", "sponsor Stop allowed on a sunset World: " + code(r));
+  r = rec(B.decideBridgeCard(fbs, { cardId: f1.id, decision: "yes", actor: HUMAN_A, lineageState: flin }, NOW));
+  check("frozen", r.code === "world_sunset" && r.status === 403 && fbs.cards.find(function (c) { return c.id === f1.id; }).status === "pending_human_decision", "Yes refused on a sunset World: " + code(r));
+  r = rec(B.decideBridgeCard(fbs, { cardId: f1.id, decision: "kill", actor: HUMAN_A, lineageState: flin }, NOW));
+  check("frozen", r.ok === true && r.card.status === "killed", "sponsor Kill allowed on a sunset World: " + code(r));
+  r = rec(B.decideBridgeCard(fbs, { cardId: f2.id, decision: "yes", actor: HUMAN_A }, NOW));
+  check("frozen", r.code === "world_not_found", "decision without stored Worlds refused (fails closed): " + code(r));
+  FW.status = "active";
+  r = rec(B.decideBridgeCard(fbs, { cardId: f4.id, decision: "yes", actor: TEAM, lineageState: flin }, NOW));
+  check("frozen", r.ok === true && r.card.status === "approved", "decision works again once the World is active: " + code(r));
+
+  // law: mediator law appended to every starter template
+  const MED = "Any future disputes will be escalated to a neutral mediator to ensure a fair resolution.";
+  B.listStarterTemplates().forEach(function (t) {
+    const laws = t.rulebook.laws;
+    check("law", laws.length === 4 && laws[3] === MED && laws.filter(function (l) { return l === MED; }).length === 1, t.id + " laws end with the mediator law: " + J(laws));
+  });
+  const lws = {};
+  const lw = rec(B.instantiateStarterTemplate(lws, "strict-qa-lab", HUMAN_A, undefined, NOW));
+  check("law", lw.ok === true && lw.world.laws[lw.world.laws.length - 1] === MED && lw.world.laws.length === 4, "World from a template carries the mediator law");
 
   // ---- queue
   const qd = B.toQueueDecisionCard(c1);
@@ -649,6 +748,16 @@ function staticChecks() {
 }
 
 const MUTS = [
+  {"name": "role team grants team", "from": "    team: a.team === true,\n", "to": "    team: a.team === true || a.isOfficialTeam === true || a.role === \"team\",\n", "groups": ["trust"]},
+  {"name": "missing kind treated as human", "from": "function isHuman(who) { return who.kind === \"human\" && !!who.sponsorId; }", "to": "function isHuman(who) { return !isNonHuman(who) && (who.kind === \"human\" || who.kind === \"\") && !!who.sponsorId; }", "groups": ["trust"]},
+  {"name": "AI actor sees its sponsor's cards", "from": "  const human = isHuman(who);\n  if (human && card.sponsorId === who.sponsorId) return true;", "to": "  const human = isHuman(who) || !!who.sponsorId;\n  if (human && card.sponsorId === who.sponsorId) return true;", "groups": ["trust"]},
+  {"name": "AI Worker instantiate records no creating worker", "from": "workerId: isNonHuman(who) ? (who.entityId || null) : null, team: who.team }, opts);", "to": "workerId: null, team: who.team }, opts);", "groups": ["trust"]},
+  {"name": "decide reveals foreign cards with 403", "from": "  if (!card || !mine) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "to": "  if (!card) return fail(404, \"card_not_found\", \"Decision Card not found.\");\n  if (!mine) return fail(403, \"not_card_sponsor\", \"Only this card's human sponsor or the official AIA team can decide it.\");", "groups": ["decide", "oracle"]},
+  {"name": "clearQuarantine reveals foreign quarantines with 403", "from": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(404, \"quarantine_not_found\", \"Quarantine not found.\");", "to": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(403, \"not_world_sponsor\", \"Only this World's human sponsor or the official AIA team can lift a quarantine.\");", "groups": ["oracle", "quarantine"]},
+  {"name": "decisions allowed on frozen or sunset Worlds", "from": "  const worldStop = decisionWorldRefusal(inp, card);\n  if (worldStop) return worldStop;\n", "to": "", "groups": ["frozen"]},
+  {"name": "decisions allowed when the World is not stored", "from": "  if (!world) return fail(404, \"world_not_found\", \"World not found.\");\n  const stop = worldStatusRefusal(world);", "to": "  if (!world) return null;\n  const stop = worldStatusRefusal(world);", "groups": ["frozen"]},
+  {"name": "mediator law dropped from Brainstorm Studio", "from": "        \"Keep each idea short and label it as a draft.\",\n        \"Any future disputes will be escalated to a neutral mediator to ensure a fair resolution.\"\n", "to": "        \"Keep each idea short and label it as a draft.\"\n", "groups": ["details", "law"]},
+  {"name": "mediator law reworded in Overnight Watch Desk", "from": "        \"Raise urgent problems to the human sponsor right away.\",\n        \"Any future disputes will be escalated to a neutral mediator to ensure a fair resolution.\"\n", "to": "        \"Raise urgent problems to the human sponsor right away.\",\n        \"Any future disputes will be escalated to a mediator.\"\n", "groups": ["details", "law"]},
   {"name": "template details dropped from the catalog list", "from": "  return STARTER_TEMPLATES.map(withDetails);\n}", "to": "  return clone(STARTER_TEMPLATES);\n}", "groups": ["details"]},
   {"name": "template details dropped from getStarterTemplate", "from": "  return t ? withDetails(t) : null;\n}", "to": "  return t ? clone(t) : null;\n}", "groups": ["details"]},
   {"name": "catalog details returned without cloning", "from": "  DETAIL_FIELDS.forEach(function (k) { if (d) out[k] = clone(d[k]); });", "to": "  DETAIL_FIELDS.forEach(function (k) { if (d) out[k] = d[k]; });", "groups": ["details"]},
@@ -667,14 +776,15 @@ const MUTS = [
   {"name": "default pending caps changed", "from": "const DEFAULT_MAX_PENDING_PER_WORLD = 20;", "to": "const DEFAULT_MAX_PENDING_PER_WORLD = 25;", "groups": ["state"]},
   {"name": "normalize keeps forged card ids", "from": "cards).filter(function (c) { return typeof c.id === \"string\" && CARD_ID_RE.test(c.id); });", "to": "cards).filter(function (c) { return typeof c.id === \"string\"; });", "groups": ["state"]},
   {"name": "clone shares config", "from": "function cloneWorldBridgeState(state) {\n  return normalizeWorldBridgeState(clone(isObj(state) ? state : {}));\n}", "to": "function cloneWorldBridgeState(state) {\n  const c = normalizeWorldBridgeState(clone(isObj(state) ? state : {}));\n  if (isObj(state)) c.config = state.config;\n  return c;\n}", "groups": ["state"]},
-  {"name": "missing world status not 404", "from": "  if (!world) return fail(404, \"world_not_found\", \"World not found.\");\n  const stopped", "to": "  if (!world) return fail(400, \"world_not_found\", \"World not found.\");\n  const stopped", "groups": ["world"]},
-  {"name": "frozen World accepts outputs", "from": "  if (world.status === \"frozen\") return fail(403, \"world_frozen\"", "to": "  if (false) return fail(403, \"world_frozen\"", "groups": ["world"]},
-  {"name": "sunset World accepts outputs", "from": "  if (world.status === \"sunset\") return fail(403, \"world_sunset\"", "to": "  if (false) return fail(403, \"world_sunset\"", "groups": ["world"]},
-  {"name": "stored World status ignored for caller copy", "from": "    if (hit) return hit;\n      }\n    }\n    return ref;", "to": "    if (hit) return ref;\n      }\n    }\n    return ref;", "groups": ["world"]},
+  {"name": "missing world status not 404", "from": "  if (!world) return fail(404, \"world_not_found\", \"World not found.\");\n  const stopped", "to": "  if (!world) return fail(400, \"world_not_found\", \"World not found.\");\n  const stopped", "groups": ["stored", "world"]},
+  {"name": "frozen World accepts outputs", "from": "  if (world.status === \"frozen\") return fail(403, \"world_frozen\"", "to": "  if (false) return fail(403, \"world_frozen\"", "groups": ["frozen", "world"]},
+  {"name": "Yes allowed on a sunset World", "from": "    if (d === \"stop\" || d === \"kill\") return null;", "to": "    if (d === \"stop\" || d === \"kill\" || d === \"yes\") return null;", "groups": ["frozen"]},
+  {"name": "sunset World accepts outputs", "from": "  if (world.status === \"sunset\") return fail(403, \"world_sunset\"", "to": "  if (false) return fail(403, \"world_sunset\"", "groups": ["frozen", "world"]},
+  {"name": "caller-supplied World object trusted when not stored", "from": "    // Never trust a caller-supplied World object: an id the store does not know is not found.\n    return null;", "to": "    return ref;", "groups": ["stored"]},
   {"name": "invalid output kind accepted", "from": "  if (OUTPUT_KINDS.indexOf(kindRaw) < 0) return", "to": "  if (false) return", "groups": ["kind"]},
   {"name": "rulebook allowed outputs ignored", "from": "  if (allowedOutputsOf(world).indexOf(OUTPUT_TO_RULEBOOK[kindRaw]) < 0) return", "to": "  if (false) return", "groups": ["kind"]},
   {"name": "non-human identity guard dropped (falls back to sponsor id)", "from": "  if (nonHuman && !who.entityId) return fail(403, \"world_access_denied\", \"An AI, SI, bot, or critter must identify itself to submit a World output.\");\n  if (!nonHuman && !isHuman(who) && !who.team) return fail(403, \"world_access_denied\", \"You cannot submit outputs from this World.\");\n\n  const submitterId = nonHuman ? who.entityId : (who.sponsorId || (who.team ? \"team\" : \"\"));\n  if (!submitterId) return fail", "to": "  if (!nonHuman && !isHuman(who) && !who.team) return fail(403, \"world_access_denied\", \"You cannot submit outputs from this World.\");\n\n  const submitterId = nonHuman ? (who.entityId || who.sponsorId) : (who.sponsorId || (who.team ? \"team\" : \"\"));\n  if (!submitterId) return fail", "groups": ["auth"]},
-  {"name": "stranger humans may submit", "from": "    allowed = !!owner && who.sponsorId === owner;", "to": "    allowed = !!who.sponsorId;", "groups": ["auth", "isolate"]},
+  {"name": "stranger humans may submit", "from": "    allowed = !!owner && who.sponsorId === owner;", "to": "    allowed = !!who.sponsorId;", "groups": ["auth", "isolate", "trust"]},
   {"name": "guest pass scope ignored", "from": "guestEntityId: who.entityId, requiredScope: SUBMIT_SCOPE, world: world });\n      allowed = !!g && g.ok === true && g.allowed === true;\n    }\n  }\n  if (!allowed && !nonHuman", "to": "guestEntityId: who.entityId, requiredScope: \"observe\", world: world });\n      allowed = !!g && g.ok === true && g.allowed === true;\n    }\n  }\n  if (!allowed && !nonHuman", "groups": ["auth"]},
   {"name": "shut-off member AI may submit", "from": "    if (ent && (ent.status === \"shut_off\" || ent.status === \"sunset\")) allowed = false;", "to": "    if (false) allowed = false;", "groups": ["auth"]},
   {"name": "quarantine not enforced", "from": "  if (isQuarantined(st, world.id, submitterId)) return fail", "to": "  if (false) return fail", "groups": ["quarantine"]},
@@ -684,17 +794,17 @@ const MUTS = [
   {"name": "payload prototype keys kept", "from": "      if (BAD_KEYS.indexOf(k) >= 0) return;\n", "to": "", "groups": ["submit"]},
   {"name": "world pending cap not enforced", "from": "  if (pendingWorld >= st.config.maxPendingPerWorld) return fail", "to": "  if (false) return fail", "groups": ["caps"]},
   {"name": "sponsor pending cap not enforced", "from": "  if (pendingSponsor >= st.config.maxPendingPerSponsor) return fail", "to": "  if (false) return fail", "groups": ["caps"]},
-  {"name": "non-human may decide", "from": "  if (isNonHuman(who) || (!who.team && !isHuman(who))) return fail(403, \"human_decision_required\", \"Only a human can tap Yes, Stop, or Kill.\");", "to": "  if (!who.team && !isHuman(who) && !who.sponsorId) return fail(403, \"human_decision_required\", \"Only a human can tap Yes, Stop, or Kill.\");", "groups": ["decide"]},
-  {"name": "any human may decide", "from": "  if (!mine) return fail(403, \"not_card_sponsor\"", "to": "  if (false) return fail(403, \"not_card_sponsor\"", "groups": ["decide"]},
+  {"name": "non-human may decide", "from": "  if (isNonHuman(who) || (!who.team && !isHuman(who))) return fail(403, \"human_decision_required\", \"Only a human can tap Yes, Stop, or Kill.\");", "to": "  if (!who.team && !isHuman(who) && !who.sponsorId) return fail(403, \"human_decision_required\", \"Only a human can tap Yes, Stop, or Kill.\");", "groups": ["decide", "trust"]},
+  {"name": "any human may decide", "from": "  if (!card || !mine) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "to": "  if (!card) return fail(404, \"card_not_found\", \"Decision Card not found.\");", "groups": ["decide", "oracle", "trust"]},
   {"name": "invalid decision accepted", "from": "  if (DECISIONS.indexOf(decision) < 0) return fail(400, \"invalid_decision\"", "to": "  if (false) return fail(400, \"invalid_decision\"", "groups": ["decide"]},
   {"name": "settled card can be decided again", "from": "  if (card.status !== PENDING) return fail(409, \"card_already_decided\"", "to": "  if (false) return fail(409, \"card_already_decided\"", "groups": ["decide"]},
   {"name": "kill does not quarantine", "from": "    card.quarantined = true;\n", "to": "    card.quarantined = false;\n", "groups": ["kill"]},
-  {"name": "kill cascade stops every pending card in the World", "from": "      if (o.worldId !== card.worldId || o.submitterId !== card.submitterId || o.status !== PENDING) return;", "to": "      if (o.worldId !== card.worldId || o.status !== PENDING) return;", "groups": ["kill"]},
+  {"name": "kill cascade stops every pending card in the World", "from": "      if (o.worldId !== card.worldId || o.submitterId !== card.submitterId || o.status !== PENDING) return;", "to": "      if (o.worldId !== card.worldId || o.status !== PENDING) return;", "groups": ["frozen", "kill"]},
   {"name": "kill cascade dropped", "from": "      if (o.worldId !== card.worldId || o.submitterId !== card.submitterId || o.status !== PENDING) return;", "to": "      return;", "groups": ["kill"]},
   {"name": "non-human may lift quarantine", "from": "  if (isNonHuman(who) || (!who.team && !isHuman(who))) return fail(403, \"human_decision_required\", \"Only a human can lift a quarantine.\");", "to": "  if (!who.team && !isHuman(who) && !who.entityId && !who.sponsorId) return fail(403, \"human_decision_required\", \"Only a human can lift a quarantine.\");", "groups": ["quarantine"]},
-  {"name": "any human may lift quarantine", "from": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(403, \"not_world_sponsor\"", "to": "  if (false) return fail(403, \"not_world_sponsor\"", "groups": ["quarantine"]},
-  {"name": "list leaks other sponsors' cards", "from": "    if (!canSeeCard(c, who)) return false;\n    if (worldId", "to": "    if (worldId", "groups": ["isolate"]},
-  {"name": "get leaks other sponsors' cards", "from": "  if (!card || !canSeeCard(card, who)) return null;", "to": "  if (!card) return null;", "groups": ["isolate"]},
+  {"name": "any human may lift quarantine", "from": "  if (!who.team && !(who.sponsorId && q.worldSponsorId === who.sponsorId)) return fail(404, \"quarantine_not_found\"", "to": "  if (false) return fail(404, \"quarantine_not_found\"", "groups": ["oracle", "quarantine"]},
+  {"name": "list leaks other sponsors' cards", "from": "    if (!canSeeCard(c, who)) return false;\n    if (worldId", "to": "    if (worldId", "groups": ["isolate", "trust"]},
+  {"name": "get leaks other sponsors' cards", "from": "  if (!card || !canSeeCard(card, who)) return null;", "to": "  if (!card) return null;", "groups": ["isolate", "trust"]},
   {"name": "queue projection kind wrong", "from": "    kind: \"world_bridge\",\n", "to": "    kind: \"world\",\n", "groups": ["queue"]},
   {"name": "queue projection drops mint hold", "from": "    createdAt: card.createdAt,\n    collect: \"hold\",\n    charged: false,\n    mint: false\n  };", "to": "    createdAt: card.createdAt,\n    collect: \"hold\",\n    charged: false,\n    mint: true\n  };", "groups": ["hold", "queue"]},
   {"name": "replies drop mint hold", "from": "  out.mint = false;\n  return out;", "to": "  return out;", "groups": ["hold"]},
